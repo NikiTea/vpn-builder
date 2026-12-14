@@ -76,6 +76,43 @@ export function hasOAuthToken(): boolean {
   }
 }
 
+let refreshInFlight: Promise<string> | null = null;
+
+export async function refreshOAuthToken(
+  bootstrapPort: number | null,
+  onLog?: CfLogFn
+): Promise<string> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+  refreshInFlight = (async () => {
+    try {
+      await runWranglerCommand(['whoami'], bootstrapPort, app.getPath('userData'), onLog);
+      return readOAuthToken();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Токен Cloudflare истёк и не удалось обновить автоматически. Вернитесь на Шаг 1 и нажмите «Переподключить Cloudflare (OAuth)». (${detail})`
+      );
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+function isTokenExpiredResponse(resp: CfApiResponse<unknown>): boolean {
+  if (resp.status === 401) return true;
+  const errors = resp.data?.errors;
+  if (!Array.isArray(errors)) return false;
+  return errors.some(
+    (e) =>
+      e.code === 9109 ||
+      e.code === 9106 ||
+      /invalid access token|expired/i.test(e.message || '')
+  );
+}
+
 export function clearOAuthSession(): void {
   const dir = getCfAuthDir();
   if (fs.existsSync(dir)) {
@@ -299,7 +336,7 @@ function httpsOverHttpProxy<T>(
   });
 }
 
-export async function cfRequest<T = unknown>(
+async function sendCfRequestOnce<T = unknown>(
   token: string,
   endpoint: string,
   opts: { method?: string; body?: unknown; bootstrapPort?: number | null } = {}
@@ -323,6 +360,27 @@ export async function cfRequest<T = unknown>(
   const res = await fetch(url, { method, headers, body: payload });
   const data = (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
   return { status: res.status, ok: res.ok, data };
+}
+
+export async function cfRequest<T = unknown>(
+  token: string,
+  endpoint: string,
+  opts: { method?: string; body?: unknown; bootstrapPort?: number | null } = {}
+): Promise<CfApiResponse<T>> {
+  let effectiveToken = token;
+  try {
+    effectiveToken = readOAuthToken();
+  } catch {
+    // fallback to passed token
+  }
+  const first = await sendCfRequestOnce<T>(effectiveToken, endpoint, opts);
+  if (!isTokenExpiredResponse(first)) {
+    return first;
+  }
+
+  // OAuth access_token expires after ~1 hour: auto-refresh via wrangler whoami and retry once
+  const freshToken = await refreshOAuthToken(opts.bootstrapPort ?? null);
+  return sendCfRequestOnce<T>(freshToken, endpoint, opts);
 }
 
 export function unwrapCf<T>(resp: CfApiResponse<T>, context: string): T {
