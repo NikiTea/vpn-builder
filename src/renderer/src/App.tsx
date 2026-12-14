@@ -8,6 +8,7 @@ import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
 import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
 import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
+import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
 import type {
   AppLogEvent,
   BuilderState,
@@ -632,7 +633,7 @@ export default function App() {
                 {state?.customDomain ? <span className="mono">{state.customDomain}</span> : 'из Шага 2'}).
               </li>
               <li>
-                После создания на экране «Ресурс создан» <b>ВЫКЛЮЧИТЕ</b> зелёный тумблер <b>«Защитите ресурс» (WAAP)</b> — иначе антибот Gcore будет резать VPN-клиенты с ошибкой 403/503! Затем нажмите <b>«Открыть настройки CDN ресурса →»</b> и настройте 3 пункта:
+                После создания на экране «Ресурс создан» <b>ВЫКЛЮЧИТЕ</b> зелёный тумблер <b>«Защитите ресурс» (WAAP)</b> — или зайдите слева в <b>Безопасность → WAAP → Domains</b> и переключите <b>Status → Disabled</b> (иначе антибот Gcore будет резать VPN-клиенты с ошибкой 403/503!). Затем нажмите <b>«Открыть настройки CDN ресурса →»</b> и настройте 3 пункта:
                 <br />• <b>Общие:</b> Протокол источника = <b>HTTPS</b> (обязательно, иначе будет редирект 301).
                 <br />• <b>Контент → WebSockets:</b> включите тумблер <b>«Включить WebSockets»</b>.
                 <br />• <b>HTTP-заголовки → в самом низу «Заголовок Host» → «Изменить заголовок Host»:</b> впишите{' '}
@@ -644,12 +645,13 @@ export default function App() {
             </ol>
 
             <details className="guide-details">
-              <summary>Показать скриншоты настройки Gcore CDN (создание + WebSockets)</summary>
+              <summary>Показать скриншоты настройки Gcore CDN (создание, WebSockets и отключение WAAP)</summary>
               <img className="guide-img" src={gcoreStartFreeImg} alt="Gcore CDN — Начните бесплатно" />
               <img className="guide-img" src={gcoreCreateResourceImg} alt="Gcore CDN — Домен и URL источника" />
               <img className="guide-img" src={gcoreCreatedImg} alt="Gcore CDN — Ресурс создан" />
               <img className="guide-img" src={gcoreMenuWebsocketsImg} alt="Gcore CDN — Меню Контент → WebSockets" />
               <img className="guide-img" src={gcoreWebsocketsOnImg} alt="Gcore CDN — Включить WebSockets" />
+              <img className="guide-img" src={gcoreWaapDisableImg} alt="Gcore WAAP — Status Disabled" />
             </details>
 
             <div className="row-wrap">
