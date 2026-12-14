@@ -2,11 +2,9 @@ import { app, BrowserWindow, clipboard, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import type {
   AppLogEvent,
-  BrowserState,
   BuilderState,
   ProxyStatus,
 } from '../shared/types';
-import { WizardBrowserController } from './browser';
 import {
   cancelWranglerLogin,
   clearOAuthSession,
@@ -19,15 +17,20 @@ import {
   ensureOrCreateZone,
   finalizeCustomDomainAndDns,
 } from './deploy';
+import {
+  clearCleanBrowserProfile,
+  findChromiumBrowser,
+  openInWizardBrowser,
+} from './externalBrowser';
 import { probeGcoreNodes, testDirectSubscription } from './gcoreTest';
 import { SingboxManager } from './singbox';
 import { loadState, updateState } from './store';
 import { SystemProxyManager } from './systemProxy';
 
 let mainWindow: BrowserWindow | null = null;
-let browserCtrl: WizardBrowserController | null = null;
 let bootstrapBypassed = false;
 let lastError: string | null = null;
+let lastOAuthUrl: string | null = null;
 
 function emitLog(
   source: AppLogEvent['source'],
@@ -73,10 +76,10 @@ function emitProxyStatus(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 1024,
-    minHeight: 700,
+    width: 960,
+    height: 820,
+    minWidth: 780,
+    minHeight: 640,
     title: 'VPN Builder — Сборка личного VPN',
     backgroundColor: '#0f1419',
     webPreferences: {
@@ -89,16 +92,6 @@ function createWindow(): void {
 
   mainWindow.setMenuBarVisibility(false);
 
-  browserCtrl = new WizardBrowserController(
-    mainWindow,
-    (bState: BrowserState) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('browser:state', bState);
-      }
-    },
-    (msg, level = 'info') => emitLog('browser', msg, level)
-  );
-
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
@@ -107,24 +100,18 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    browserCtrl = null;
   });
 }
 
 function registerIpcHandlers(): void {
   ipcMain.handle('app:init', async () => {
     const state = loadState();
+    const detected = findChromiumBrowser();
     return {
       status: getProxyStatus(),
       state,
       oauthLoggedIn: hasOAuthToken(),
-      browserState: browserCtrl?.getState() || {
-        url: '',
-        canGoBack: false,
-        canGoForward: false,
-        isLoading: false,
-        blockedNotice: null,
-      },
+      browserName: detected.browserName,
     };
   });
 
@@ -132,8 +119,7 @@ function registerIpcHandlers(): void {
     lastError = null;
     bootstrapBypassed = false;
     try {
-      const port = await singbox.startBootstrap();
-      await browserCtrl?.setBootstrapProxy(port);
+      await singbox.startBootstrap();
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
@@ -146,7 +132,6 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('bootstrap:stop', async () => {
     await singbox.stopBootstrap();
-    await browserCtrl?.setBootstrapProxy(null);
     emitProxyStatus();
     return getProxyStatus();
   });
@@ -154,63 +139,74 @@ function registerIpcHandlers(): void {
   ipcMain.handle('bootstrap:skip', async () => {
     bootstrapBypassed = true;
     await singbox.stopBootstrap();
-    await browserCtrl?.setBootstrapProxy(null);
     emitProxyStatus();
     return getProxyStatus();
   });
 
-  ipcMain.handle(
-    'browser:setVisible',
-    (_e, visible: boolean, bounds?: { x: number; y: number; width: number; height: number }) => {
-      browserCtrl?.setVisible(visible, bounds);
-    }
-  );
-
-  ipcMain.handle(
-    'browser:setBounds',
-    (_e, bounds: { x: number; y: number; width: number; height: number }) => {
-      browserCtrl?.updateBounds(bounds);
-    }
-  );
-
-  ipcMain.handle('browser:loadUrl', async (_e, url: string) => {
-    await browserCtrl?.loadURL(url);
+  ipcMain.handle('browser:openUrl', async (_e, url: string, useProxy = true) => {
+    const port = useProxy ? singbox.bootstrap.port : null;
+    return openInWizardBrowser(url, port, (msg, lvl = 'info') => emitLog('browser', msg, lvl));
   });
 
-  ipcMain.handle('browser:back', () => browserCtrl?.goBack());
-  ipcMain.handle('browser:forward', () => browserCtrl?.goForward());
-  ipcMain.handle('browser:reload', () => browserCtrl?.reload());
+  ipcMain.handle('browser:openExternal', async (_e, url: string) => {
+    await shell.openExternal(url);
+    return { ok: true };
+  });
+
   ipcMain.handle('browser:clearCookies', async () => {
-    await browserCtrl?.clearCookies();
+    return clearCleanBrowserProfile((msg, lvl = 'info') => emitLog('browser', msg, lvl));
   });
 
-  ipcMain.handle('cf:login', async (_e, useExternalBrowser = false) => {
+  ipcMain.handle('cf:reopenOAuth', async (_e, useCleanBrowser = true) => {
+    if (!lastOAuthUrl) {
+      return { ok: false, error: 'Сначала нажмите «Подключить Cloudflare (OAuth)».' };
+    }
+    if (useCleanBrowser) {
+      return openInWizardBrowser(lastOAuthUrl, singbox.bootstrap.port, (msg, lvl = 'info') =>
+        emitLog('browser', msg, lvl)
+      );
+    }
+    await shell.openExternal(lastOAuthUrl);
+    return { ok: true };
+  });
+
+  ipcMain.handle('cf:cancelLogin', async () => {
+    cancelWranglerLogin();
+    lastOAuthUrl = null;
+    emitLog('cf', 'Ожидание OAuth отменено', 'info');
+    return true;
+  });
+
+  ipcMain.handle('cf:login', async (_e, useSystemDefault = false) => {
     try {
       const port = singbox.bootstrap.port;
-      emitLog(
-        'cf',
-        useExternalBrowser
-          ? 'Запуск Cloudflare OAuth в системном браузере (нажмите Allow)...'
-          : 'Запуск Cloudflare OAuth (откройте окно справа и нажмите Allow)...',
-        'info'
-      );
+      lastOAuthUrl = null;
+      emitLog('cf', 'Запуск Cloudflare OAuth — откроется браузер, нажмите «Allow»...', 'info');
       await startWranglerOAuthLogin(
         port,
         (oauthUrl) => {
-          if (useExternalBrowser) {
-            emitLog('cf', 'Открываем ссылку авторизации в обычном браузере...', 'info');
+          lastOAuthUrl = oauthUrl;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('cf:oauthUrl', oauthUrl);
+          }
+          if (useSystemDefault) {
+            emitLog('cf', 'Открываем OAuth в вашем основном браузере...', 'info');
             void shell.openExternal(oauthUrl);
           } else {
-            emitLog('cf', 'Получена ссылка авторизации, открываем во встроенном браузере...', 'info');
-            void browserCtrl?.loadURL(oauthUrl);
+            emitLog('cf', 'Открываем OAuth в изолированном браузере...', 'info');
+            void openInWizardBrowser(oauthUrl, port, (msg, lvl = 'info') =>
+              emitLog('browser', msg, lvl)
+            );
           }
         },
         (msg, lvl = 'info') => emitLog('cf', msg, lvl)
       );
+      lastOAuthUrl = null;
       const info = await ensureAccountInfo(port, (msg, lvl = 'info') => emitLog('cf', msg, lvl));
       emitLog('cf', `Успешный вход Cloudflare: ${info.accEmail}`, 'info');
       return { ok: true, accEmail: info.accEmail, accId: info.accId, state: loadState() };
     } catch (err) {
+      lastOAuthUrl = null;
       const error = err instanceof Error ? err.message : String(err);
       emitLog('cf', `Ошибка входа Cloudflare: ${error}`, 'error');
       return { ok: false, error };
@@ -219,6 +215,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('cf:logout', async () => {
     cancelWranglerLogin();
+    lastOAuthUrl = null;
     clearOAuthSession();
     const state = updateState({ accEmail: undefined, accId: undefined });
     emitLog('cf', 'Сессия Cloudflare сброшена', 'info');
@@ -274,10 +271,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('myvpn:start', async () => {
     lastError = null;
     try {
-      // Shut down owner bootstrap proxy strictly before starting user's own VPN
       await singbox.stopBootstrap();
-      await browserCtrl?.setBootstrapProxy(null);
-
       const state = loadState();
       const port = await singbox.startPersonal(state);
       await sysProxy.enable(port);

@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppLogEvent,
-  BrowserState,
   BuilderState,
   DeployZoneResult,
   FinalizeDomainResult,
@@ -14,7 +13,7 @@ export interface InitResponse {
   status: ProxyStatus;
   state: BuilderState;
   oauthLoggedIn: boolean;
-  browserState: BrowserState;
+  browserName: string;
 }
 
 const api = {
@@ -24,25 +23,23 @@ const api = {
   stopBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:stop'),
   skipBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:skip'),
 
-  setBrowserVisible: (
-    visible: boolean,
-    bounds?: { x: number; y: number; width: number; height: number }
-  ): Promise<void> => ipcRenderer.invoke('browser:setVisible', visible, bounds),
-  setBrowserBounds: (bounds: { x: number; y: number; width: number; height: number }): Promise<void> =>
-    ipcRenderer.invoke('browser:setBounds', bounds),
-  loadUrl: (url: string): Promise<void> => ipcRenderer.invoke('browser:loadUrl', url),
-  goBack: (): Promise<void> => ipcRenderer.invoke('browser:back'),
-  goForward: (): Promise<void> => ipcRenderer.invoke('browser:forward'),
-  reloadBrowser: (): Promise<void> => ipcRenderer.invoke('browser:reload'),
-  clearBrowserCookies: (): Promise<void> => ipcRenderer.invoke('browser:clearCookies'),
+  openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; error?: string }> =>
+    ipcRenderer.invoke('browser:openUrl', url, useProxy),
+  openExternal: (url: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('browser:openExternal', url),
+  clearBrowserCookies: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('browser:clearCookies'),
 
-  cfLogin: (useExternalBrowser = false): Promise<{
+  cfLogin: (useSystemDefault = false): Promise<{
     ok: boolean;
     accEmail?: string;
     accId?: string;
     state?: BuilderState;
     error?: string;
-  }> => ipcRenderer.invoke('cf:login', useExternalBrowser),
+  }> => ipcRenderer.invoke('cf:login', useSystemDefault),
+  cfReopenOAuth: (useCleanBrowser = true): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
+  cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
   cfLogout: (): Promise<BuilderState> => ipcRenderer.invoke('cf:logout'),
   cfEnsureZone: (domain: string): Promise<DeployZoneResult & { state: BuilderState }> =>
     ipcRenderer.invoke('cf:ensureZone', domain),
@@ -75,10 +72,10 @@ const api = {
     ipcRenderer.on('proxy:status', handler);
     return () => ipcRenderer.removeListener('proxy:status', handler);
   },
-  onBrowserState: (cb: (state: BrowserState) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, state: BrowserState) => cb(state);
-    ipcRenderer.on('browser:state', handler);
-    return () => ipcRenderer.removeListener('browser:state', handler);
+  onOAuthUrl: (cb: (url: string) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, url: string) => cb(url);
+    ipcRenderer.on('cf:oauthUrl', handler);
+    return () => ipcRenderer.removeListener('cf:oauthUrl', handler);
   },
 };
 
