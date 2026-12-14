@@ -442,3 +442,40 @@ textarea:focus {
   border: 1px solid var(--border);
   border-radius: 7px;
 }
+
+.substep-title {
+  margin: 6px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #93c5fd;
+}
+
+.guide-details {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.guide-details summary {
+  cursor: pointer;
+  color: #93c5fd;
+  font-weight: 500;
+  user-select: none;
+}
+
+.guide-details summary:hover {
+  color: #bfdbfe;
+}
+
+.guide-img {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  margin-top: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+}

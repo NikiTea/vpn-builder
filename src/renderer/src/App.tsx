@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
+import digitalplatRegisterImg from './assets/guides/digitalplat-register.png';
+import cloudflareNameserversImg from './assets/guides/cloudflare-nameservers.jpg';
+import digitalplatChangeNsImg from './assets/guides/digitalplat-change-ns.png';
 import type {
   AppLogEvent,
   BuilderState,
@@ -383,7 +386,11 @@ export default function App() {
           <div className="card">
             <h2>Шаг 1. Аккаунт Cloudflare</h2>
             <ol className="steps-list">
-              <li>Зарегистрируйтесь или войдите в Cloudflare. Если при регистрации через прокси вылезет <i>«You are unable to sign up at this time»</i> — откройте регистрацию <b>в обычном браузере (без прокси)</b>.</li>
+              <li>
+                Зарегистрируйтесь или войдите в Cloudflare. Если при регистрации через прокси вылезет{' '}
+                <i>«You are unable to sign up at this time»</i> или капча выдаёт <i>«Сбой проверки»</i> — нажмите{' '}
+                <b>Выкл</b> у прокси в правом верхнем углу (или откройте регистрацию <b>в основном браузере</b>).
+              </li>
               <li>После входа нажмите <b>Подключить Cloudflare (OAuth)</b> — откроется страница подтверждения Wrangler, нажмите <b>Allow</b>.</li>
             </ol>
             <div className="row-wrap">
@@ -436,18 +443,42 @@ export default function App() {
 
         {step === 2 && (
           <div className="card">
-            <h2>Шаг 2. Бесплатный домен DigitalPlat</h2>
+            <h2>Шаг 2. Бесплатный домен DigitalPlat и привязка к Cloudflare</h2>
+
+            <div className="alert warn">
+              <b>Если капча Cloudflare Turnstile на DigitalPlat выдаёт «Сбой проверки»:</b> нажмите <b>Выкл</b> у прокси
+              в правом верхнем углу — открытый браузер сразу переключится на прямое соединение (без перезапуска и без потери
+              заполненной формы). После регистрации домена просто нажмите <b>Вкл</b> обратно для Gcore.
+            </div>
+
+            <div className="substep-title">А. Получение бесплатного домена в DigitalPlat</div>
             <ol className="steps-list">
-              <li>Откройте DigitalPlat в чистом {browserName} и войдите через GitHub.</li>
               <li>
-                Зарегистрируйте бесплатный домен (например <span className="mono">myproxy.dpdns.org</span>). Если попросит заполнить адрес — воспользуйтесь генератором <span className="mono">usaddressgenerator.net/ru</span>.
+                Откройте DigitalPlat и зарегистрируйтесь. Для быстрого заполнения контактного адреса откройте генератор{' '}
+                <span className="mono">usaddressgenerator.net/ru</span>.
               </li>
-              <li>Впишите полученный домен ниже и нажмите <b>Создать / Проверить в Cloudflare</b>.</li>
-              <li>Скопируйте выданные 2 NS-сервера и замените ими NS в DigitalPlat («Использовать другие серверы имён»).</li>
+              <li>
+                Перейдите в <b>Поиск доменов → DigitalPlat Domains</b>, введите любое свободное имя, выберите зону{' '}
+                <span className="mono">.dpdns.org</span>, нажмите <b>Проверить доступность</b> и поставьте галочку согласия с политиками.
+              </li>
+              <li>
+                Нажмите на зелёную строку <b>«Бесплатный домен доступен»</b>. В открывшемся окне выберите <b>DigitalPlat DNS</b> и{' '}
+                <b>Бесплатное место</b>.
+              </li>
+              <li>
+                Если внизу окна есть жёлтая плашка <b>«Подтвердить учётную запись»</b> — перейдите по ней в <b>Подключённые аккаунты</b>{' '}
+                и привяжите <b>GitHub</b> (или <b>Google</b>), после чего нажмите <b>Зарегистрировать</b>.
+              </li>
             </ol>
+
+            <details className="guide-details">
+              <summary>Показать скриншот: окно регистрации домена в DigitalPlat</summary>
+              <img className="guide-img" src={digitalplatRegisterImg} alt="Регистрация домена в DigitalPlat" />
+            </details>
+
             <div className="row-wrap">
               <button className="primary" onClick={() => void openPage('https://dash.domain.digitalplat.org/', true)}>
-                Открыть DigitalPlat (с прокси)
+                Открыть DigitalPlat
               </button>
               <button onClick={() => void openPage('https://usaddressgenerator.net/ru', true)}>
                 Генератор адресов (usaddressgenerator.net/ru)
@@ -456,6 +487,50 @@ export default function App() {
                 Открыть Cloudflare Dashboard
               </button>
             </div>
+
+            <div className="substep-title">Б. Добавление домена в Cloudflare</div>
+            <ol className="steps-list">
+              <li>
+                В Cloudflare откройте слева <b>Domains → Overview</b> → нажмите <b>Connect your domain</b> (или <b>+ Add a domain</b>),
+                введите ваш домен (например <span className="mono">myname.dpdns.org</span>) и нажмите <b>Continue</b>.
+              </li>
+              <li>
+                На странице <b>Select a plan</b> выберите бесплатный тариф <b>Free ($0)</b> → <b>Select plan</b>.
+              </li>
+              <li>
+                На странице <b>Review your DNS records</b> ничего добавлять сейчас не нужно — нажмите внизу <b>Continue to activation</b>.
+              </li>
+              <li>
+                Cloudflare покажет <b>2 nameserver</b> (вида <span className="mono">xxx.ns.cloudflare.com</span> и{' '}
+                <span className="mono">yyy.ns.cloudflare.com</span>) — скопируйте оба.
+              </li>
+            </ol>
+
+            <details className="guide-details">
+              <summary>Показать скриншот: 2 NS-сервера и кнопка «I updated my nameservers» в Cloudflare</summary>
+              <img className="guide-img" src={cloudflareNameserversImg} alt="Nameservers в Cloudflare" />
+            </details>
+
+            <div className="substep-title">В. Смена NS в DigitalPlat и ожидание обновления</div>
+            <ol className="steps-list">
+              <li>
+                Вернитесь в DigitalPlat → <b>Мои домены</b> → откройте свой домен → внизу раздела <b>DNS-записи</b> нажмите кнопку{' '}
+                <b>«Использовать другие серверы имён»</b>, вставьте туда оба NS от Cloudflare и сохраните.
+              </li>
+              <li>
+                Вернитесь в Cloudflare и нажмите синюю кнопку <b>«I updated my nameservers»</b> внизу страницы.
+              </li>
+              <li>
+                <b>Подождите 5–15 минут</b> (иногда до 1 часа), пока NS обновятся и домен в Cloudflare перейдёт из{' '}
+                <span className="mono">Pending</span> в <span className="mono">Active</span>. Статус можно проверять кнопкой ниже.
+              </li>
+            </ol>
+
+            <details className="guide-details">
+              <summary>Показать скриншот: кнопка «Использовать другие серверы имён» в DigitalPlat</summary>
+              <img className="guide-img" src={digitalplatChangeNsImg} alt="Смена серверов имён в DigitalPlat" />
+            </details>
+
             <div className="field">
               <label>Ваш домен (без https://)</label>
               <input
@@ -467,12 +542,12 @@ export default function App() {
             </div>
             <div className="row-wrap">
               <button className="primary" disabled={busy} onClick={() => void handleEnsureZone()}>
-                Создать / Проверить в Cloudflare
+                Проверить / Создать домен в Cloudflare
               </button>
             </div>
             {state?.nameServers && state.nameServers.length > 0 && (
               <div className="card">
-                <h3>NS-серверы для DigitalPlat:</h3>
+                <h3>NS-серверы от Cloudflare для DigitalPlat:</h3>
                 {state.nameServers.map((ns) => (
                   <div key={ns} className="kv-row">
                     <span className="mono">{ns}</span>
@@ -486,7 +561,7 @@ export default function App() {
             <div className="row-wrap">
               <button onClick={() => setStep(1)}>← Назад</button>
               <button className="success" onClick={() => setStep(3)}>
-                NS вставлены, далее →
+                Домен Active в Cloudflare, далее →
               </button>
             </div>
           </div>
