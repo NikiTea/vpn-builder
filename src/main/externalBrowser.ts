@@ -4,7 +4,6 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { app, shell } from 'electron';
-import { isHostWhitelisted, isUrlAllowedInWizard } from '../shared/whitelist';
 
 export interface BrowserLaunchInfo {
   browserName: string;
@@ -69,12 +68,6 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       const upstream = currentUpstreamPort;
       const direct = upstream === null || isLoopbackHost(parsed.hostname);
 
-      if (!direct && !isHostWhitelisted(parsed.hostname)) {
-        res.writeHead(403);
-        res.end('Blocked by VPN Builder whitelist');
-        return;
-      }
-
       const headers = { ...req.headers };
       delete headers['proxy-connection'];
 
@@ -127,11 +120,6 @@ export function ensureWizardBrowserProxy(): Promise<number> {
 
       const upstream = currentUpstreamPort;
       const direct = upstream === null || isLoopbackHost(target.host);
-
-      if (!direct && !isHostWhitelisted(target.host)) {
-        clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-        return;
-      }
 
       if (direct) {
         const targetSocket = net.connect(target.port, target.host, () => {
@@ -257,12 +245,6 @@ export async function openInWizardBrowser(
   proxyPort: number | null,
   onLog: (msg: string, level?: 'info' | 'warn' | 'error') => void
 ): Promise<{ ok: boolean; browserName: string; error?: string }> {
-  if (proxyPort && !isUrlAllowedInWizard(url)) {
-    const msg = `URL "${url}" не входит в белый список сайтов регистрации.`;
-    onLog(msg, 'warn');
-    return { ok: false, browserName: '', error: msg };
-  }
-
   const found = findChromiumBrowser();
   if (!found.executable) {
     onLog('Chrome/Edge не найден — открываем ссылку в системном браузере по умолчанию', 'warn');
@@ -278,6 +260,7 @@ export async function openInWizardBrowser(
 
   const args = [
     `--user-data-dir=${profileDir}`,
+    '--lang=en-US',
     '--no-first-run',
     '--no-default-browser-check',
     `--proxy-server=http://127.0.0.1:${localProxyPort}`,

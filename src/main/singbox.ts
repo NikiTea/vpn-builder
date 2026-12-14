@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { app } from 'electron';
-import { WHITELIST_DOMAIN_SUFFIXES } from '../shared/whitelist';
 import type { BuilderState } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
 
@@ -99,22 +98,13 @@ export function buildBootstrapSingboxConfig(
         cfg.host,
         cfg.path
       ),
+      { type: 'direct', tag: 'direct' },
     ],
     route: {
       default_domain_resolver: 'local',
       rules: [
         { action: 'sniff' },
-        {
-          domain: [...WHITELIST_DOMAIN_SUFFIXES],
-          action: 'route',
-          outbound: 'bootstrap-proxy',
-        },
-        {
-          domain_suffix: WHITELIST_DOMAIN_SUFFIXES.map((d) => '.' + d),
-          action: 'route',
-          outbound: 'bootstrap-proxy',
-        },
-        { action: 'reject' },
+        { ip_is_private: true, action: 'route', outbound: 'direct' },
       ],
       final: 'bootstrap-proxy',
     },

@@ -33,6 +33,29 @@ let mainWindow: BrowserWindow | null = null;
 let bootstrapBypassed = false;
 let lastError: string | null = null;
 let lastOAuthUrl: string | null = null;
+let bootstrapAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
+const BOOTSTRAP_MAX_SESSION_MS = 30 * 60 * 1000;
+
+function clearBootstrapAutoStop(): void {
+  if (bootstrapAutoStopTimer) {
+    clearTimeout(bootstrapAutoStopTimer);
+    bootstrapAutoStopTimer = null;
+  }
+}
+
+function armBootstrapAutoStop(): void {
+  clearBootstrapAutoStop();
+  bootstrapAutoStopTimer = setTimeout(() => {
+    bootstrapAutoStopTimer = null;
+    if (singbox.bootstrap.isRunning) {
+      setWizardBrowserProxyUpstream(null);
+      void singbox.stopBootstrap().then(() => {
+        emitLog('bootstrap', 'Временный прокси регистрации автоматически выключен (лимит сессии 30 мин).', 'warn');
+        emitProxyStatus();
+      });
+    }
+  }, BOOTSTRAP_MAX_SESSION_MS);
+}
 
 function emitLog(
   source: AppLogEvent['source'],
@@ -123,11 +146,13 @@ function registerIpcHandlers(): void {
     try {
       await singbox.startBootstrap();
       setWizardBrowserProxyUpstream(singbox.bootstrap.port);
+      armBootstrapAutoStop();
       emitLog('browser', `Браузер мастера переключён на прокси регистрации (:${singbox.bootstrap.port})`, 'info');
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+      clearBootstrapAutoStop();
       setWizardBrowserProxyUpstream(null);
       emitLog('bootstrap', `Ошибка запуска прокси владельца: ${lastError}`, 'error');
       emitProxyStatus();
@@ -136,6 +161,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('bootstrap:stop', async () => {
+    clearBootstrapAutoStop();
     setWizardBrowserProxyUpstream(null);
     await singbox.stopBootstrap();
     emitLog('browser', 'Прокси выключен — браузер мастера теперь работает напрямую (без перезапуска)', 'info');
@@ -144,6 +170,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('bootstrap:skip', async () => {
+    clearBootstrapAutoStop();
     bootstrapBypassed = true;
     setWizardBrowserProxyUpstream(null);
     await singbox.stopBootstrap();
@@ -316,6 +343,7 @@ let isCleaningUp = false;
 async function cleanupAll(): Promise<void> {
   if (isCleaningUp) return;
   isCleaningUp = true;
+  clearBootstrapAutoStop();
   cancelWranglerLogin();
   stopWizardBrowserProxy();
   await sysProxy.disable().catch(() => {});
