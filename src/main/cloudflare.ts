@@ -141,7 +141,7 @@ function buildWranglerEnv(bootstrapPort: number | null): NodeJS.ProcessEnv {
   return env;
 }
 
-export function runWranglerCommand(
+function runWranglerOnce(
   args: string[],
   bootstrapPort: number | null,
   cwd: string,
@@ -181,6 +181,31 @@ export function runWranglerCommand(
       }
     });
   });
+}
+
+function isNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|TLS|network|timeout|aborted|403/i.test(
+    msg
+  );
+}
+
+export async function runWranglerCommand(
+  args: string[],
+  bootstrapPort: number | null,
+  cwd: string,
+  onLog?: CfLogFn
+): Promise<{ stdout: string; stderr: string }> {
+  // Always try direct first (works with user's own VPN or direct ISP access to api.cloudflare.com)
+  try {
+    return await runWranglerOnce(args, null, cwd, onLog);
+  } catch (directErr) {
+    if (!bootstrapPort || !isNetworkError(directErr)) {
+      throw directErr;
+    }
+    onLog?.('[wrangler] Прямое подключение к Cloudflare API не удалось — пробуем через прокси регистрации...', 'warn');
+    return runWranglerOnce(args, bootstrapPort, cwd, onLog);
+  }
 }
 
 let activeLoginProc: ChildProcess | null = null;
@@ -353,13 +378,23 @@ async function sendCfRequestOnce<T = unknown>(
   }
   const url = `${CF_API_BASE}${endpoint}`;
 
-  if (opts.bootstrapPort) {
+  // Try direct connection first (api.cloudflare.com works directly or via user's own VPN);
+  // fall back to bootstrap proxy only if direct connection fails.
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: payload,
+      signal: AbortSignal.timeout(12_000),
+    });
+    const data = (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
+    return { status: res.status, ok: res.ok, data };
+  } catch (directErr) {
+    if (!opts.bootstrapPort) {
+      throw directErr;
+    }
     return httpsOverHttpProxy<T>(url, method, headers, payload, opts.bootstrapPort);
   }
-
-  const res = await fetch(url, { method, headers, body: payload });
-  const data = (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
-  return { status: res.status, ok: res.ok, data };
 }
 
 export async function cfRequest<T = unknown>(
