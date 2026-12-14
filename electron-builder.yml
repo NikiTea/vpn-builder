@@ -1,18 +1,12 @@
 appId: dev.vpnbuilder.app
 productName: VPN Builder
+asar: false
 directories:
   buildResources: build
   output: release
 files:
   - "out/**/*"
   - "package.json"
-  - "!node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
-  - "!node_modules/**/{test,__tests__,tests,powered-test,example,examples}"
-  - "!**/*.d.ts"
-asarUnpack:
-  - "node_modules/wrangler/**/*"
-  - "node_modules/esbuild/**/*"
-  - "node_modules/@esbuild/**/*"
 extraResources:
   - from: "resources/bin/${os}-${arch}"
     to: "bin"

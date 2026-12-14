@@ -25,11 +25,12 @@ export function getWranglerConfigTomlPath(): string {
   return path.join(getCfAuthDir(), '.wrangler', 'config', 'default.toml');
 }
 
-export function resolveWranglerBin(): string {
+export function resolveWranglerCli(): string {
   const candidates = [
-    path.join(app.getAppPath(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
-    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
-    path.join(process.cwd(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+    path.join(app.getAppPath(), 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
+    path.join(process.resourcesPath || '', 'app', 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
+    path.join(process.cwd(), 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
   ];
   for (const c of candidates) {
     if (c && fs.existsSync(c)) {
@@ -37,10 +38,20 @@ export function resolveWranglerBin(): string {
     }
   }
   try {
-    return require.resolve('wrangler/bin/wrangler.js');
+    return require.resolve('wrangler/wrangler-dist/cli.js');
   } catch {
-    throw new Error('Не найден модуль wrangler/bin/wrangler.js');
+    throw new Error('Не найден модуль wrangler/wrangler-dist/cli.js');
   }
+}
+
+function ensureWranglerPreloadShim(): string {
+  const shimPath = path.join(app.getPath('userData'), 'wrangler-preload.cjs');
+  const content = "Object.defineProperty(process,'defaultApp',{value:true,configurable:true});\n";
+  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf8') !== content) {
+    fs.mkdirSync(path.dirname(shimPath), { recursive: true });
+    fs.writeFileSync(shimPath, content, 'utf8');
+  }
+  return shimPath;
 }
 
 export function readOAuthToken(): string {
@@ -100,9 +111,10 @@ export function runWranglerCommand(
   onLog?: CfLogFn
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const wranglerJs = resolveWranglerBin();
+    const wranglerCli = resolveWranglerCli();
+    const preloadPath = ensureWranglerPreloadShim();
     const env = buildWranglerEnv(bootstrapPort);
-    const child = spawn(process.execPath, [wranglerJs, ...args], {
+    const child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, ...args], {
       cwd,
       env,
       windowsHide: true,
@@ -150,9 +162,10 @@ export function startWranglerOAuthLogin(
 ): Promise<string> {
   cancelWranglerLogin();
   return new Promise((resolve, reject) => {
-    const wranglerJs = resolveWranglerBin();
+    const wranglerCli = resolveWranglerCli();
+    const preloadPath = ensureWranglerPreloadShim();
     const env = buildWranglerEnv(bootstrapPort);
-    const child = spawn(process.execPath, [wranglerJs, 'login', '--browser=false'], {
+    const child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, 'login', '--browser=false'], {
       cwd: app.getPath('userData'),
       env,
       windowsHide: true,
