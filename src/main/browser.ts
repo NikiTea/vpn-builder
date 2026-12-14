@@ -109,7 +109,7 @@ export class WizardBrowserController {
     if (port) {
       await this.wizardSession.setProxy({
         proxyRules: `socks5://127.0.0.1:${port},http://127.0.0.1:${port}`,
-        proxyBypassRules: '<-loopback>',
+        proxyBypassRules: '<local>,localhost,127.0.0.1,[::1]',
       });
       this.filterEnabled = true;
       this.onLog(`Изолированный браузер подключён к прокси 127.0.0.1:${port}`, 'info');
