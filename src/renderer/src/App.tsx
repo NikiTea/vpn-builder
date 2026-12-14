@@ -5,6 +5,9 @@ import cloudflareNameserversImg from './assets/guides/cloudflare-nameservers.jpg
 import digitalplatChangeNsImg from './assets/guides/digitalplat-change-ns.png';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
 import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
+import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
+import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
+import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import type {
   AppLogEvent,
   BuilderState,
@@ -629,8 +632,11 @@ export default function App() {
                 {state?.customDomain ? <span className="mono">{state.customDomain}</span> : 'из Шага 2'}).
               </li>
               <li>
-                После создания в настройках ресурса включите: <b>Протокол источника = HTTPS</b>, <b>WebSockets = ON</b>, <b>Заголовок Host =</b>{' '}
-                <span className="mono">{state?.mainDomain || state?.customDomain}</span>.
+                После создания нажмите <b>«Открыть настройки CDN ресурса →»</b> и настройте 3 пункта:
+                <br />• <b>Общие:</b> Протокол источника = <b>HTTPS</b>.
+                <br />• <b>Контент → WebSockets:</b> включите тумблер <b>«Включить WebSockets»</b>.
+                <br />• <b>HTTP-заголовки → в самом низу «Заголовок Host» → «Изменить заголовок Host»:</b> впишите{' '}
+                <span className="mono">{state?.mainDomain || state?.customDomain}</span> (верхний пункт «Добавить заголовки запросов» оставьте выключенным!).
               </li>
               <li>
                 Впишите полученный домен <span className="mono">*.gcorecdn.com</span> ниже и нажмите <b>Сохранить, передеплоить и завершить</b>.
@@ -638,9 +644,12 @@ export default function App() {
             </ol>
 
             <details className="guide-details">
-              <summary>Показать скриншоты: где нажать «Начните бесплатно» и что вписать в «Источник»</summary>
+              <summary>Показать скриншоты настройки Gcore CDN (создание + WebSockets)</summary>
               <img className="guide-img" src={gcoreStartFreeImg} alt="Gcore CDN — Начните бесплатно" />
               <img className="guide-img" src={gcoreCreateResourceImg} alt="Gcore CDN — Домен и URL источника" />
+              <img className="guide-img" src={gcoreCreatedImg} alt="Gcore CDN — Ресурс создан" />
+              <img className="guide-img" src={gcoreMenuWebsocketsImg} alt="Gcore CDN — Меню Контент → WebSockets" />
+              <img className="guide-img" src={gcoreWebsocketsOnImg} alt="Gcore CDN — Включить WebSockets" />
             </details>
 
             <div className="row-wrap">
