@@ -120,11 +120,15 @@ export function clearOAuthSession(): void {
   }
 }
 
-function buildWranglerEnv(bootstrapPort: number | null): NodeJS.ProcessEnv {
+function buildWranglerEnv(
+  bootstrapPort: number | null,
+  extraEnv?: Record<string, string>
+): NodeJS.ProcessEnv {
   const cfAuth = getCfAuthDir();
   fs.mkdirSync(cfAuth, { recursive: true });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(extraEnv || {}),
     ELECTRON_RUN_AS_NODE: '1',
     XDG_CONFIG_HOME: cfAuth,
     NO_PROXY: 'localhost,127.0.0.1',
@@ -145,12 +149,13 @@ function runWranglerOnce(
   args: string[],
   bootstrapPort: number | null,
   cwd: string,
-  onLog?: CfLogFn
+  onLog?: CfLogFn,
+  extraEnv?: Record<string, string>
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const wranglerCli = resolveWranglerCli();
     const preloadPath = ensureWranglerPreloadShim();
-    const env = buildWranglerEnv(bootstrapPort);
+    const env = buildWranglerEnv(bootstrapPort, extraEnv);
     const child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, ...args], {
       cwd,
       env,
@@ -194,17 +199,18 @@ export async function runWranglerCommand(
   args: string[],
   bootstrapPort: number | null,
   cwd: string,
-  onLog?: CfLogFn
+  onLog?: CfLogFn,
+  extraEnv?: Record<string, string>
 ): Promise<{ stdout: string; stderr: string }> {
   // Always try direct first (works with user's own VPN or direct ISP access to api.cloudflare.com)
   try {
-    return await runWranglerOnce(args, null, cwd, onLog);
+    return await runWranglerOnce(args, null, cwd, onLog, extraEnv);
   } catch (directErr) {
     if (!bootstrapPort || !isNetworkError(directErr)) {
       throw directErr;
     }
     onLog?.('[wrangler] Прямое подключение к Cloudflare API не удалось — пробуем через прокси регистрации...', 'warn');
-    return runWranglerOnce(args, bootstrapPort, cwd, onLog);
+    return runWranglerOnce(args, bootstrapPort, cwd, onLog, extraEnv);
   }
 }
 

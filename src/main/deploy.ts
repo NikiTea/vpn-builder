@@ -386,7 +386,11 @@ export { __gcoreSubWrapper as default };
     ],
     bootstrapPort,
     workDir,
-    onLog
+    onLog,
+    {
+      CLOUDFLARE_API_TOKEN: readOAuthToken(),
+      CLOUDFLARE_ACCOUNT_ID: accId,
+    }
   );
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
   return state;
