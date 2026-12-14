@@ -449,16 +449,24 @@ export default function App() {
                   <h2>Шаг 2. Бесплатный домен DigitalPlat</h2>
                   <ol className="steps-list">
                     <li>Откройте DigitalPlat справа и войдите через GitHub.</li>
-                    <li>Зарегистрируйте бесплатный домен (например <span className="mono">myproxy.dpdns.org</span>).</li>
+                    <li>Зарегистрируйте бесплатный домен (например <span className="mono">myproxy.dpdns.org</span>). Если попросит заполнить адрес — воспользуйтесь генератором <span className="mono">usaddressgenerator.net/ru</span>.</li>
                     <li>Впишите полученный домен ниже и нажмите <b>Создать / Проверить в Cloudflare</b>.</li>
                     <li>Скопируйте выданные 2 NS-сервера и замените ими NS в DigitalPlat («Использовать другие серверы имён»).</li>
                   </ol>
-                  <button
-                    className="sm"
-                    onClick={() => void window.vpnApi.loadUrl('https://dash.domain.digitalplat.org/')}
-                  >
-                    Открыть DigitalPlat справа
-                  </button>
+                  <div className="row-wrap">
+                    <button
+                      className="sm"
+                      onClick={() => void window.vpnApi.loadUrl('https://dash.domain.digitalplat.org/')}
+                    >
+                      Открыть DigitalPlat справа
+                    </button>
+                    <button
+                      className="sm"
+                      onClick={() => void window.vpnApi.loadUrl('https://usaddressgenerator.net/ru')}
+                    >
+                      Генератор адресов (US)
+                    </button>
+                  </div>
                   <div className="field">
                     <label>Ваш домен (без https://)</label>
                     <input

@@ -33,6 +33,7 @@ export const WHITELIST_DOMAIN_SUFFIXES: readonly string[] = [
   // Email / CDN assets used during signup
   'stripe.com',
   'gravatar.com',
+  'usaddressgenerator.net',
 ];
 
 export function isHostWhitelisted(hostname: string): boolean {
