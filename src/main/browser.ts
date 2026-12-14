@@ -19,6 +19,12 @@ export class WizardBrowserController {
     private readonly onLog: BrowserLogListener
   ) {
     this.wizardSession = session.fromPartition('persist:wizard');
+    const cleanUa = this.wizardSession
+      .getUserAgent()
+      .replace(/\s+Electron\/\S+/gi, '')
+      .replace(/\s+vpn-builder-app\/\S+/gi, '')
+      .replace(/\s+VPN\s+Builder\/\S+/gi, '');
+    this.wizardSession.setUserAgent(cleanUa);
     this.installWhitelistFilter();
   }
 

@@ -401,6 +401,7 @@ export default function App() {
                   </p>
                   <ol className="steps-list">
                     <li>Зарегистрируйтесь или войдите в Cloudflare в окне справа (используйте отдельную/чистую почту).</li>
+                    <li>Если Cloudflare пишет <i>«You are unable to sign up at this time»</i> — нажмите <b>Выкл</b> в правом верхнем углу (антифрод CF не любит публичный ProxyIP), пройдите регистрацию напрямую или через Google, и затем снова нажмите <b>Вкл</b>.</li>
                     <li>После входа нажмите кнопку ниже — откроется страница подтверждения Wrangler, нажмите <b>Allow</b>.</li>
                   </ol>
                   <div className="row-wrap">
