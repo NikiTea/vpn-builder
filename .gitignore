@@ -1,0 +1,11 @@
+node_modules/
+out/
+dist/
+release/
+.env
+resources/bin/
+resources/raw-worker.js
+src/main/bootstrap.generated.ts
+MEMORY.md
+*.log
+*.tsbuildinfo

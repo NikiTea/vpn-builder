@@ -1,0 +1,76 @@
+name: Build Desktop Apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            singbox_target: win-x64
+          - os: macos-latest
+            platform: mac
+            singbox_target: mac-arm64,mac-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (allow electron install scripts)
+        run: npm ci --foreground-scripts
+
+      - name: Write .env from GitHub Secrets (optional)
+        shell: bash
+        env:
+          BOOTSTRAP_SERVER: ${{ secrets.BOOTSTRAP_SERVER }}
+          BOOTSTRAP_PORT: ${{ secrets.BOOTSTRAP_PORT }}
+          BOOTSTRAP_UUID: ${{ secrets.BOOTSTRAP_UUID }}
+          BOOTSTRAP_SNI: ${{ secrets.BOOTSTRAP_SNI }}
+          BOOTSTRAP_HOST: ${{ secrets.BOOTSTRAP_HOST }}
+          BOOTSTRAP_PATH: ${{ secrets.BOOTSTRAP_PATH }}
+        run: |
+          {
+            echo "BOOTSTRAP_SERVER=${BOOTSTRAP_SERVER}"
+            echo "BOOTSTRAP_PORT=${BOOTSTRAP_PORT:-443}"
+            echo "BOOTSTRAP_UUID=${BOOTSTRAP_UUID}"
+            echo "BOOTSTRAP_SNI=${BOOTSTRAP_SNI}"
+            echo "BOOTSTRAP_HOST=${BOOTSTRAP_HOST}"
+            echo "BOOTSTRAP_PATH=${BOOTSTRAP_PATH:-/vl/gcore}"
+          } > .env
+
+      - name: Fetch sing-box, BPB worker and generate bootstrap config
+        run: |
+          node scripts/fetch-singbox.mjs --target=${{ matrix.singbox_target }}
+          node scripts/fetch-worker.mjs
+          node scripts/gen-bootstrap.mjs
+
+      - name: Build Electron bundles
+        run: npm run build
+
+      - name: Package ${{ matrix.platform }} installer
+        run: npx electron-builder --${{ matrix.platform }} --publish never
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-builder-${{ matrix.platform }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error

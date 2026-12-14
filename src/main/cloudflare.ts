@@ -1,0 +1,323 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
+import path from 'node:path';
+import { app } from 'electron';
+import { getCfAuthDir } from './store';
+
+const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
+
+export type CfLogFn = (msg: string, level?: 'info' | 'warn' | 'error') => void;
+
+export interface CfApiResponse<T = unknown> {
+  status: number;
+  ok: boolean;
+  data: {
+    success?: boolean;
+    result?: T;
+    errors?: Array<{ code: number; message: string }>;
+  } | null;
+}
+
+export function getWranglerConfigTomlPath(): string {
+  return path.join(getCfAuthDir(), '.wrangler', 'config', 'default.toml');
+}
+
+export function resolveWranglerBin(): string {
+  const candidates = [
+    path.join(app.getAppPath(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+    path.join(process.cwd(), 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) {
+      return c;
+    }
+  }
+  try {
+    return require.resolve('wrangler/bin/wrangler.js');
+  } catch {
+    throw new Error('Не найден модуль wrangler/bin/wrangler.js');
+  }
+}
+
+export function readOAuthToken(): string {
+  const tomlPath = getWranglerConfigTomlPath();
+  if (!fs.existsSync(tomlPath)) {
+    throw new Error('Вы ещё не авторизовались в Cloudflare. Нажмите «Подключить Cloudflare».');
+  }
+  const toml = fs.readFileSync(tomlPath, 'utf8');
+  const match = toml.match(/^\s*oauth_token\s*=\s*"([^"]+)"/m);
+  if (!match) {
+    throw new Error('Токен Cloudflare не найден в конфиге wrangler. Повторите вход.');
+  }
+  return match[1];
+}
+
+export function hasOAuthToken(): boolean {
+  try {
+    readOAuthToken();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearOAuthSession(): void {
+  const dir = getCfAuthDir();
+  if (fs.existsSync(dir)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function buildWranglerEnv(bootstrapPort: number | null): NodeJS.ProcessEnv {
+  const cfAuth = getCfAuthDir();
+  fs.mkdirSync(cfAuth, { recursive: true });
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    XDG_CONFIG_HOME: cfAuth,
+    NO_PROXY: 'localhost,127.0.0.1',
+    no_proxy: 'localhost,127.0.0.1',
+  };
+  delete env.CI;
+  if (bootstrapPort) {
+    const proxyUrl = `http://127.0.0.1:${bootstrapPort}`;
+    env.HTTPS_PROXY = proxyUrl;
+    env.HTTP_PROXY = proxyUrl;
+    env.https_proxy = proxyUrl;
+    env.http_proxy = proxyUrl;
+  }
+  return env;
+}
+
+export function runWranglerCommand(
+  args: string[],
+  bootstrapPort: number | null,
+  cwd: string,
+  onLog?: CfLogFn
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const wranglerJs = resolveWranglerBin();
+    const env = buildWranglerEnv(bootstrapPort);
+    const child = spawn(process.execPath, [wranglerJs, ...args], {
+      cwd,
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (d: Buffer) => {
+      const s = d.toString('utf8');
+      stdout += s;
+      const clean = s.trim();
+      if (clean && onLog) onLog(`[wrangler] ${clean}`, 'info');
+    });
+    child.stderr?.on('data', (d: Buffer) => {
+      const s = d.toString('utf8');
+      stderr += s;
+      const clean = s.trim();
+      if (clean && onLog) onLog(`[wrangler] ${clean}`, 'warn');
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const msg = [stdout, stderr].filter(Boolean).join('\n').trim();
+        reject(new Error(`wrangler ${args.join(' ')} завершился с кодом ${code}${msg ? `:\n${msg}` : ''}`));
+      }
+    });
+  });
+}
+
+let activeLoginProc: ChildProcess | null = null;
+
+export function cancelWranglerLogin(): void {
+  if (activeLoginProc && !activeLoginProc.killed) {
+    activeLoginProc.kill();
+    activeLoginProc = null;
+  }
+}
+
+export function startWranglerOAuthLogin(
+  bootstrapPort: number | null,
+  onAuthUrl: (url: string) => void,
+  onLog: CfLogFn
+): Promise<string> {
+  cancelWranglerLogin();
+  return new Promise((resolve, reject) => {
+    const wranglerJs = resolveWranglerBin();
+    const env = buildWranglerEnv(bootstrapPort);
+    const child = spawn(process.execPath, [wranglerJs, 'login', '--browser=false'], {
+      cwd: app.getPath('userData'),
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    activeLoginProc = child;
+
+    let combined = '';
+    let urlEmitted = false;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cancelWranglerLogin();
+        reject(new Error('Таймаут ожидания входа через Cloudflare OAuth (3 минуты).'));
+      }
+    }, 180_000);
+
+    const inspectChunk = (chunk: string, level: 'info' | 'warn') => {
+      combined += chunk;
+      const clean = chunk.trim();
+      if (clean) onLog(`[wrangler login] ${clean}`, level);
+      if (!urlEmitted) {
+        const match = combined.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/auth[^\s"'<>]+/i);
+        if (match) {
+          urlEmitted = true;
+          onAuthUrl(match[0]);
+        }
+      }
+    };
+
+    child.stdout?.on('data', (d: Buffer) => inspectChunk(d.toString('utf8'), 'info'));
+    child.stderr?.on('data', (d: Buffer) => inspectChunk(d.toString('utf8'), 'warn'));
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      activeLoginProc = null;
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      activeLoginProc = null;
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        try {
+          resolve(readOAuthToken());
+        } catch (err) {
+          reject(err);
+        }
+      } else {
+        reject(new Error(`wrangler login завершился с кодом ${code}`));
+      }
+    });
+  });
+}
+
+function httpsOverHttpProxy<T>(
+  targetUrl: string,
+  method: string,
+  headers: Record<string, string>,
+  bodyStr: string | undefined,
+  proxyPort: number
+): Promise<CfApiResponse<T>> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(targetUrl);
+    const targetPort = Number(parsed.port) || 443;
+    const connectReq = http.request({
+      host: '127.0.0.1',
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${parsed.hostname}:${targetPort}`,
+      timeout: 20_000,
+    });
+
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+        return;
+      }
+      socket.on('error', (err) => reject(err));
+      const tlsSock = tls.connect({
+        socket,
+        servername: parsed.hostname,
+      });
+      tlsSock.on('error', (err) => reject(err));
+      const req = https.request(
+        {
+          hostname: parsed.hostname,
+          port: targetPort,
+          path: parsed.pathname + parsed.search,
+          method,
+          headers,
+          agent: false,
+          timeout: 25_000,
+          createConnection: () => tlsSock,
+        },
+        (resp) => {
+          const chunks: Buffer[] = [];
+          resp.on('data', (c: Buffer) => chunks.push(c));
+          resp.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            let data: CfApiResponse<T>['data'] = null;
+            try {
+              data = JSON.parse(raw);
+            } catch {
+              data = null;
+            }
+            const status = resp.statusCode || 0;
+            resolve({ status, ok: status >= 200 && status < 300, data });
+          });
+        }
+      );
+      req.on('error', reject);
+      req.on('timeout', () => req.destroy(new Error('Cloudflare API request timeout')));
+      if (bodyStr !== undefined) {
+        req.write(bodyStr);
+      }
+      req.end();
+    });
+
+    connectReq.on('error', reject);
+    connectReq.on('timeout', () => connectReq.destroy(new Error('Proxy CONNECT timeout')));
+    connectReq.end();
+  });
+}
+
+export async function cfRequest<T = unknown>(
+  token: string,
+  endpoint: string,
+  opts: { method?: string; body?: unknown; bootstrapPort?: number | null } = {}
+): Promise<CfApiResponse<T>> {
+  const method = opts.method || 'GET';
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+  };
+  let payload: string | undefined;
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(opts.body);
+    headers['Content-Length'] = String(Buffer.byteLength(payload));
+  }
+  const url = `${CF_API_BASE}${endpoint}`;
+
+  if (opts.bootstrapPort) {
+    return httpsOverHttpProxy<T>(url, method, headers, payload, opts.bootstrapPort);
+  }
+
+  const res = await fetch(url, { method, headers, body: payload });
+  const data = (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
+  return { status: res.status, ok: res.ok, data };
+}
+
+export function unwrapCf<T>(resp: CfApiResponse<T>, context: string): T {
+  if (!resp.ok || !resp.data?.success || resp.data.result === undefined) {
+    const errs =
+      resp.data?.errors?.map((e) => `${e.code}: ${e.message}`).join('; ') ||
+      `HTTP ${resp.status}`;
+    throw new Error(`${context}: ${errs}`);
+  }
+  return resp.data.result;
+}
