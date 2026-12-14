@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import type {
   AppLogEvent,
@@ -184,15 +184,26 @@ function registerIpcHandlers(): void {
     await browserCtrl?.clearCookies();
   });
 
-  ipcMain.handle('cf:login', async () => {
+  ipcMain.handle('cf:login', async (_e, useExternalBrowser = false) => {
     try {
       const port = singbox.bootstrap.port;
-      emitLog('cf', 'Запуск Cloudflare OAuth (откройте окно справа и нажмите Allow)...', 'info');
+      emitLog(
+        'cf',
+        useExternalBrowser
+          ? 'Запуск Cloudflare OAuth в системном браузере (нажмите Allow)...'
+          : 'Запуск Cloudflare OAuth (откройте окно справа и нажмите Allow)...',
+        'info'
+      );
       await startWranglerOAuthLogin(
         port,
         (oauthUrl) => {
-          emitLog('cf', 'Получена ссылка авторизации, открываем во встроенном браузере...', 'info');
-          void browserCtrl?.loadURL(oauthUrl);
+          if (useExternalBrowser) {
+            emitLog('cf', 'Открываем ссылку авторизации в обычном браузере...', 'info');
+            void shell.openExternal(oauthUrl);
+          } else {
+            emitLog('cf', 'Получена ссылка авторизации, открываем во встроенном браузере...', 'info');
+            void browserCtrl?.loadURL(oauthUrl);
+          }
         },
         (msg, lvl = 'info') => emitLog('cf', msg, lvl)
       );
@@ -306,16 +317,28 @@ async function cleanupAll(): Promise<void> {
   await singbox.stopAll().catch(() => {});
 }
 
-app.whenReady().then(() => {
-  registerIpcHandlers();
-  createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    registerIpcHandlers();
+    createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
 
 app.on('before-quit', (e) => {
   if (!isCleaningUp) {

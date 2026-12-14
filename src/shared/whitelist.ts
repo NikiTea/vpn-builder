@@ -5,6 +5,7 @@
 export const WHITELIST_DOMAIN_SUFFIXES: readonly string[] = [
   // Cloudflare
   'cloudflare.com',
+  'cloudflare.net',
   'cloudflareinsights.com',
   'cloudflareaccess.com',
   'cloudflarestatus.com',

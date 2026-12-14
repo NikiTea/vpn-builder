@@ -164,11 +164,16 @@ export default function App() {
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const handleCfLogin = async () => {
+  const handleCfLogin = async (useExternalBrowser = false) => {
     setBusy(true);
-    setBanner({ type: 'info', text: 'Открываем страницу OAuth в браузере справа — нажмите «Allow»...' });
+    setBanner({
+      type: 'info',
+      text: useExternalBrowser
+        ? 'Открываем страницу OAuth в вашем обычном браузере — войдите и нажмите «Allow»...'
+        : 'Открываем страницу OAuth в браузере справа — нажмите «Allow»...',
+    });
     try {
-      const res = await window.vpnApi.cfLogin();
+      const res = await window.vpnApi.cfLogin(useExternalBrowser);
       if (res.ok && res.state) {
         setState(res.state);
         setOauthLoggedIn(true);
@@ -423,9 +428,12 @@ export default function App() {
                       Подключён аккаунт: <b>{state.accEmail}</b>
                     </div>
                   ) : null}
-                  <div className="row">
-                    <button className="primary" disabled={busy} onClick={() => void handleCfLogin()}>
-                      {oauthLoggedIn ? 'Переподключить Cloudflare' : 'Подключить Cloudflare (OAuth)'}
+                  <div className="row-wrap">
+                    <button className="primary" disabled={busy} onClick={() => void handleCfLogin(true)}>
+                      {oauthLoggedIn ? 'Переподключить (через Chrome/Edge)' : 'Подключить Cloudflare (через Chrome/Edge)'}
+                    </button>
+                    <button disabled={busy} onClick={() => void handleCfLogin(false)}>
+                      В окне справа
                     </button>
                     {oauthLoggedIn && (
                       <button className="success" onClick={() => setStep(2)}>

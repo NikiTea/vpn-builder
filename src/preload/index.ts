@@ -36,13 +36,13 @@ const api = {
   reloadBrowser: (): Promise<void> => ipcRenderer.invoke('browser:reload'),
   clearBrowserCookies: (): Promise<void> => ipcRenderer.invoke('browser:clearCookies'),
 
-  cfLogin: (): Promise<{
+  cfLogin: (useExternalBrowser = false): Promise<{
     ok: boolean;
     accEmail?: string;
     accId?: string;
     state?: BuilderState;
     error?: string;
-  }> => ipcRenderer.invoke('cf:login'),
+  }> => ipcRenderer.invoke('cf:login', useExternalBrowser),
   cfLogout: (): Promise<BuilderState> => ipcRenderer.invoke('cf:logout'),
   cfEnsureZone: (domain: string): Promise<DeployZoneResult & { state: BuilderState }> =>
     ipcRenderer.invoke('cf:ensureZone', domain),
