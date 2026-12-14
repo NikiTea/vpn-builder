@@ -3,6 +3,8 @@ import QRCode from 'qrcode';
 import digitalplatRegisterImg from './assets/guides/digitalplat-register.png';
 import cloudflareNameserversImg from './assets/guides/cloudflare-nameservers.jpg';
 import digitalplatChangeNsImg from './assets/guides/digitalplat-change-ns.png';
+import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
+import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import type {
   AppLogEvent,
   BuilderState,
@@ -615,18 +617,44 @@ export default function App() {
           <div className="card">
             <h2>Шаг 4. Gcore Free CDN (обход 16 КБ)</h2>
             <ol className="steps-list">
-              <li>Нажмите <b>Открыть Gcore Portal</b> — откроется чистый {browserName} через зарубежный прокси (чтобы Gcore не видел РФ). Если раньше заходили без прокси, сначала нажмите «Очистить куки».</li>
-              <li>Создайте бесплатный CDN-ресурс (Edge Network), укажите источник: <span className="mono">{state?.customDomain || state?.mainDomain}</span>.</li>
-              <li>В настройках ресурса включите: <b>Протокол источника = HTTPS</b>, <b>WebSockets = ON</b>, <b>Заголовок Host =</b> <span className="mono">{state?.customDomain || state?.mainDomain}</span>.</li>
-              <li>Впишите полученный домен <span className="mono">*.gcorecdn.com</span> ниже и нажмите завершить.</li>
+              <li>
+                Нажмите <b>Открыть Gcore Portal</b> — откроется чистый {browserName} через зарубежный прокси (чтобы Gcore не видел РФ). Если раньше заходили без прокси, сначала нажмите «Очистить куки».
+              </li>
+              <li>
+                После регистрации перейдите слева в <b>Сеть → CDN</b> и нажмите белую кнопку <b>«Начните бесплатно»</b> (карта не нужна).
+              </li>
+              <li>
+                На экране создания ресурса в блоке <b>Домен</b> оставьте или задайте имя <span className="mono">*.gcorecdn.com</span>, а в блоке <b>Источник → URL или IP источника</b> вставьте:{' '}
+                <span className="mono">{state?.mainDomain || state?.customDomain}</span> (или ваш домен{' '}
+                {state?.customDomain ? <span className="mono">{state.customDomain}</span> : 'из Шага 2'}).
+              </li>
+              <li>
+                После создания в настройках ресурса включите: <b>Протокол источника = HTTPS</b>, <b>WebSockets = ON</b>, <b>Заголовок Host =</b>{' '}
+                <span className="mono">{state?.mainDomain || state?.customDomain}</span>.
+              </li>
+              <li>
+                Впишите полученный домен <span className="mono">*.gcorecdn.com</span> ниже и нажмите <b>Сохранить, передеплоить и завершить</b>.
+              </li>
             </ol>
+
+            <details className="guide-details">
+              <summary>Показать скриншоты: где нажать «Начните бесплатно» и что вписать в «Источник»</summary>
+              <img className="guide-img" src={gcoreStartFreeImg} alt="Gcore CDN — Начните бесплатно" />
+              <img className="guide-img" src={gcoreCreateResourceImg} alt="Gcore CDN — Домен и URL источника" />
+            </details>
+
             <div className="row-wrap">
               <button className="primary" onClick={() => void openPage('https://portal.gcore.com/', true)}>
                 Открыть Gcore Portal (с прокси)
               </button>
+              {state?.mainDomain && (
+                <button className="sm" onClick={() => void copy('origin-pages', state.mainDomain!)}>
+                  {copiedKey === 'origin-pages' ? 'Скопировано!' : `Копировать источник (${state.mainDomain})`}
+                </button>
+              )}
               {state?.customDomain && (
                 <button className="sm" onClick={() => void copy('origin', state.customDomain!)}>
-                  {copiedKey === 'origin' ? 'Скопировано!' : `Копировать источник (${state.customDomain})`}
+                  {copiedKey === 'origin' ? 'Скопировано!' : `Копировать домен (${state.customDomain})`}
                 </button>
               )}
             </div>
