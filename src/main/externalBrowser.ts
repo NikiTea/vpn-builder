@@ -1,12 +1,204 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { app, shell } from 'electron';
-import { isUrlAllowedInWizard } from '../shared/whitelist';
+import { isHostWhitelisted, isUrlAllowedInWizard } from '../shared/whitelist';
 
 export interface BrowserLaunchInfo {
   browserName: string;
   executable: string | null;
+}
+
+let routerServer: http.Server | null = null;
+let routerPort: number | null = null;
+let routerStartPromise: Promise<number> | null = null;
+let currentUpstreamPort: number | null = null;
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}
+
+function parseAuthority(authority: string): { host: string; port: number } | null {
+  if (!authority) return null;
+  if (authority.startsWith('[')) {
+    const endIdx = authority.indexOf(']');
+    if (endIdx === -1) return null;
+    const host = authority.slice(1, endIdx);
+    const rest = authority.slice(endIdx + 1);
+    const port = rest.startsWith(':') ? Number(rest.slice(1)) : 443;
+    if (!host || !Number.isFinite(port) || port <= 0) return null;
+    return { host, port };
+  }
+  const colonIdx = authority.lastIndexOf(':');
+  if (colonIdx === -1) {
+    return { host: authority, port: 443 };
+  }
+  const host = authority.slice(0, colonIdx);
+  const port = Number(authority.slice(colonIdx + 1));
+  if (!host || !Number.isFinite(port) || port <= 0) return null;
+  return { host, port };
+}
+
+export function setWizardBrowserProxyUpstream(port: number | null): void {
+  currentUpstreamPort = port;
+}
+
+export function ensureWizardBrowserProxy(): Promise<number> {
+  if (routerPort !== null && routerServer) {
+    return Promise.resolve(routerPort);
+  }
+  if (routerStartPromise) {
+    return routerStartPromise;
+  }
+
+  routerStartPromise = new Promise<number>((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const rawUrl = req.url || '';
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${req.headers.host || ''}${rawUrl}`);
+      } catch {
+        res.writeHead(400);
+        res.end('Bad Request');
+        return;
+      }
+
+      const upstream = currentUpstreamPort;
+      const direct = upstream === null || isLoopbackHost(parsed.hostname);
+
+      if (!direct && !isHostWhitelisted(parsed.hostname)) {
+        res.writeHead(403);
+        res.end('Blocked by VPN Builder whitelist');
+        return;
+      }
+
+      const headers = { ...req.headers };
+      delete headers['proxy-connection'];
+
+      const proxyReq = direct
+        ? http.request(
+            {
+              hostname: parsed.hostname,
+              port: parsed.port ? Number(parsed.port) : 80,
+              method: req.method,
+              path: `${parsed.pathname}${parsed.search}`,
+              headers,
+            },
+            (proxyRes) => {
+              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+              proxyRes.pipe(res);
+            }
+          )
+        : http.request(
+            {
+              hostname: '127.0.0.1',
+              port: upstream!,
+              method: req.method,
+              path: parsed.toString(),
+              headers: req.headers,
+            },
+            (proxyRes) => {
+              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+              proxyRes.pipe(res);
+            }
+          );
+
+      proxyReq.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(502);
+        }
+        res.end();
+      });
+
+      req.on('error', () => proxyReq.destroy());
+      req.pipe(proxyReq);
+    });
+
+    server.on('connect', (req, clientSocket, head) => {
+      const authority = req.url || '';
+      const target = parseAuthority(authority);
+      if (!target) {
+        clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+        return;
+      }
+
+      const upstream = currentUpstreamPort;
+      const direct = upstream === null || isLoopbackHost(target.host);
+
+      if (!direct && !isHostWhitelisted(target.host)) {
+        clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        return;
+      }
+
+      if (direct) {
+        const targetSocket = net.connect(target.port, target.host, () => {
+          clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (head.length > 0) targetSocket.write(head);
+          targetSocket.pipe(clientSocket);
+          clientSocket.pipe(targetSocket);
+        });
+        targetSocket.on('error', () => {
+          if (!clientSocket.destroyed) {
+            clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          }
+        });
+        clientSocket.on('error', () => targetSocket.destroy());
+        clientSocket.on('close', () => targetSocket.destroy());
+        targetSocket.on('close', () => clientSocket.destroy());
+      } else {
+        const upstreamSocket = net.connect(upstream!, '127.0.0.1', () => {
+          upstreamSocket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+          if (head.length > 0) upstreamSocket.write(head);
+          upstreamSocket.pipe(clientSocket);
+          clientSocket.pipe(upstreamSocket);
+        });
+        upstreamSocket.on('error', () => {
+          if (!clientSocket.destroyed) {
+            clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          }
+        });
+        clientSocket.on('error', () => upstreamSocket.destroy());
+        clientSocket.on('close', () => upstreamSocket.destroy());
+        upstreamSocket.on('close', () => clientSocket.destroy());
+      }
+    });
+
+    server.on('error', (err) => {
+      routerStartPromise = null;
+      reject(err);
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        routerServer = server;
+        routerPort = addr.port;
+        resolve(addr.port);
+      } else {
+        routerStartPromise = null;
+        reject(new Error('Не удалось получить локальный порт маршрутизатора браузера'));
+      }
+    });
+  });
+
+  return routerStartPromise;
+}
+
+export function stopWizardBrowserProxy(): void {
+  currentUpstreamPort = null;
+  if (routerServer) {
+    try {
+      routerServer.close();
+    } catch {
+      // ignore
+    }
+    routerServer = null;
+    routerPort = null;
+    routerStartPromise = null;
+  }
 }
 
 export function getCleanProfileDir(): string {
@@ -81,18 +273,17 @@ export async function openInWizardBrowser(
   const profileDir = getCleanProfileDir();
   fs.mkdirSync(profileDir, { recursive: true });
 
+  setWizardBrowserProxyUpstream(proxyPort);
+  const localProxyPort = await ensureWizardBrowserProxy();
+
   const args = [
     `--user-data-dir=${profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
+    `--proxy-server=http://127.0.0.1:${localProxyPort}`,
+    '--proxy-bypass-list=<local>;localhost;127.0.0.1;[::1]',
+    url,
   ];
-
-  if (proxyPort) {
-    args.push(`--proxy-server=http://127.0.0.1:${proxyPort}`);
-    args.push('--proxy-bypass-list=<local>;localhost;127.0.0.1;[::1]');
-  }
-
-  args.push(url);
 
   const child = spawn(found.executable, args, {
     detached: true,
@@ -102,7 +293,7 @@ export async function openInWizardBrowser(
   child.unref();
 
   onLog(
-    `Открыто в ${found.browserName} (${proxyPort ? `чистый профиль + прокси :${proxyPort}` : 'чистый профиль, напрямую'}): ${url}`,
+    `Открыто в ${found.browserName} (${proxyPort ? `чистый профиль + прокси :${proxyPort}` : 'чистый профиль, напрямую без прокси'}): ${url}`,
     'info'
   );
   return { ok: true, browserName: found.browserName };

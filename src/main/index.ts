@@ -21,6 +21,8 @@ import {
   clearCleanBrowserProfile,
   findChromiumBrowser,
   openInWizardBrowser,
+  setWizardBrowserProxyUpstream,
+  stopWizardBrowserProxy,
 } from './externalBrowser';
 import { probeGcoreNodes, testDirectSubscription } from './gcoreTest';
 import { SingboxManager } from './singbox';
@@ -120,10 +122,13 @@ function registerIpcHandlers(): void {
     bootstrapBypassed = false;
     try {
       await singbox.startBootstrap();
+      setWizardBrowserProxyUpstream(singbox.bootstrap.port);
+      emitLog('browser', `Браузер мастера переключён на прокси регистрации (:${singbox.bootstrap.port})`, 'info');
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+      setWizardBrowserProxyUpstream(null);
       emitLog('bootstrap', `Ошибка запуска прокси владельца: ${lastError}`, 'error');
       emitProxyStatus();
       return { ok: false, error: lastError, status: getProxyStatus() };
@@ -131,14 +136,18 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('bootstrap:stop', async () => {
+    setWizardBrowserProxyUpstream(null);
     await singbox.stopBootstrap();
+    emitLog('browser', 'Прокси выключен — браузер мастера теперь работает напрямую (без перезапуска)', 'info');
     emitProxyStatus();
     return getProxyStatus();
   });
 
   ipcMain.handle('bootstrap:skip', async () => {
     bootstrapBypassed = true;
+    setWizardBrowserProxyUpstream(null);
     await singbox.stopBootstrap();
+    emitLog('browser', 'Прокси пропущен — браузер мастера работает напрямую', 'info');
     emitProxyStatus();
     return getProxyStatus();
   });
@@ -271,6 +280,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('myvpn:start', async () => {
     lastError = null;
     try {
+      setWizardBrowserProxyUpstream(null);
       await singbox.stopBootstrap();
       const state = loadState();
       const port = await singbox.startPersonal(state);
@@ -307,6 +317,7 @@ async function cleanupAll(): Promise<void> {
   if (isCleaningUp) return;
   isCleaningUp = true;
   cancelWranglerLogin();
+  stopWizardBrowserProxy();
   await sysProxy.disable().catch(() => {});
   await singbox.stopAll().catch(() => {});
 }
