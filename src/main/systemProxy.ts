@@ -175,9 +175,9 @@ public class WinInet {
     }
     const p = String(port);
     for (const service of services) {
-      await execFileAsync('networksetup', ['-setwebproxy', service, '127.0.0.1', p]);
-      await execFileAsync('networksetup', ['-setsecurewebproxy', service, '127.0.0.1', p]);
-      await execFileAsync('networksetup', ['-setsocksfirewallproxy', service, '127.0.0.1', p]);
+      await execFileAsync('networksetup', ['-setwebproxy', service, '127.0.0.1', p]).catch(() => {});
+      await execFileAsync('networksetup', ['-setsecurewebproxy', service, '127.0.0.1', p]).catch(() => {});
+      await execFileAsync('networksetup', ['-setsocksfirewallproxy', service, '127.0.0.1', p]).catch(() => {});
     }
   }
 

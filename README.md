@@ -1,60 +1,78 @@
-# VPN Builder — сборщик личного бесплатного VPN
+# VPN Builder
 
-Настольное приложение для Windows 11 и macOS, которое по шагам помогает другу поднять **собственный** бесплатный VPN (Cloudflare Pages + BPB Worker v5.1.1 + домен DigitalPlat + Gcore Free CDN) и сразу получить готовую ссылку подписки + QR-код для **Happ**, **Hiddify**, **v2rayN**, **v2rayNG**.
+Десктопное приложение для **Windows 11** и **macOS** (Apple Silicon & Intel), которое за 4 шага помогает развернуть **собственный бесплатный личный VPN** на базе **Cloudflare Pages (BPB Worker Panel v5.1.1)** + **Gcore Free CDN** (обход 16 КБ-ограничения Cloudflare без аренды VPS и без привязки банковской карты).
 
-## Зачем нужен временный прокси владельца внутри приложения
+## Возможности
 
-Регистрация в Cloudflare и особенно в Gcore с российского IP часто режется, а на этапе создания Gcore-ресурса важны чистые куки и зарубежный IP. Поэтому приложение запускает встроенный `sing-box` с временным ключом владельца **только для изолированного браузера внутри окна мастера**.
+- **4 простых шага без лишних доменов и NS:**
+  1. **Cloudflare OAuth** — вход в собственный аккаунт Cloudflare через официальный Wrangler OAuth (с автообновлением токена).
+  2. **Автодеплой BPB (1 кнопка)** — автоматическое создание KV-хранилища, проекта Cloudflare Pages (`*.pages.dev`), генерация уникальных ключей (`UUID`, `Trojan`, `securePath`) и загрузка воркера.
+  3. **Gcore Free CDN** — пошаговая инструкция со скриншотами (создание ресурса с Origin = `*.pages.dev`, `HTTPS`, `WebSockets`, `Host header` и отключение антибота `WAAP`).
+  4. **Готовая подписка и запуск** — ссылка подписки + QR-код для **Happ / Hiddify / v2rayN / v2rayNG**, проверка задержки Gcore IP напрямую и кнопка быстрого запуска личного VPN прямо из приложения.
+- **Изолированный браузер для регистрации:** все сайты открываются в отдельном чистом профиле Chrome / Edge / Brave (`--lang=en-US`), не затрагивая основной браузер.
+- **Временный прокси регистрации (опционально):** при сборке владелец может вшить свой ключ через `.env` / GitHub Secrets — он работает **только внутри изолированного окна мастера** на время регистрации (никогда не ставится системным прокси ОС, автоматически выключается через 30 минут, при завершении мастера или при закрытии приложения).
 
-**Ограничение прокси владельца (белый список на клиенте):**
-- Внутри мастера открываются только домены регистрации: Cloudflare, DigitalPlat, Gcore, GitHub и их капчи/OAuth.
-- YouTube, соцсети и сторонние сайты через временный прокси заблокированы на уровне `webRequest` в Electron и правил маршрутизации `sing-box`.
-- На финальном шаге (или при закрытии) временный прокси автоматически выключается.
-- **Важно по безопасности:** параметры временного ключа зашиваются в собранный `.exe`/`.dmg` на клиенте (`src/main/bootstrap.generated.ts`), поэтому технически опытный пользователь может извлечь их из бинарника. Раздавайте сборку только тем, кому доверяете.
+## Скачать готовую сборку
 
-## Как собрать приложение владельцу (Windows)
+Перейдите в раздел **[Releases](../../releases)**:
 
-1. Скопируйте `.env.example` в `.env` (файл `.env` добавлен в `.gitignore`):
+- **Windows 10/11 (x64):**
+  - `VPN-Builder-Setup-1.0.0.exe` — классический установщик
+  - `VPN-Builder-Portable-1.0.0.exe` — портативная версия (без установки)
+- **macOS (Apple Silicon / Intel):**
+  - `VPN-Builder-1.0.0-arm64.dmg` — для чипов M1/M2/M3/M4
+  - `VPN-Builder-1.0.0-x64.dmg` — для Intel Mac
+
+> **Примечание для macOS:** сборка не подписана платным сертификатом Apple Developer. Если при первом запуске macOS напишет, что приложение повреждено или от неизвестного разработчика, перетащите `VPN Builder.app` в `/Applications` и выполните в Терминале:
+> ```bash
+> xattr -cr "/Applications/VPN Builder.app"
+> ```
+
+## Клиенты для подключения после настройки
+
+После завершения мастера вы получите ссылку вида `https://<ваш-домен>.gcorecdn.com/<securePath>/gcore` и QR-код:
+- **Android / iOS:** Happ, Hiddify, v2rayNG
+- **Windows / macOS:** Happ, Hiddify, v2rayN (рекомендуется для повседневной работы в TUN-режиме)
+
+## Локальная сборка из исходников
+
+Требования: **Node.js 20+** (рекомендуется Node 22).
+
+```bash
+npm install
+npm run typecheck
+npm run build
+```
+
+Сборка установщиков:
+```bash
+# Windows (.exe Setup + Portable)
+npm run dist:win
+
+# macOS (.dmg arm64 + x64)
+npm run dist:mac
+```
+
+Скрипт `npm run prepare-assets` автоматически скачивает актуальный бинарник `sing-box` и бандл `BPB-Worker-Panel v5.1.1`.
+
+### Как вшить временный прокси регистрации для друзей (опционально)
+
+Репозиторий **не содержит** никаких личных ключей, доменов или токенов. Чтобы собрать версию с временным прокси для регистрации Gcore:
+
+1. **Локально:** скопируйте `.env.example` в `.env` (файл в `.gitignore`) и заполните:
    ```env
-   BOOTSTRAP_SERVER=92.223.84.84
+   BOOTSTRAP_SERVER=<gcore-ipv4>
    BOOTSTRAP_PORT=443
-   BOOTSTRAP_UUID=<ваш_vlUUID_из_bpb-state.json>
-   BOOTSTRAP_SNI=<ваш_домен_gcorecdn.com>
-   BOOTSTRAP_HOST=<ваш_домен_gcorecdn.com>
+   BOOTSTRAP_UUID=<your-vless-uuid>
+   BOOTSTRAP_SNI=<your-resource>.gcorecdn.com
+   BOOTSTRAP_HOST=<your-resource>.gcorecdn.com
    BOOTSTRAP_PATH=/vl/gcore
    ```
-   > Значения берутся из вашей рабочей подписки или из `bpb-state.json` проекта `weather-notes-cf`. Никогда не коммитьте `.env`.
-2. Установите зависимости (с разрешением postinstall-скриптов для Electron и esbuild):
-   ```powershell
-   npm install --foreground-scripts
-   ```
-3. Запустите сборку под Windows:
-   ```powershell
-   npm run dist:win
-   ```
-   Готовый установщик и portable `.exe` появятся в папке `release/`.
+2. **В GitHub Actions (для автосборки Windows + macOS релизов):** добавьте те же переменные в **Settings → Secrets and variables → Actions → Repository secrets** и запушьте тег `v1.0.0` (или запустите workflow вручную через **Run workflow**).
 
-## Сборка под macOS (`.dmg` для Apple Silicon и Intel)
+Без этих переменных приложение собирается в обычном режиме прямого подключения (пользователь использует собственный VPN для регистрации в Gcore).
 
-В репозитории настроен workflow [`.github/workflows/build.yml`](.github/workflows/build.yml), который бесплатно собирает образы под Windows и macOS на раннерах GitHub Actions:
+## Безопасность
 
-1. В настройках GitHub-репозитория (`Settings → Secrets and variables → Actions`) добавьте секреты `BOOTSTRAP_SERVER`, `BOOTSTRAP_PORT`, `BOOTSTRAP_UUID`, `BOOTSTRAP_SNI`, `BOOTSTRAP_HOST`, `BOOTSTRAP_PATH`.
-2. Запустите `Build Desktop Apps` во вкладке **Actions** (или сделайте `push` в `main`).
-3. Скачайте готовые `.dmg` из артефактов сборки.
-
-**Примечание для macOS (неподписанное приложение):**
-Так как `.dmg` не подписан сертификатом Apple Developer, после переноса `VPN Builder.app` в «Программы» друг может увидеть предупреждение Gatekeeper («приложение повреждено» или «неизвестный разработчик»). Нужно один раз выполнить в Терминале:
-```bash
-xattr -cr "/Applications/VPN Builder.app"
-```
-И после этого открыть приложение.
-
-## Какие клиенты использовать после настройки
-
-Приложение включает встроенную кнопку **«Запустить мой VPN»** (системный прокси без прав администратора) для быстрой проверки, но для ежедневной работы лучше вставить полученную ссылку подписки в профильный VPN-клиент:
-- **Android / iOS:** Happ, Hiddify, v2rayNG
-- **Windows / macOS:** Happ, v2rayN, Hiddify
-
-## Лицензии сторонних компонентов
-
-В процессе сборки автоматически загружаются `sing-box` (GPL-3.0) и бандл `BPB Worker Panel` v5.1.1 (GPL-3.0). Они не хранятся в git-репозитории и скачиваются скриптами `scripts/fetch-singbox.mjs` и `scripts/fetch-worker.mjs`.
+- В Git никогда не попадают `.env`, `src/main/bootstrap.generated.ts`, бинарники `sing-box`, `raw-worker.js` и пользовательские конфиги.
+- Все ключи пользователя (`UUID`, `Trojan`, `securePath`, OAuth-сессия Cloudflare) генерируются локально на его компьютере и хранятся только в системной папке данных приложения (`%APPDATA%\vpn-builder-app` / `~/Library/Application Support/vpn-builder-app`).

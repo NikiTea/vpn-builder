@@ -1,7 +1,7 @@
 {
   "name": "vpn-builder-app",
   "version": "1.0.0",
-  "description": "Пошаговый мастер сборки личного VPN (Cloudflare Pages BPB + DigitalPlat + Gcore CDN)",
+  "description": "Пошаговый мастер сборки личного VPN (Cloudflare Pages BPB + Gcore Free CDN)",
   "main": "./out/main/index.js",
   "scripts": {
     "prepare-assets": "node scripts/fetch-singbox.mjs && node scripts/fetch-worker.mjs && node scripts/gen-bootstrap.mjs",

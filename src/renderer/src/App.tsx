@@ -1,8 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import digitalplatRegisterImg from './assets/guides/digitalplat-register.png';
-import cloudflareNameserversImg from './assets/guides/cloudflare-nameservers.jpg';
-import digitalplatChangeNsImg from './assets/guides/digitalplat-change-ns.png';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
 import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
@@ -12,7 +9,6 @@ import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
 import type {
   AppLogEvent,
   BuilderState,
-  FinalizeDomainResult,
   GcoreNodeTestResult,
   ProxyStatus,
   SubTestResult,
@@ -21,10 +17,9 @@ import type {
 
 const STEP_LABELS: Array<{ id: WizardStep; title: string }> = [
   { id: 1, title: '1. Cloudflare' },
-  { id: 2, title: '2. Домен DigitalPlat' },
-  { id: 3, title: '3. Деплой BPB' },
-  { id: 4, title: '4. Gcore CDN' },
-  { id: 5, title: '5. Готово и настройки' },
+  { id: 2, title: '2. Деплой BPB' },
+  { id: 3, title: '3. Gcore CDN' },
+  { id: 4, title: '4. Готово и настройки' },
 ];
 
 export default function App() {
@@ -40,9 +35,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [oauthWaiting, setOauthWaiting] = useState(false);
   const [banner, setBanner] = useState<{ type: 'info' | 'warn' | 'ok' | 'err'; text: string } | null>(null);
-  const [domainInput, setDomainInput] = useState('');
   const [gcoreInput, setGcoreInput] = useState('');
-  const [domainResult, setDomainResult] = useState<FinalizeDomainResult | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [subTest, setSubTest] = useState<SubTestResult | null>(null);
   const [nodeTests, setNodeTests] = useState<Record<string, GcoreNodeTestResult>>({});
@@ -84,7 +77,6 @@ export default function App() {
       setState(init.state);
       setOauthLoggedIn(init.oauthLoggedIn);
       setBrowserName(init.browserName);
-      setDomainInput(init.state.customDomain || '');
       setGcoreInput(init.state.gcoreDomain || '');
 
       if (init.status.bootstrapConfigured && !init.status.bootstrapRunning && !init.status.bootstrapBypassed) {
@@ -98,9 +90,9 @@ export default function App() {
     };
   }, []);
 
-  // Shut down owner bootstrap proxy automatically when arriving on Step 5
+  // Shut down owner bootstrap proxy automatically when arriving on Step 4 (Final)
   useEffect(() => {
-    if (step === 5 && status?.bootstrapRunning) {
+    if (step === 4 && status?.bootstrapRunning) {
       void window.vpnApi.stopBootstrap();
       addLocalLog('bootstrap', 'Мастер завершён: временный прокси владельца отключён.', 'info');
     }
@@ -172,28 +164,6 @@ export default function App() {
     setBanner({ type: 'info', text: 'Ожидание входа отменено. Можете нажать кнопку входа ещё раз.' });
   };
 
-  const handleEnsureZone = async () => {
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await window.vpnApi.cfEnsureZone(domainInput);
-      setState(res.state);
-      if (res.ok) {
-        setBanner({
-          type: 'ok',
-          text: `Зона ${res.state.customDomain} найдена (статус: ${res.status || 'ok'}). Скопируйте 2 NS в DigitalPlat!`,
-        });
-      } else if (res.needsManualZone) {
-        setBanner({ type: 'warn', text: res.error || 'Добавьте домен вручную в Cloudflare.' });
-        await openPage('https://dash.cloudflare.com/');
-      } else {
-        setBanner({ type: 'err', text: res.error || 'Ошибка проверки домена' });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDeployBpb = async () => {
     setBusy(true);
     setBanner({ type: 'info', text: 'Создаём KV, Pages и загружаем BPB Worker...' });
@@ -201,20 +171,10 @@ export default function App() {
       const res = await window.vpnApi.cfDeployBpb();
       setState(res.state);
       if (res.ok) {
-        const fin = await window.vpnApi.cfFinalizeDomain();
-        setState(fin.state);
-        setDomainResult(fin);
-        if (fin.needsManualDns) {
-          setBanner({
-            type: 'warn',
-            text: `BPB задеплоен на ${res.state.mainDomain}, но DNS CNAME нужно добавить вручную в Cloudflare.`,
-          });
-        } else {
-          setBanner({
-            type: 'ok',
-            text: `Готово! BPB задеплоен на ${res.state.mainDomain}`,
-          });
-        }
+        setBanner({
+          type: 'ok',
+          text: `Готово! BPB задеплоен на ${res.state.mainDomain}`,
+        });
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка деплоя BPB' });
       }
@@ -238,7 +198,7 @@ export default function App() {
       setState(res.state);
       if (res.ok) {
         setBanner({ type: 'ok', text: `Готово! Подписка настроена на ${clean}` });
-        setStep(5);
+        setStep(4);
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка передеплоя' });
       }
@@ -339,7 +299,7 @@ export default function App() {
           ))}
         </nav>
         <div className="status-box">
-          {step !== 5 ? (
+          {step !== 4 ? (
             status?.bootstrapRunning ? (
               <>
                 <span className="badge ok">
@@ -377,10 +337,10 @@ export default function App() {
       <div className="final-view">
         {banner && <div className={`alert ${banner.type}`}>{banner.text}</div>}
 
-        {step !== 5 && (
+        {step !== 4 && (
           <div className="alert info row-wrap" style={{ justifyContent: 'space-between' }}>
             <span>
-              Все сайты открываются в отдельном чистом окне <b>{browserName}</b> с прокси только для доменов регистрации (ваш обычный браузер не затрагивается). Если случайно закрыли браузер — просто нажмите нужную кнопку снова.
+              Все сайты открываются в отдельном чистом окне <b>{browserName}</b> с временным прокси только на время регистрации (ваш обычный браузер не затрагивается, прокси автоотключается после завершения). Если случайно закрыли браузер — просто нажмите нужную кнопку снова.
             </span>
             <button className="sm" onClick={() => void handleClearCookies()}>
               Очистить куки
@@ -449,145 +409,15 @@ export default function App() {
 
         {step === 2 && (
           <div className="card">
-            <h2>Шаг 2. Бесплатный домен DigitalPlat и привязка к Cloudflare</h2>
-
-            <div className="alert warn">
-              <b>Если капча Cloudflare Turnstile на DigitalPlat выдаёт «Сбой проверки»:</b> нажмите <b>Выкл</b> у прокси
-              в правом верхнем углу — открытый браузер сразу переключится на прямое соединение (без перезапуска и без потери
-              заполненной формы). После регистрации домена просто нажмите <b>Вкл</b> обратно для Gcore.
-            </div>
-
-            <div className="substep-title">А. Получение бесплатного домена в DigitalPlat</div>
-            <ol className="steps-list">
-              <li>
-                Откройте DigitalPlat и зарегистрируйтесь. Для быстрого заполнения контактного адреса откройте генератор{' '}
-                <span className="mono">usaddressgenerator.net/ru</span>.
-              </li>
-              <li>
-                Перейдите в <b>Поиск доменов → DigitalPlat Domains</b>, введите любое свободное имя, выберите зону{' '}
-                <span className="mono">.dpdns.org</span>, нажмите <b>Проверить доступность</b> и поставьте галочку согласия с политиками.
-              </li>
-              <li>
-                Нажмите на зелёную строку <b>«Бесплатный домен доступен»</b>. В открывшемся окне выберите <b>DigitalPlat DNS</b> и{' '}
-                <b>Бесплатное место</b>.
-              </li>
-              <li>
-                Если внизу окна есть жёлтая плашка <b>«Подтвердить учётную запись»</b> — перейдите по ней в <b>Подключённые аккаунты</b>{' '}
-                и привяжите <b>GitHub</b> (или <b>Google</b>), после чего нажмите <b>Зарегистрировать</b>.
-              </li>
-            </ol>
-
-            <details className="guide-details">
-              <summary>Показать скриншот: окно регистрации домена в DigitalPlat</summary>
-              <img className="guide-img" src={digitalplatRegisterImg} alt="Регистрация домена в DigitalPlat" />
-            </details>
-
-            <div className="row-wrap">
-              <button className="primary" onClick={() => void openPage('https://dash.domain.digitalplat.org/', true)}>
-                Открыть DigitalPlat
-              </button>
-              <button onClick={() => void openPage('https://usaddressgenerator.net/ru', true)}>
-                Генератор адресов (usaddressgenerator.net/ru)
-              </button>
-              <button onClick={() => void openPage('https://dash.cloudflare.com/', true)}>
-                Открыть Cloudflare Dashboard
-              </button>
-            </div>
-
-            <div className="substep-title">Б. Добавление домена в Cloudflare</div>
-            <ol className="steps-list">
-              <li>
-                В Cloudflare откройте слева <b>Domains → Overview</b> → нажмите <b>Connect your domain</b> (или <b>+ Add a domain</b>),
-                введите ваш домен (например <span className="mono">myname.dpdns.org</span>) и нажмите <b>Continue</b>.
-              </li>
-              <li>
-                На странице <b>Select a plan</b> выберите бесплатный тариф <b>Free ($0)</b> → <b>Select plan</b>.
-              </li>
-              <li>
-                На странице <b>Review your DNS records</b> ничего добавлять сейчас не нужно — нажмите внизу <b>Continue to activation</b>.
-              </li>
-              <li>
-                Cloudflare покажет <b>2 nameserver</b> (вида <span className="mono">xxx.ns.cloudflare.com</span> и{' '}
-                <span className="mono">yyy.ns.cloudflare.com</span>) — скопируйте оба.
-              </li>
-            </ol>
-
-            <details className="guide-details">
-              <summary>Показать скриншот: 2 NS-сервера и кнопка «I updated my nameservers» в Cloudflare</summary>
-              <img className="guide-img" src={cloudflareNameserversImg} alt="Nameservers в Cloudflare" />
-            </details>
-
-            <div className="substep-title">В. Смена NS в DigitalPlat и ожидание обновления</div>
-            <ol className="steps-list">
-              <li>
-                Вернитесь в DigitalPlat → <b>Мои домены</b> → откройте свой домен → внизу раздела <b>DNS-записи</b> нажмите кнопку{' '}
-                <b>«Использовать другие серверы имён»</b>, вставьте туда оба NS от Cloudflare и сохраните.
-              </li>
-              <li>
-                Вернитесь в Cloudflare и нажмите синюю кнопку <b>«I updated my nameservers»</b> внизу страницы.
-              </li>
-              <li>
-                <b>Подождите 5–15 минут</b> (иногда до 1 часа), пока NS обновятся и домен в Cloudflare перейдёт из{' '}
-                <span className="mono">Pending</span> в <span className="mono">Active</span>. Статус можно проверять кнопкой ниже.
-              </li>
-            </ol>
-
-            <details className="guide-details">
-              <summary>Показать скриншот: кнопка «Использовать другие серверы имён» в DigitalPlat</summary>
-              <img className="guide-img" src={digitalplatChangeNsImg} alt="Смена серверов имён в DigitalPlat" />
-            </details>
-
-            <div className="field">
-              <label>Ваш домен (без https://)</label>
-              <input
-                type="text"
-                placeholder="например: mynotes.dpdns.org"
-                value={domainInput}
-                onChange={(e) => setDomainInput(e.target.value)}
-              />
-            </div>
-            <div className="row-wrap">
-              <button className="primary" disabled={busy} onClick={() => void handleEnsureZone()}>
-                Проверить / Создать домен в Cloudflare
-              </button>
-            </div>
-            {state?.nameServers && state.nameServers.length > 0 && (
-              <div className="card">
-                <h3>NS-серверы от Cloudflare для DigitalPlat:</h3>
-                {state.nameServers.map((ns) => (
-                  <div key={ns} className="kv-row">
-                    <span className="mono">{ns}</span>
-                    <button className="sm" onClick={() => void copy(ns, ns)}>
-                      {copiedKey === ns ? 'Скопировано' : 'Копировать'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="row-wrap">
-              <button onClick={() => setStep(1)}>← Назад</button>
-              <button className="success" onClick={() => setStep(3)}>
-                Домен Active в Cloudflare, далее →
-              </button>
-            </div>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="card">
-            <h2>Шаг 3. Автодеплой BPB на Cloudflare</h2>
+            <h2>Шаг 2. Автодеплой BPB на Cloudflare</h2>
             <p className="muted">
               Приложение само создаст KV-хранилище, проект Cloudflare Pages <span className="mono">{state?.projectName}</span>, сгенерирует личные ключи и задеплоит воркер.
             </p>
-            <div className="kv-row">
-              <span>Ваш домен:</span>
-              <span className="mono">{state?.customDomain || 'не указан'}</span>
-            </div>
             <div className="row-wrap">
               <button className="primary" disabled={busy} onClick={() => void handleDeployBpb()}>
                 Задеплоить BPB сейчас
               </button>
-              <button onClick={() => void openPage('https://dash.cloudflare.com/', true)}>
+              <button onClick={() => void openPage('https://dash.cloudflare.com/', false)}>
                 Открыть Cloudflare Dashboard
               </button>
             </div>
@@ -598,18 +428,10 @@ export default function App() {
               </div>
             )}
 
-            {domainResult?.needsManualDns && (
-              <div className="alert warn">
-                Создайте CNAME в Cloudflare DNS: <b>Имя:</b> <span className="mono">@</span>,{' '}
-                <b>Цель:</b> <span className="mono">{state?.mainDomain}</span>, <b>Proxy:</b> ON. И добавьте{' '}
-                <span className="mono">{state?.customDomain}</span> в Pages → Custom domains.
-              </div>
-            )}
-
             <div className="row-wrap">
-              <button onClick={() => setStep(2)}>← Назад</button>
+              <button onClick={() => setStep(1)}>← Назад</button>
               {state?.mainDomain && (
-                <button className="success" onClick={() => setStep(4)}>
+                <button className="success" onClick={() => setStep(3)}>
                   Далее к Gcore →
                 </button>
               )}
@@ -617,9 +439,9 @@ export default function App() {
           </div>
         )}
 
-        {step === 4 && (
+        {step === 3 && (
           <div className="card">
-            <h2>Шаг 4. Gcore Free CDN (обход 16 КБ)</h2>
+            <h2>Шаг 3. Gcore Free CDN (обход 16 КБ)</h2>
             <ol className="steps-list">
               <li>
                 Нажмите <b>Открыть Gcore Portal</b> — откроется чистый {browserName} через зарубежный прокси (чтобы Gcore не видел РФ). Если раньше заходили без прокси, сначала нажмите «Очистить куки».
@@ -629,15 +451,14 @@ export default function App() {
               </li>
               <li>
                 На экране создания ресурса в блоке <b>Домен</b> оставьте или задайте имя <span className="mono">*.gcorecdn.com</span>, а в блоке <b>Источник → URL или IP источника</b> вставьте:{' '}
-                <span className="mono">{state?.mainDomain || state?.customDomain}</span> (или ваш домен{' '}
-                {state?.customDomain ? <span className="mono">{state.customDomain}</span> : 'из Шага 2'}).
+                <span className="mono">{state?.mainDomain}</span>.
               </li>
               <li>
                 После создания на экране «Ресурс создан» <b>ВЫКЛЮЧИТЕ</b> зелёный тумблер <b>«Защитите ресурс» (WAAP)</b> — или зайдите слева в <b>Безопасность → WAAP → Domains</b> и переключите <b>Status → Disabled</b> (иначе антибот Gcore будет резать VPN-клиенты с ошибкой 403/503!). Затем нажмите <b>«Открыть настройки CDN ресурса →»</b> и настройте 3 пункта:
                 <br />• <b>Общие:</b> Протокол источника = <b>HTTPS</b> (обязательно, иначе будет редирект 301).
                 <br />• <b>Контент → WebSockets:</b> включите тумблер <b>«Включить WebSockets»</b>.
                 <br />• <b>HTTP-заголовки → в самом низу «Заголовок Host» → «Изменить заголовок Host»:</b> впишите{' '}
-                <span className="mono">{state?.mainDomain || state?.customDomain}</span> (верхний пункт «Добавить заголовки запросов» оставьте выключенным!).
+                <span className="mono">{state?.mainDomain}</span> (верхний пункт «Добавить заголовки запросов» оставьте выключенным!).
               </li>
               <li>
                 Впишите полученный домен <span className="mono">*.gcorecdn.com</span> ниже и нажмите <b>Сохранить, передеплоить и завершить</b>.
@@ -663,11 +484,6 @@ export default function App() {
                   {copiedKey === 'origin-pages' ? 'Скопировано!' : `Копировать источник (${state.mainDomain})`}
                 </button>
               )}
-              {state?.customDomain && (
-                <button className="sm" onClick={() => void copy('origin', state.customDomain!)}>
-                  {copiedKey === 'origin' ? 'Скопировано!' : `Копировать домен (${state.customDomain})`}
-                </button>
-              )}
             </div>
             <div className="field">
               <label>Домен Gcore CDN</label>
@@ -679,7 +495,7 @@ export default function App() {
               />
             </div>
             <div className="row-wrap">
-              <button onClick={() => setStep(3)}>← Назад</button>
+              <button onClick={() => setStep(2)}>← Назад</button>
               <button
                 className="primary"
                 disabled={busy}
@@ -691,7 +507,7 @@ export default function App() {
           </div>
         )}
 
-        {step === 5 && (
+        {step === 4 && (
           <>
             <div className="row-wrap">
               <button
@@ -706,7 +522,7 @@ export default function App() {
               >
                 Все настройки и проверка Gcore IP
               </button>
-              <button onClick={() => setStep(4)}>← Вернуться к мастеру</button>
+              <button onClick={() => setStep(3)}>← Вернуться к мастеру</button>
             </div>
 
             {finalTab === 'main' ? (
@@ -717,7 +533,7 @@ export default function App() {
                     Временный прокси владельца полностью отключён. Теперь вы используете только свой собственный VPN.
                   </p>
                   <div className="kv-row">
-                    <span className="mono">{subUrl || 'Сначала укажите Gcore домен на шаге 4'}</span>
+                    <span className="mono">{subUrl || 'Сначала укажите Gcore домен на шаге 3'}</span>
                     {subUrl && (
                       <button className="sm" onClick={() => void copy('sub', subUrl)}>
                         {copiedKey === 'sub' ? 'Скопировано!' : 'Копировать'}
@@ -783,7 +599,6 @@ export default function App() {
                         ['VLESS UUID', state.vlUUID],
                         ['Trojan пароль', state.trPass],
                         ['Pages домен', state.mainDomain || '—'],
-                        ['Свой домен', state.customDomain || '—'],
                         ['Gcore домен', state.gcoreDomain || '—'],
                         ['Secure Path', state.securePath],
                       ].map(([label, val]) => (

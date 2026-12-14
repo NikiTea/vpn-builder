@@ -1,4 +1,4 @@
-export type WizardStep = 1 | 2 | 3 | 4 | 5;
+export type WizardStep = 1 | 2 | 3 | 4;
 
 export interface BuilderState {
   projectName: string;
@@ -40,32 +40,6 @@ export interface SubTestResult {
   status?: number;
   latencyMs?: number;
   lineCount?: number;
-  error?: string;
-}
-
-export interface BrowserState {
-  url: string;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  isLoading: boolean;
-  blockedNotice: string | null;
-}
-
-export interface DeployZoneResult {
-  ok: boolean;
-  zoneId?: string;
-  nameServers?: string[];
-  status?: string;
-  needsManualZone?: boolean;
-  error?: string;
-}
-
-export interface FinalizeDomainResult {
-  ok: boolean;
-  zoneActive: boolean;
-  cnameOk: boolean;
-  pagesDomainOk: boolean;
-  needsManualDns?: boolean;
   error?: string;
 }
 

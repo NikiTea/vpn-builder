@@ -14,8 +14,6 @@ import {
 import {
   deployBpbPages,
   ensureAccountInfo,
-  ensureOrCreateZone,
-  finalizeCustomDomainAndDns,
 } from './deploy';
 import {
   clearCleanBrowserProfile,
@@ -258,15 +256,6 @@ function registerIpcHandlers(): void {
     return state;
   });
 
-  ipcMain.handle('cf:ensureZone', async (_e, domain: string) => {
-    const res = await ensureOrCreateZone(
-      domain,
-      singbox.bootstrap.port,
-      (msg, lvl = 'info') => emitLog('cf', msg, lvl)
-    );
-    return { ...res, state: loadState() };
-  });
-
   ipcMain.handle('cf:deployBpb', async () => {
     try {
       const state = await deployBpbPages(singbox.bootstrap.port, (msg, lvl = 'info') =>
@@ -278,14 +267,6 @@ function registerIpcHandlers(): void {
       emitLog('cf', `Ошибка деплоя BPB: ${error}`, 'error');
       return { ok: false, error, state: loadState() };
     }
-  });
-
-  ipcMain.handle('cf:finalizeDomain', async () => {
-    const res = await finalizeCustomDomainAndDns(
-      singbox.bootstrap.port,
-      (msg, lvl = 'info') => emitLog('cf', msg, lvl)
-    );
-    return { ...res, state: loadState() };
   });
 
   ipcMain.handle('state:get', () => loadState());

@@ -30,6 +30,7 @@ portable:
   artifactName: "VPN-Builder-Portable-${version}.${ext}"
 mac:
   category: public.app-category.utilities
+  identity: null
   target:
     - target: dmg
       arch:

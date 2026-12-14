@@ -2,8 +2,6 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppLogEvent,
   BuilderState,
-  DeployZoneResult,
-  FinalizeDomainResult,
   GcoreNodeTestResult,
   ProxyStatus,
   SubTestResult,
@@ -41,12 +39,8 @@ const api = {
     ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
   cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
   cfLogout: (): Promise<BuilderState> => ipcRenderer.invoke('cf:logout'),
-  cfEnsureZone: (domain: string): Promise<DeployZoneResult & { state: BuilderState }> =>
-    ipcRenderer.invoke('cf:ensureZone', domain),
   cfDeployBpb: (): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
     ipcRenderer.invoke('cf:deployBpb'),
-  cfFinalizeDomain: (): Promise<FinalizeDomainResult & { state: BuilderState }> =>
-    ipcRenderer.invoke('cf:finalizeDomain'),
 
   getState: (): Promise<BuilderState> => ipcRenderer.invoke('state:get'),
   updateState: (patch: Partial<BuilderState>): Promise<BuilderState> =>
