@@ -3,7 +3,6 @@ name: Build Desktop Apps
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -16,14 +15,25 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: win-x64
             platform: win
+            builder_args: --win --x64
             singbox_target: win-x64
           - os: macos-latest
+            name: mac
             platform: mac
+            builder_args: --mac
             singbox_target: mac-arm64,mac-x64
           - os: ubuntu-latest
+            name: linux-x64
             platform: linux
-            singbox_target: linux-x64,linux-arm64
+            builder_args: --linux --x64
+            singbox_target: linux-x64
+          - os: ubuntu-latest
+            name: linux-arm64
+            platform: linux
+            builder_args: --linux --arm64
+            singbox_target: linux-arm64
 
     runs-on: ${{ matrix.os }}
 
@@ -76,15 +86,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm libarchive-tools zstd
 
-      - name: Package ${{ matrix.platform }} installer
+      - name: Package ${{ matrix.name }} installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npx electron-builder --${{ matrix.platform }} --publish never
+        run: npx electron-builder ${{ matrix.builder_args }} --publish never
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: vpn-builder-${{ matrix.platform }}
+          name: vpn-builder-${{ matrix.name }}
           path: |
             release/*.exe
             release/*.dmg
