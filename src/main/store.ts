@@ -46,6 +46,10 @@ export function createInitialState(): BuilderState {
       20
     ),
     nodes: DEFAULT_GCORE_NODES.map(([ip, name]) => [ip, name]),
+    tgProxyPort: 10808,
+    tgProxyLan: false,
+    tgProxyUser: `tg${randomChars('abcdefghijklmnopqrstuvwxyz0123456789', 6)}`,
+    tgProxyPass: randomChars('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', 14),
   };
 }
 

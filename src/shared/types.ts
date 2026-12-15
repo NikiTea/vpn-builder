@@ -14,6 +14,10 @@ export interface BuilderState {
   nodes: Array<[string, string]>;
   accEmail?: string;
   accId?: string;
+  tgProxyPort?: number;
+  tgProxyLan?: boolean;
+  tgProxyUser?: string;
+  tgProxyPass?: string;
 }
 
 export interface ProxyStatus {
@@ -24,6 +28,10 @@ export interface ProxyStatus {
   myVpnRunning: boolean;
   myVpnPort: number | null;
   systemProxyEnabled: boolean;
+  tgProxyRunning: boolean;
+  tgProxyPort: number | null;
+  tgProxyLan: boolean;
+  tgProxyLanIp: string | null;
   lastError: string | null;
 }
 

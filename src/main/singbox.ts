@@ -29,9 +29,13 @@ export function getSingboxBinaryPath(): string {
   const subDir =
     process.platform === 'win32'
       ? 'win-x64'
-      : process.arch === 'arm64'
-        ? 'mac-arm64'
-        : 'mac-x64';
+      : process.platform === 'darwin'
+        ? process.arch === 'arm64'
+          ? 'mac-arm64'
+          : 'mac-x64'
+        : process.arch === 'arm64'
+          ? 'linux-arm64'
+          : 'linux-x64';
   return path.join(app.getAppPath(), 'resources', 'bin', subDir, binName);
 }
 
@@ -172,6 +176,76 @@ export function buildPersonalSingboxConfig(
   };
 }
 
+export function buildTelegramSocksConfig(
+  listenPort: number,
+  state: BuilderState,
+  lanEnabled: boolean
+): Record<string, unknown> {
+  const gcoreHost = state.gcoreDomain?.trim() || '';
+  if (!gcoreHost) {
+    throw new Error('Gcore-домен не задан в настройках');
+  }
+  if (!state.nodes || state.nodes.length === 0) {
+    throw new Error('Список Gcore IP пуст');
+  }
+
+  const vlessOutbounds = state.nodes.map(([ip, name], idx) =>
+    buildVlessOutbound(
+      name || `node-${idx + 1}`,
+      ip,
+      443,
+      state.vlUUID,
+      gcoreHost,
+      gcoreHost,
+      '/vl/gcore'
+    )
+  );
+  const tags = vlessOutbounds.map((o) => String(o.tag));
+
+  const inbound: Record<string, unknown> = {
+    type: 'socks',
+    tag: 'tg-socks-in',
+    listen: lanEnabled ? '0.0.0.0' : '127.0.0.1',
+    listen_port: listenPort,
+  };
+  if (state.tgProxyUser && state.tgProxyPass) {
+    inbound.users = [
+      {
+        username: state.tgProxyUser,
+        password: state.tgProxyPass,
+      },
+    ];
+  }
+
+  return {
+    log: { level: 'warn', timestamp: false },
+    dns: {
+      servers: [{ type: 'local', tag: 'local' }],
+    },
+    inbounds: [inbound],
+    outbounds: [
+      {
+        type: 'urltest',
+        tag: 'auto',
+        outbounds: tags,
+        url: 'https://www.gstatic.com/generate_204',
+        interval: '3m',
+        tolerance: 50,
+      },
+      ...vlessOutbounds,
+      { type: 'direct', tag: 'direct' },
+    ],
+    route: {
+      default_domain_resolver: 'local',
+      rules: [
+        { action: 'sniff' },
+        { ip_is_private: true, action: 'route', outbound: 'direct' },
+      ],
+      final: 'auto',
+    },
+  };
+}
+
 class SingboxProcess {
   private proc: ChildProcess | null = null;
   private configPath: string | null = null;
@@ -284,10 +358,12 @@ class SingboxProcess {
 export class SingboxManager {
   public readonly bootstrap: SingboxProcess;
   public readonly personal: SingboxProcess;
+  public readonly telegram: SingboxProcess;
 
   constructor(private readonly onLog: LogCallback) {
     this.bootstrap = new SingboxProcess('bootstrap', onLog);
     this.personal = new SingboxProcess('personal', onLog);
+    this.telegram = new SingboxProcess('telegram', onLog);
   }
 
   isBootstrapConfigured(): boolean {
@@ -318,7 +394,25 @@ export class SingboxManager {
     await this.personal.stop();
   }
 
+  async startTelegramProxy(state: BuilderState, lanEnabled: boolean): Promise<number> {
+    const preferredPort = state.tgProxyPort && state.tgProxyPort >= 1024 && state.tgProxyPort <= 65535
+      ? state.tgProxyPort
+      : 10808;
+    const cfg = buildTelegramSocksConfig(preferredPort, state, lanEnabled);
+    try {
+      return await this.telegram.start(cfg, preferredPort);
+    } catch {
+      const fallbackPort = await getFreePort();
+      const fallbackCfg = buildTelegramSocksConfig(fallbackPort, state, lanEnabled);
+      return this.telegram.start(fallbackCfg, fallbackPort);
+    }
+  }
+
+  async stopTelegramProxy(): Promise<void> {
+    await this.telegram.stop();
+  }
+
   async stopAll(): Promise<void> {
-    await Promise.all([this.bootstrap.stop(), this.personal.stop()]);
+    await Promise.all([this.bootstrap.stop(), this.personal.stop(), this.telegram.stop()]);
   }
 }

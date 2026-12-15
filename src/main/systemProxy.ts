@@ -21,11 +21,34 @@ interface MacServiceBackup {
   socksPort: string;
 }
 
+interface LinuxGnomeBackup {
+  backend: 'gnome';
+  mode: string;
+  httpHost: string;
+  httpPort: string;
+  httpsHost: string;
+  httpsPort: string;
+  socksHost: string;
+  socksPort: string;
+}
+
+interface LinuxKdeBackup {
+  backend: 'kde';
+  writeCmd: string;
+  proxyType: string;
+  httpProxy: string;
+  httpsProxy: string;
+  socksProxy: string;
+}
+
+type LinuxProxyBackup = LinuxGnomeBackup | LinuxKdeBackup;
+
 const WIN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 
 export class SystemProxyManager {
   private winBackup: WinProxyBackup | null = null;
   private macBackups: MacServiceBackup[] | null = null;
+  private linuxBackup: LinuxProxyBackup | null = null;
   public enabled = false;
 
   async enable(port: number): Promise<void> {
@@ -39,6 +62,11 @@ export class SystemProxyManager {
       this.enabled = true;
       return;
     }
+    if (process.platform === 'linux') {
+      await this.enableLinux(port);
+      this.enabled = true;
+      return;
+    }
     throw new Error(`Системный прокси не поддерживается на платформе ${process.platform}`);
   }
 
@@ -48,6 +76,8 @@ export class SystemProxyManager {
       await this.disableWindows();
     } else if (process.platform === 'darwin') {
       await this.disableMac();
+    } else if (process.platform === 'linux') {
+      await this.disableLinux();
     }
     this.enabled = false;
   }
@@ -202,5 +232,146 @@ public class WinInet {
         b.socksEnabled ? 'on' : 'off',
       ]).catch(() => {});
     }
+  }
+
+  private async hasCommand(cmd: string): Promise<boolean> {
+    try {
+      await execFileAsync('which', [cmd]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async gsettingsGet(schema: string, key: string): Promise<string> {
+    try {
+      const { stdout } = await execFileAsync('gsettings', ['get', schema, key]);
+      return stdout.trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private async enableLinux(port: number): Promise<void> {
+    const desktop = `${process.env.XDG_CURRENT_DESKTOP || ''} ${process.env.DESKTOP_SESSION || ''}`.toLowerCase();
+    const isKde = desktop.includes('kde') || desktop.includes('plasma');
+
+    const kdeWrite = (await this.hasCommand('kwriteconfig6'))
+      ? 'kwriteconfig6'
+      : (await this.hasCommand('kwriteconfig5'))
+        ? 'kwriteconfig5'
+        : null;
+    const kdeRead = kdeWrite === 'kwriteconfig6' ? 'kreadconfig6' : 'kreadconfig5';
+    const hasGsettings = await this.hasCommand('gsettings');
+
+    if (isKde && kdeWrite) {
+      await this.enableLinuxKde(port, kdeWrite, kdeRead);
+      return;
+    }
+    if (hasGsettings) {
+      await this.enableLinuxGnome(port);
+      return;
+    }
+    if (kdeWrite) {
+      await this.enableLinuxKde(port, kdeWrite, kdeRead);
+      return;
+    }
+    throw new Error(
+      'Не найдены gsettings (GNOME/Cinnamon/MATE) или kwriteconfig5/6 (KDE). Используйте ссылку подписки в Hiddify / v2rayN / Nekoray.'
+    );
+  }
+
+  private async enableLinuxGnome(port: number): Promise<void> {
+    if (!this.linuxBackup) {
+      this.linuxBackup = {
+        backend: 'gnome',
+        mode: (await this.gsettingsGet('org.gnome.system.proxy', 'mode')) || "'none'",
+        httpHost: (await this.gsettingsGet('org.gnome.system.proxy.http', 'host')) || "''",
+        httpPort: (await this.gsettingsGet('org.gnome.system.proxy.http', 'port')) || '0',
+        httpsHost: (await this.gsettingsGet('org.gnome.system.proxy.https', 'host')) || "''",
+        httpsPort: (await this.gsettingsGet('org.gnome.system.proxy.https', 'port')) || '0',
+        socksHost: (await this.gsettingsGet('org.gnome.system.proxy.socks', 'host')) || "''",
+        socksPort: (await this.gsettingsGet('org.gnome.system.proxy.socks', 'port')) || '0',
+      };
+    }
+    const p = String(port);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', 'manual']);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', '127.0.0.1']);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', p]);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', '127.0.0.1']);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', p]);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', '127.0.0.1']);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', p]);
+  }
+
+  private async enableLinuxKde(port: number, writeCmd: string, readCmd: string): Promise<void> {
+    const readKey = async (key: string): Promise<string> => {
+      try {
+        const { stdout } = await execFileAsync(readCmd, [
+          '--file',
+          'kioslaverc',
+          '--group',
+          'Proxy Settings',
+          '--key',
+          key,
+        ]);
+        return stdout.trim();
+      } catch {
+        return '';
+      }
+    };
+    if (!this.linuxBackup) {
+      this.linuxBackup = {
+        backend: 'kde',
+        writeCmd,
+        proxyType: (await readKey('ProxyType')) || '0',
+        httpProxy: await readKey('httpProxy'),
+        httpsProxy: await readKey('httpsProxy'),
+        socksProxy: await readKey('socksProxy'),
+      };
+    }
+    const setKey = (key: string, val: string) =>
+      execFileAsync(writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]);
+    await setKey('ProxyType', '1');
+    await setKey('httpProxy', `http://127.0.0.1 ${port}`);
+    await setKey('httpsProxy', `http://127.0.0.1 ${port}`);
+    await setKey('socksProxy', `socks://127.0.0.1 ${port}`);
+    await execFileAsync('dbus-send', [
+      '--type=signal',
+      '/KIO/Scheduler',
+      'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+      'string:',
+    ]).catch(() => {});
+  }
+
+  private async disableLinux(): Promise<void> {
+    const backup = this.linuxBackup;
+    this.linuxBackup = null;
+    if (!backup) return;
+
+    if (backup.backend === 'gnome') {
+      const stripQuotes = (v: string) => v.replace(/^'|'$/g, '');
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', stripQuotes(backup.mode) || 'none']).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', stripQuotes(backup.httpHost)]).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', backup.httpPort || '0']).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', stripQuotes(backup.httpsHost)]).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', backup.httpsPort || '0']).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', stripQuotes(backup.socksHost)]).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', backup.socksPort || '0']).catch(() => {});
+      return;
+    }
+
+    const setKey = (key: string, val: string) =>
+      execFileAsync(backup.writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]).catch(() => {});
+    await setKey('ProxyType', backup.proxyType || '0');
+    await setKey('httpProxy', backup.httpProxy);
+    await setKey('httpsProxy', backup.httpsProxy);
+    await setKey('socksProxy', backup.socksProxy);
+    await execFileAsync('dbus-send', [
+      '--type=signal',
+      '/KIO/Scheduler',
+      'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+      'string:',
+    ]).catch(() => {});
   }
 }

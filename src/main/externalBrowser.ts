@@ -227,7 +227,41 @@ export function findChromiumBrowser(): BrowserLaunchInfo {
             { name: 'Brave', paths: ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'] },
           ]
         : [
-            { name: 'Google Chrome', paths: ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'] },
+            {
+              name: 'Google Chrome',
+              paths: [
+                '/usr/bin/google-chrome',
+                '/usr/bin/google-chrome-stable',
+                '/usr/local/bin/google-chrome',
+                '/opt/google/chrome/google-chrome',
+              ],
+            },
+            {
+              name: 'Chromium',
+              paths: [
+                '/usr/bin/chromium',
+                '/usr/bin/chromium-browser',
+                '/snap/bin/chromium',
+                '/usr/local/bin/chromium',
+              ],
+            },
+            {
+              name: 'Brave',
+              paths: [
+                '/usr/bin/brave-browser',
+                '/usr/bin/brave-browser-stable',
+                '/usr/bin/brave',
+                '/snap/bin/brave',
+              ],
+            },
+            {
+              name: 'Microsoft Edge',
+              paths: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'],
+            },
+            {
+              name: 'Vivaldi',
+              paths: ['/usr/bin/vivaldi', '/usr/bin/vivaldi-stable'],
+            },
           ];
 
   for (const item of candidates) {

@@ -21,6 +21,16 @@ const TARGETS = {
     binName: 'sing-box',
     archive: 'tar.gz',
   },
+  'linux-x64': {
+    assetRe: /sing-box-[^-]+-linux-amd64\.tar\.gz$/,
+    binName: 'sing-box',
+    archive: 'tar.gz',
+  },
+  'linux-arm64': {
+    assetRe: /sing-box-[^-]+-linux-arm64\.tar\.gz$/,
+    binName: 'sing-box',
+    archive: 'tar.gz',
+  },
 };
 
 function currentTargets() {
@@ -34,6 +44,7 @@ function currentTargets() {
   }
   if (process.platform === 'win32') return ['win-x64'];
   if (process.platform === 'darwin') return ['mac-arm64', 'mac-x64'];
+  if (process.platform === 'linux') return ['linux-x64', 'linux-arm64'];
   return [];
 }
 
@@ -105,6 +116,14 @@ async function fetchLatestRelease() {
       {
         name: `sing-box-${ver}-darwin-amd64.tar.gz`,
         browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-darwin-amd64.tar.gz`,
+      },
+      {
+        name: `sing-box-${ver}-linux-amd64.tar.gz`,
+        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-amd64.tar.gz`,
+      },
+      {
+        name: `sing-box-${ver}-linux-arm64.tar.gz`,
+        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-arm64.tar.gz`,
       },
     ],
   };

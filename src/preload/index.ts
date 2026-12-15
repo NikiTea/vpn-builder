@@ -54,6 +54,11 @@ const api = {
   startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('myvpn:start'),
   stopMyVpn: (): Promise<ProxyStatus> => ipcRenderer.invoke('myvpn:stop'),
+  startTgProxy: (
+    lan = false
+  ): Promise<{ ok: boolean; error?: string; status: ProxyStatus; state: BuilderState }> =>
+    ipcRenderer.invoke('tgproxy:start', lan),
+  stopTgProxy: (): Promise<ProxyStatus> => ipcRenderer.invoke('tgproxy:stop'),
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
 
   onLog: (cb: (ev: AppLogEvent) => void): (() => void) => {

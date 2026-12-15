@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell } from 'electron';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AppLogEvent,
@@ -32,7 +33,25 @@ let bootstrapBypassed = false;
 let lastError: string | null = null;
 let lastOAuthUrl: string | null = null;
 let bootstrapAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
+let tgProxyLanEnabled = false;
 const BOOTSTRAP_MAX_SESSION_MS = 30 * 60 * 1000;
+
+function detectLanIpv4(): string | null {
+  const nets = os.networkInterfaces();
+  let fallback: string | null = null;
+  for (const [name, addrs] of Object.entries(nets)) {
+    if (!addrs) continue;
+    for (const a of addrs) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      if (a.address.startsWith('169.254.')) continue;
+      if (/wi-?fi|ethernet|en0|en1|wlan|беспровод|локальн/i.test(name)) {
+        return a.address;
+      }
+      if (!fallback) fallback = a.address;
+    }
+  }
+  return fallback;
+}
 
 function clearBootstrapAutoStop(): void {
   if (bootstrapAutoStopTimer) {
@@ -72,7 +91,7 @@ function emitLog(
 }
 
 const singbox = new SingboxManager((msg, level = 'info') => {
-  const src = msg.startsWith('[personal]') ? 'myvpn' : 'bootstrap';
+  const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
   emitLog(src, msg, level);
 });
 
@@ -87,6 +106,10 @@ function getProxyStatus(): ProxyStatus {
     myVpnRunning: singbox.personal.isRunning,
     myVpnPort: singbox.personal.port,
     systemProxyEnabled: sysProxy.enabled,
+    tgProxyRunning: singbox.telegram.isRunning,
+    tgProxyPort: singbox.telegram.port,
+    tgProxyLan: tgProxyLanEnabled,
+    tgProxyLanIp: detectLanIpv4(),
     lastError,
   };
 }
@@ -310,6 +333,37 @@ function registerIpcHandlers(): void {
     await sysProxy.disable().catch(() => {});
     await singbox.stopPersonal();
     emitLog('myvpn', 'Личный VPN и системный прокси остановлены', 'info');
+    emitProxyStatus();
+    return getProxyStatus();
+  });
+
+  ipcMain.handle('tgproxy:start', async (_e, lan = false) => {
+    lastError = null;
+    try {
+      const state = updateState({ tgProxyLan: Boolean(lan) });
+      tgProxyLanEnabled = Boolean(lan);
+      const port = await singbox.startTelegramProxy(state, tgProxyLanEnabled);
+      if (state.tgProxyPort !== port) {
+        updateState({ tgProxyPort: port });
+      }
+      const hostInfo = tgProxyLanEnabled
+        ? `0.0.0.0:${port} (LAN IP: ${detectLanIpv4() || '127.0.0.1'})`
+        : `127.0.0.1:${port}`;
+      emitLog('myvpn', `Telegram SOCKS5-прокси запущен на ${hostInfo} (системный прокси ОС НЕ включается)`, 'info');
+      emitProxyStatus();
+      return { ok: true, status: getProxyStatus(), state: loadState() };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      await singbox.stopTelegramProxy().catch(() => {});
+      emitLog('myvpn', `Ошибка запуска Telegram SOCKS5: ${lastError}`, 'error');
+      emitProxyStatus();
+      return { ok: false, error: lastError, status: getProxyStatus(), state: loadState() };
+    }
+  });
+
+  ipcMain.handle('tgproxy:stop', async () => {
+    await singbox.stopTelegramProxy();
+    emitLog('myvpn', 'Telegram SOCKS5-прокси остановлен', 'info');
     emitProxyStatus();
     return getProxyStatus();
   });

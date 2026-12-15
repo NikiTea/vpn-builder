@@ -21,6 +21,9 @@ jobs:
           - os: macos-latest
             platform: mac
             singbox_target: mac-arm64,mac-x64
+          - os: ubuntu-latest
+            platform: linux
+            singbox_target: linux-x64,linux-arm64
 
     runs-on: ${{ matrix.os }}
 
@@ -67,6 +70,12 @@ jobs:
       - name: Build Electron bundles
         run: npm run build
 
+      - name: Install Linux packaging tools (rpm, pacman)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm libarchive-tools zstd
+
       - name: Package ${{ matrix.platform }} installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -80,6 +89,11 @@ jobs:
             release/*.exe
             release/*.dmg
             release/*.zip
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.pacman
+            release/*.tar.gz
           if-no-files-found: error
 
   release:
@@ -101,3 +115,8 @@ jobs:
             dist-artifacts/*.exe
             dist-artifacts/*.dmg
             dist-artifacts/*.zip
+            dist-artifacts/*.AppImage
+            dist-artifacts/*.deb
+            dist-artifacts/*.rpm
+            dist-artifacts/*.pacman
+            dist-artifacts/*.tar.gz

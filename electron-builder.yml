@@ -37,4 +37,32 @@ mac:
         - arm64
         - x64
   artifactName: "VPN-Builder-${version}-${arch}.${ext}"
+linux:
+  category: Network
+  maintainer: "VPN Builder <noreply@vpnbuilder.dev>"
+  vendor: "VPN Builder"
+  synopsis: "Personal free VPN builder (Cloudflare Pages + Gcore CDN)"
+  executableName: vpn-builder
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        - arm64
+    - target: deb
+      arch:
+        - x64
+        - arm64
+    - target: rpm
+      arch:
+        - x64
+        - arm64
+    - target: pacman
+      arch:
+        - x64
+        - arm64
+    - target: tar.gz
+      arch:
+        - x64
+        - arm64
+  artifactName: "VPN-Builder-${version}-${arch}.${ext}"
 npmRebuild: false

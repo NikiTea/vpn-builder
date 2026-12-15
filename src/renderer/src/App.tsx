@@ -37,6 +37,8 @@ export default function App() {
   const [banner, setBanner] = useState<{ type: 'info' | 'warn' | 'ok' | 'err'; text: string } | null>(null);
   const [gcoreInput, setGcoreInput] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [tgQrDataUrl, setTgQrDataUrl] = useState<string>('');
+  const [tgLan, setTgLan] = useState(false);
   const [subTest, setSubTest] = useState<SubTestResult | null>(null);
   const [nodeTests, setNodeTests] = useState<Record<string, GcoreNodeTestResult>>({});
   const [newIp, setNewIp] = useState('');
@@ -52,6 +54,23 @@ export default function App() {
     if (!state?.mainDomain || !state?.securePath) return '';
     return `https://${state.mainDomain}/${state.securePath}/panel`;
   }, [state]);
+
+  const tgHost = useMemo(() => {
+    if (tgLan && status?.tgProxyLanIp) return status.tgProxyLanIp;
+    return '127.0.0.1';
+  }, [tgLan, status?.tgProxyLanIp]);
+
+  const tgPort = status?.tgProxyPort || state?.tgProxyPort || 10808;
+
+  const tgSocksLink = useMemo(() => {
+    const params = new URLSearchParams({
+      server: tgHost,
+      port: String(tgPort),
+    });
+    if (state?.tgProxyUser) params.set('user', state.tgProxyUser);
+    if (state?.tgProxyPass) params.set('pass', state.tgProxyPass);
+    return `tg://socks?${params.toString()}`;
+  }, [tgHost, tgPort, state?.tgProxyUser, state?.tgProxyPass]);
 
   const addLocalLog = (source: AppLogEvent['source'], message: string, level: AppLogEvent['level'] = 'info') => {
     setLogs((prev) => [
@@ -78,6 +97,7 @@ export default function App() {
       setOauthLoggedIn(init.oauthLoggedIn);
       setBrowserName(init.browserName);
       setGcoreInput(init.state.gcoreDomain || '');
+      setTgLan(Boolean(init.state.tgProxyLan));
 
       if (init.status.bootstrapConfigured && !init.status.bootstrapRunning && !init.status.bootstrapBypassed) {
         await window.vpnApi.startBootstrap();
@@ -108,6 +128,17 @@ export default function App() {
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
   }, [subUrl]);
+
+  // Generate QR code for Telegram SOCKS5 link (useful in LAN Wi-Fi mode)
+  useEffect(() => {
+    if (!tgSocksLink) {
+      setTgQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(tgSocksLink, { width: 160, margin: 1 })
+      .then(setTgQrDataUrl)
+      .catch(() => setTgQrDataUrl(''));
+  }, [tgSocksLink]);
 
   const copy = async (key: string, value: string) => {
     await window.vpnApi.copyText(value);
@@ -273,6 +304,25 @@ export default function App() {
         setStatus(res.status);
         if (!res.ok) {
           setBanner({ type: 'err', text: res.error || 'Не удалось запустить VPN' });
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleTgProxy = async () => {
+    setBusy(true);
+    try {
+      if (status?.tgProxyRunning) {
+        const s = await window.vpnApi.stopTgProxy();
+        setStatus(s);
+      } else {
+        const res = await window.vpnApi.startTgProxy(tgLan);
+        setStatus(res.status);
+        setState(res.state);
+        if (!res.ok) {
+          setBanner({ type: 'err', text: res.error || 'Не удалось запустить Telegram SOCKS5' });
         }
       }
     } finally {
@@ -583,6 +633,60 @@ export default function App() {
                   {status?.myVpnRunning && (
                     <div className="alert ok">
                       Ваш VPN работает на локальном порту <b>127.0.0.1:{status.myVpnPort}</b> (системный прокси включён и выключится автоматически при выходе).
+                    </div>
+                  )}
+
+                  <hr style={{ borderColor: '#253142', margin: '14px 0' }} />
+
+                  <h2>Прокси для Telegram (SOCKS5)</h2>
+                  <p className="muted">
+                    Поднимает локальный SOCKS5-прокси через ваш VPN <b>только для Telegram</b> — без включения системного VPN (игры и браузер идут напрямую).
+                    Cloudflare Workers не принимают сырой TCP/MTProto напрямую, поэтому SOCKS5 работает локально через встроенный <span className="mono">sing-box</span>.
+                  </p>
+                  <label className="row" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={tgLan}
+                      disabled={status?.tgProxyRunning}
+                      onChange={(e) => setTgLan(e.target.checked)}
+                    />
+                    <span>
+                      Разрешить доступ по Wi-Fi / LAN для телефона дома{' '}
+                      {status?.tgProxyLanIp ? <span className="mono">({status.tgProxyLanIp})</span> : null}
+                    </span>
+                  </label>
+                  <div className="row-wrap">
+                    <button
+                      className={status?.tgProxyRunning ? 'danger' : 'primary'}
+                      disabled={busy || !state?.gcoreDomain}
+                      onClick={() => void handleToggleTgProxy()}
+                    >
+                      {status?.tgProxyRunning ? 'Остановить Telegram SOCKS5' : 'Запустить Telegram SOCKS5'}
+                    </button>
+                    <button
+                      className="success"
+                      disabled={!status?.tgProxyRunning}
+                      onClick={() => void window.vpnApi.openExternal(tgSocksLink)}
+                    >
+                      Подключить в Telegram (1 клик)
+                    </button>
+                    <button className="sm" onClick={() => void copy('tgsocks', tgSocksLink)}>
+                      {copiedKey === 'tgsocks' ? 'Скопировано!' : 'Копировать ссылку'}
+                    </button>
+                  </div>
+                  <div className="kv-row">
+                    <span className="mono">
+                      SOCKS5: {tgHost}:{tgPort} | {state?.tgProxyUser || '—'} / {state?.tgProxyPass || '—'}
+                    </span>
+                  </div>
+                  {status?.tgProxyRunning && tgLan && tgQrDataUrl && (
+                    <div className="row" style={{ alignItems: 'center', gap: 14 }}>
+                      <div className="qr-wrap">
+                        <img src={tgQrDataUrl} alt="QR код Telegram SOCKS5" width={130} height={130} />
+                      </div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        Отсканируйте камерой телефона в той же Wi-Fi сети — откроется Telegram с готовым прокси.
+                      </div>
                     </div>
                   )}
                 </div>
