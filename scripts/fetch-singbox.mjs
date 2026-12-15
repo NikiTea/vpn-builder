@@ -62,6 +62,54 @@ async function downloadFile(url, dest) {
   fs.writeFileSync(dest, buf);
 }
 
+async function fetchLatestRelease() {
+  const headers = { 'User-Agent': 'vpn-builder-app' };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const relRes = await fetch('https://api.github.com/repos/SagerNet/sing-box/releases/latest', {
+    headers,
+  });
+  if (relRes.ok) {
+    return await relRes.json();
+  }
+
+  // Fallback without api.github.com (avoids unauthenticated IP rate limits on CI runners)
+  console.log(`GitHub API returned HTTP ${relRes.status}, falling back to releases/latest redirect...`);
+  const htmlRes = await fetch('https://github.com/SagerNet/sing-box/releases/latest', {
+    headers: { 'User-Agent': 'vpn-builder-app' },
+    redirect: 'follow',
+  });
+  if (!htmlRes.ok) {
+    throw new Error(`Failed to fetch sing-box release: API HTTP ${relRes.status}, web HTTP ${htmlRes.status}`);
+  }
+  const match = htmlRes.url.match(/\/releases\/tag\/(v?([0-9]+\.[0-9]+\.[0-9]+[^\s/]*))$/);
+  if (!match) {
+    throw new Error(`Could not parse sing-box version from ${htmlRes.url}`);
+  }
+  const tag = match[1];
+  const ver = match[2];
+  return {
+    tag_name: tag,
+    assets: [
+      {
+        name: `sing-box-${ver}-windows-amd64.zip`,
+        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-windows-amd64.zip`,
+      },
+      {
+        name: `sing-box-${ver}-darwin-arm64.tar.gz`,
+        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-darwin-arm64.tar.gz`,
+      },
+      {
+        name: `sing-box-${ver}-darwin-amd64.tar.gz`,
+        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-darwin-amd64.tar.gz`,
+      },
+    ],
+  };
+}
+
 async function main() {
   const wanted = currentTargets();
   if (wanted.length === 0) {
@@ -80,13 +128,7 @@ async function main() {
   }
 
   console.log('Fetching latest sing-box release metadata...');
-  const relRes = await fetch('https://api.github.com/repos/SagerNet/sing-box/releases/latest', {
-    headers: { 'User-Agent': 'vpn-builder-app' },
-  });
-  if (!relRes.ok) {
-    throw new Error(`Failed to fetch sing-box release: HTTP ${relRes.status}`);
-  }
-  const release = await relRes.json();
+  const release = await fetchLatestRelease();
   console.log(`Latest sing-box: ${release.tag_name}`);
 
   for (const target of missing) {
