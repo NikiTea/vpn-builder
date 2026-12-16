@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 import { app, shell } from 'electron';
 
 export interface BrowserLaunchInfo {
@@ -14,6 +15,14 @@ let routerServer: http.Server | null = null;
 let routerPort: number | null = null;
 let routerStartPromise: Promise<number> | null = null;
 let currentUpstreamPort: number | null = null;
+const activeRouterSockets = new Set<Duplex>();
+
+function trackRouterSocket(socket: Duplex): void {
+  activeRouterSockets.add(socket);
+  socket.once('close', () => {
+    activeRouterSockets.delete(socket);
+  });
+}
 
 function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -91,7 +100,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
               port: upstream!,
               method: req.method,
               path: parsed.toString(),
-              headers: req.headers,
+              headers,
             },
             (proxyRes) => {
               res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
@@ -110,7 +119,12 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       req.pipe(proxyReq);
     });
 
+    server.on('connection', (socket) => {
+      trackRouterSocket(socket);
+    });
+
     server.on('connect', (req, clientSocket, head) => {
+      trackRouterSocket(clientSocket);
       const authority = req.url || '';
       const target = parseAuthority(authority);
       if (!target) {
@@ -128,6 +142,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
           targetSocket.pipe(clientSocket);
           clientSocket.pipe(targetSocket);
         });
+        trackRouterSocket(targetSocket);
         targetSocket.on('error', () => {
           if (!clientSocket.destroyed) {
             clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -143,6 +158,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
           upstreamSocket.pipe(clientSocket);
           clientSocket.pipe(upstreamSocket);
         });
+        trackRouterSocket(upstreamSocket);
         upstreamSocket.on('error', () => {
           if (!clientSocket.destroyed) {
             clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -177,8 +193,17 @@ export function ensureWizardBrowserProxy(): Promise<number> {
 
 export function stopWizardBrowserProxy(): void {
   currentUpstreamPort = null;
+  for (const sock of activeRouterSockets) {
+    try {
+      sock.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  activeRouterSockets.clear();
   if (routerServer) {
     try {
+      routerServer.closeAllConnections?.();
       routerServer.close();
     } catch {
       // ignore

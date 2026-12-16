@@ -70,17 +70,41 @@ export async function testDirectSubscription(
     if (!res.ok) {
       return { ok: false, status: res.status, latencyMs, error: `HTTP ${res.status}` };
     }
-    let decoded = '';
-    try {
-      decoded = Buffer.from(body.trim(), 'base64').toString('utf8');
-    } catch {
-      decoded = body;
+    const trimmed = body.trim();
+    if (!trimmed) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        lineCount: 0,
+        error: 'Пустой ответ от сервера подписки',
+      };
     }
-    const lineCount = decoded
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean).length;
-    return { ok: lineCount > 0, status: res.status, latencyMs, lineCount };
+
+    const vpnUriRe = /^(vless|warp|trojan|vmess|ss|hy2|hysteria2|tuic):\/\//i;
+    const extractValidLines = (text: string) =>
+      text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => vpnUriRe.test(l));
+
+    let validLines = extractValidLines(trimmed);
+    if (validLines.length === 0 && /^[A-Za-z0-9+/=\s_-]+$/.test(trimmed)) {
+      const decoded = Buffer.from(trimmed.replace(/\s+/g, ''), 'base64').toString('utf8');
+      validLines = extractValidLines(decoded);
+    }
+
+    if (validLines.length === 0) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        lineCount: 0,
+        error: 'Ответ не содержит валидную подписку (возможно, страница заглушки или WAAP)',
+      };
+    }
+
+    return { ok: true, status: res.status, latencyMs, lineCount: validLines.length };
   } catch (err) {
     return {
       ok: false,

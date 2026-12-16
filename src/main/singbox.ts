@@ -7,6 +7,12 @@ import type { BuilderState } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
 
 export type LogCallback = (msg: string, level?: 'info' | 'warn' | 'error') => void;
+export type SingboxInstanceName = 'bootstrap' | 'personal' | 'telegram';
+export type UnexpectedExitCallback = (
+  name: SingboxInstanceName,
+  code: number | null,
+  signal: NodeJS.Signals | null
+) => void;
 
 export function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -127,9 +133,9 @@ export function buildPersonalSingboxConfig(
     throw new Error('Список Gcore IP пуст');
   }
 
-  const vlessOutbounds = state.nodes.map(([ip, name], idx) =>
+  const vlessOutbounds = state.nodes.map(([ip], idx) =>
     buildVlessOutbound(
-      name || `node-${idx + 1}`,
+      `node-${idx + 1}`,
       ip,
       443,
       state.vlUUID,
@@ -189,9 +195,9 @@ export function buildTelegramSocksConfig(
     throw new Error('Список Gcore IP пуст');
   }
 
-  const vlessOutbounds = state.nodes.map(([ip, name], idx) =>
+  const vlessOutbounds = state.nodes.map(([ip], idx) =>
     buildVlessOutbound(
-      name || `node-${idx + 1}`,
+      `node-${idx + 1}`,
       ip,
       443,
       state.vlUUID,
@@ -249,12 +255,17 @@ export function buildTelegramSocksConfig(
 class SingboxProcess {
   private proc: ChildProcess | null = null;
   private configPath: string | null = null;
+  private stopping = false;
   public port: number | null = null;
 
-  constructor(private readonly name: string, private readonly onLog: LogCallback) {}
+  constructor(
+    private readonly name: SingboxInstanceName,
+    private readonly onLog: LogCallback,
+    private readonly onUnexpectedExit?: UnexpectedExitCallback
+  ) {}
 
   get isRunning(): boolean {
-    return this.proc !== null && !this.proc.killed;
+    return this.proc !== null && !this.proc.killed && this.proc.exitCode === null && this.proc.signalCode === null;
   }
 
   async start(config: Record<string, unknown>, port: number): Promise<number> {
@@ -277,14 +288,19 @@ class SingboxProcess {
     });
     this.proc = child;
     this.port = port;
+    this.stopping = false;
 
+    let lastStderr = '';
     child.stdout?.on('data', (d: Buffer) => {
       const txt = d.toString('utf8').trim();
       if (txt) this.onLog(`[${this.name}] ${txt}`, 'info');
     });
     child.stderr?.on('data', (d: Buffer) => {
       const txt = d.toString('utf8').trim();
-      if (txt) this.onLog(`[${this.name}] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
+      if (txt) {
+        lastStderr = txt;
+        this.onLog(`[${this.name}] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
+      }
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -298,25 +314,37 @@ class SingboxProcess {
 
       child.once('error', (err) => {
         clearTimeout(timer);
-        if (!settled) {
-          settled = true;
+        if (this.proc === child) {
           this.proc = null;
           this.port = null;
+        }
+        if (!settled) {
+          settled = true;
           reject(err);
+        } else if (!this.stopping) {
+          this.onLog(`[${this.name}] ошибка процесса: ${err.message}`, 'error');
+          this.onUnexpectedExit?.(this.name, null, null);
         }
       });
 
-      child.once('exit', (code) => {
+      child.once('exit', (code, signal) => {
         clearTimeout(timer);
+        if (this.proc === child) {
+          this.proc = null;
+          this.port = null;
+        }
         if (!settled) {
           settled = true;
-          this.proc = null;
-          this.port = null;
-          reject(new Error(`sing-box (${this.name}) завершился сразу с кодом ${code}`));
+          const detail = lastStderr ? `: ${lastStderr.split(/\r?\n/).pop()}` : '';
+          reject(new Error(`sing-box (${this.name}) завершился сразу с кодом ${code ?? signal ?? 'unknown'}${detail}`));
+        } else if (!this.stopping) {
+          this.onLog(
+            `[${this.name}] неожиданно завершился (код ${code ?? signal ?? 'unknown'})`,
+            'error'
+          );
+          this.onUnexpectedExit?.(this.name, code, signal);
         } else {
-          this.proc = null;
-          this.port = null;
-          this.onLog(`[${this.name}] остановлен (код ${code})`, 'info');
+          this.onLog(`[${this.name}] остановлен (код ${code ?? signal ?? 0})`, 'info');
         }
       });
     });
@@ -326,26 +354,40 @@ class SingboxProcess {
   }
 
   async stop(): Promise<void> {
-    if (!this.proc) {
+    const child = this.proc;
+    if (!child) {
       this.port = null;
       return;
     }
-    const child = this.proc;
     this.proc = null;
     this.port = null;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    this.stopping = true;
     await new Promise<void>((resolve) => {
       let done = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = () => {
         if (!done) {
           done = true;
+          if (killTimer) clearTimeout(killTimer);
+          this.stopping = false;
           resolve();
         }
       };
       child.once('exit', finish);
-      child.kill();
-      setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        finish();
+        return;
+      }
+      killTimer = setTimeout(() => {
         try {
-          if (!child.killed) child.kill('SIGKILL');
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+          }
         } catch {
           // ignore
         }
@@ -360,10 +402,13 @@ export class SingboxManager {
   public readonly personal: SingboxProcess;
   public readonly telegram: SingboxProcess;
 
-  constructor(private readonly onLog: LogCallback) {
-    this.bootstrap = new SingboxProcess('bootstrap', onLog);
-    this.personal = new SingboxProcess('personal', onLog);
-    this.telegram = new SingboxProcess('telegram', onLog);
+  constructor(
+    private readonly onLog: LogCallback,
+    onUnexpectedExit?: UnexpectedExitCallback
+  ) {
+    this.bootstrap = new SingboxProcess('bootstrap', onLog, onUnexpectedExit);
+    this.personal = new SingboxProcess('personal', onLog, onUnexpectedExit);
+    this.telegram = new SingboxProcess('telegram', onLog, onUnexpectedExit);
   }
 
   isBootstrapConfigured(): boolean {
@@ -375,9 +420,17 @@ export class SingboxManager {
       this.onLog('Временный ключ владельца не зашит (.env пуст) — режим прямого подключения', 'warn');
       return null;
     }
-    const port = await getFreePort();
-    const cfg = buildBootstrapSingboxConfig(port, BOOTSTRAP_CONFIG);
-    return this.bootstrap.start(cfg, port);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const port = await getFreePort();
+      const cfg = buildBootstrapSingboxConfig(port, BOOTSTRAP_CONFIG);
+      try {
+        return await this.bootstrap.start(cfg, port);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
   }
 
   async stopBootstrap(): Promise<void> {
@@ -385,9 +438,17 @@ export class SingboxManager {
   }
 
   async startPersonal(state: BuilderState): Promise<number> {
-    const port = await getFreePort();
-    const cfg = buildPersonalSingboxConfig(port, state);
-    return this.personal.start(cfg, port);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const port = await getFreePort();
+      const cfg = buildPersonalSingboxConfig(port, state);
+      try {
+        return await this.personal.start(cfg, port);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
   }
 
   async stopPersonal(): Promise<void> {

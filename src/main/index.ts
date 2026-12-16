@@ -8,7 +8,6 @@ import type {
 } from '../shared/types';
 import {
   cancelWranglerLogin,
-  clearOAuthSession,
   hasOAuthToken,
   startWranglerOAuthLogin,
 } from './cloudflare';
@@ -25,26 +24,40 @@ import {
 } from './externalBrowser';
 import { probeGcoreNodes, testDirectSubscription } from './gcoreTest';
 import { SingboxManager } from './singbox';
-import { loadState, updateState } from './store';
+import { consumeCorruptStateBackup, loadState, updateState } from './store';
 import { SystemProxyManager } from './systemProxy';
 
 let mainWindow: BrowserWindow | null = null;
-let bootstrapBypassed = false;
+const bootstrapBypassed = false;
 let lastError: string | null = null;
 let lastOAuthUrl: string | null = null;
 let bootstrapAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
+let bootstrapStartPromise: Promise<{ ok: boolean; error?: string; status: ProxyStatus }> | null = null;
+let sysProxyRecoveredOnBoot = false;
 let tgProxyLanEnabled = false;
 const BOOTSTRAP_MAX_SESSION_MS = 30 * 60 * 1000;
+
+const VIRTUAL_IFACE_RE =
+  /vethernet|wsl|hyper-v|virtualbox|vbox|vmware|docker|tailscale|wireguard|zerotier|hamachi|radmin|loopback|^tun\d*$|^tap\d*$|^utun\d*$/i;
+
+function isAllowedExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'tg:';
+  } catch {
+    return false;
+  }
+}
 
 function detectLanIpv4(): string | null {
   const nets = os.networkInterfaces();
   let fallback: string | null = null;
   for (const [name, addrs] of Object.entries(nets)) {
-    if (!addrs) continue;
+    if (!addrs || VIRTUAL_IFACE_RE.test(name)) continue;
     for (const a of addrs) {
       if (a.family !== 'IPv4' || a.internal) continue;
       if (a.address.startsWith('169.254.')) continue;
-      if (/wi-?fi|ethernet|en0|en1|wlan|беспровод|локальн/i.test(name)) {
+      if (/\b(wi-?fi|ethernet|en0|en1|wlan)\b|беспровод|локальн/i.test(name)) {
         return a.address;
       }
       if (!fallback) fallback = a.address;
@@ -90,12 +103,45 @@ function emitLog(
   }
 }
 
-const singbox = new SingboxManager((msg, level = 'info') => {
-  const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
-  emitLog(src, msg, level);
-});
-
 const sysProxy = new SystemProxyManager();
+
+const singbox = new SingboxManager(
+  (msg, level = 'info') => {
+    const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
+    emitLog(src, msg, level);
+  },
+  (name, code, signal) => {
+    const reason = code !== null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная ошибка';
+    if (name === 'personal') {
+      lastError = `Личный VPN неожиданно остановился (${reason})`;
+      void sysProxy
+        .disable()
+        .catch(() => {})
+        .finally(() => {
+          emitLog(
+            'myvpn',
+            `${lastError} — системный прокси автоматически отключён для сохранности доступа в интернет.`,
+            'error'
+          );
+          emitProxyStatus();
+        });
+      return;
+    }
+    if (name === 'bootstrap') {
+      clearBootstrapAutoStop();
+      setWizardBrowserProxyUpstream(null);
+      lastError = `Временный прокси регистрации неожиданно остановился (${reason})`;
+      emitLog('bootstrap', lastError, 'error');
+      emitProxyStatus();
+      return;
+    }
+    if (name === 'telegram') {
+      lastError = `Telegram SOCKS5-прокси неожиданно остановился (${reason})`;
+      emitLog('myvpn', lastError, 'error');
+      emitProxyStatus();
+    }
+  }
+);
 
 function getProxyStatus(): ProxyStatus {
   return {
@@ -149,26 +195,36 @@ function createWindow(): void {
   });
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle('app:init', async () => {
-    const state = loadState();
-    const detected = findChromiumBrowser();
-    return {
-      status: getProxyStatus(),
-      state,
-      oauthLoggedIn: hasOAuthToken(),
-      browserName: detected.browserName,
-    };
-  });
-
-  ipcMain.handle('bootstrap:start', async () => {
+async function startBootstrapInternal(): Promise<{
+  ok: boolean;
+  error?: string;
+  status: ProxyStatus;
+}> {
+  if (singbox.bootstrap.isRunning && singbox.bootstrap.port !== null) {
+    setWizardBrowserProxyUpstream(singbox.bootstrap.port);
+    emitProxyStatus();
+    return { ok: true, status: getProxyStatus() };
+  }
+  if (bootstrapStartPromise) {
+    return bootstrapStartPromise;
+  }
+  bootstrapStartPromise = (async () => {
     lastError = null;
-    bootstrapBypassed = false;
     try {
-      await singbox.startBootstrap();
-      setWizardBrowserProxyUpstream(singbox.bootstrap.port);
+      const port = await singbox.startBootstrap();
+      if (port === null) {
+        clearBootstrapAutoStop();
+        setWizardBrowserProxyUpstream(null);
+        emitProxyStatus();
+        return {
+          ok: false,
+          error: 'Временный ключ прокси не настроен.',
+          status: getProxyStatus(),
+        };
+      }
+      setWizardBrowserProxyUpstream(port);
       armBootstrapAutoStop();
-      emitLog('browser', `Браузер мастера переключён на прокси регистрации (:${singbox.bootstrap.port})`, 'info');
+      emitLog('browser', `Браузер мастера переключён на прокси регистрации (:${port})`, 'info');
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
@@ -178,8 +234,42 @@ function registerIpcHandlers(): void {
       emitLog('bootstrap', `Ошибка запуска прокси владельца: ${lastError}`, 'error');
       emitProxyStatus();
       return { ok: false, error: lastError, status: getProxyStatus() };
+    } finally {
+      bootstrapStartPromise = null;
     }
+  })();
+  return bootstrapStartPromise;
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('app:init', async () => {
+    const state = loadState();
+    const corruptBackup = consumeCorruptStateBackup();
+    if (corruptBackup) {
+      emitLog(
+        'app',
+        `Обнаружен повреждённый state.json — старая копия сохранена в ${corruptBackup}. Создана новая конфигурация.`,
+        'warn'
+      );
+    }
+    if (sysProxyRecoveredOnBoot) {
+      sysProxyRecoveredOnBoot = false;
+      emitLog(
+        'myvpn',
+        'Восстановлены настройки системного прокси ОС после прошлого аварийного завершения.',
+        'warn'
+      );
+    }
+    const detected = findChromiumBrowser();
+    return {
+      status: getProxyStatus(),
+      state,
+      oauthLoggedIn: hasOAuthToken(),
+      browserName: detected.browserName,
+    };
   });
+
+  ipcMain.handle('bootstrap:start', async () => startBootstrapInternal());
 
   ipcMain.handle('bootstrap:stop', async () => {
     clearBootstrapAutoStop();
@@ -190,22 +280,37 @@ function registerIpcHandlers(): void {
     return getProxyStatus();
   });
 
-  ipcMain.handle('bootstrap:skip', async () => {
-    clearBootstrapAutoStop();
-    bootstrapBypassed = true;
-    setWizardBrowserProxyUpstream(null);
-    await singbox.stopBootstrap();
-    emitLog('browser', 'Прокси пропущен — браузер мастера работает напрямую', 'info');
-    emitProxyStatus();
-    return getProxyStatus();
-  });
-
   ipcMain.handle('browser:openUrl', async (_e, url: string, useProxy = true) => {
-    const port = useProxy ? singbox.bootstrap.port : null;
+    if (!isAllowedExternalUrl(url)) {
+      return { ok: false, error: 'Недопустимая схема URL' };
+    }
+    let port: number | null = null;
+    if (useProxy) {
+      if (!singbox.bootstrap.isRunning || singbox.bootstrap.port === null) {
+        if (!singbox.isBootstrapConfigured()) {
+          return {
+            ok: false,
+            error: 'Временный прокси не настроен. Откройте сайт без прокси или включите свой VPN.',
+          };
+        }
+        const started = await startBootstrapInternal();
+        if (!started.ok || singbox.bootstrap.port === null) {
+          return {
+            ok: false,
+            error: started.error || 'Не удалось запустить временный прокси.',
+          };
+        }
+      }
+      port = singbox.bootstrap.port;
+    }
     return openInWizardBrowser(url, port, (msg, lvl = 'info') => emitLog('browser', msg, lvl));
   });
 
   ipcMain.handle('browser:openExternal', async (_e, url: string) => {
+    if (!isAllowedExternalUrl(url)) {
+      emitLog('browser', `Заблокировано открытие небезопасной ссылки: ${url}`, 'warn');
+      return { ok: false, error: 'Недопустимая схема URL' };
+    }
     await shell.openExternal(url);
     return { ok: true };
   });
@@ -219,6 +324,21 @@ function registerIpcHandlers(): void {
       return { ok: false, error: 'Сначала нажмите «Подключить Cloudflare (OAuth)».' };
     }
     if (useCleanBrowser) {
+      if (!singbox.bootstrap.isRunning || singbox.bootstrap.port === null) {
+        if (!singbox.isBootstrapConfigured()) {
+          return {
+            ok: false,
+            error: 'Временный прокси не настроен. Откройте OAuth в основном браузере.',
+          };
+        }
+        const started = await startBootstrapInternal();
+        if (!started.ok || singbox.bootstrap.port === null) {
+          return {
+            ok: false,
+            error: started.error || 'Не удалось запустить временный прокси.',
+          };
+        }
+      }
       return openInWizardBrowser(lastOAuthUrl, singbox.bootstrap.port, (msg, lvl = 'info') =>
         emitLog('browser', msg, lvl)
       );
@@ -236,7 +356,23 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('cf:login', async (_e, useSystemDefault = false) => {
     try {
-      const port = singbox.bootstrap.port;
+      let port = singbox.bootstrap.port;
+      if (!useSystemDefault && (!singbox.bootstrap.isRunning || port === null)) {
+        if (!singbox.isBootstrapConfigured()) {
+          return {
+            ok: false,
+            error: 'Временный прокси не настроен. Войдите через основной браузер.',
+          };
+        }
+        const started = await startBootstrapInternal();
+        if (!started.ok || singbox.bootstrap.port === null) {
+          return {
+            ok: false,
+            error: started.error || 'Не удалось запустить временный прокси.',
+          };
+        }
+        port = singbox.bootstrap.port;
+      }
       lastOAuthUrl = null;
       emitLog('cf', 'Запуск Cloudflare OAuth — откроется браузер, нажмите «Allow»...', 'info');
       await startWranglerOAuthLogin(
@@ -270,15 +406,6 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('cf:logout', async () => {
-    cancelWranglerLogin();
-    lastOAuthUrl = null;
-    clearOAuthSession();
-    const state = updateState({ accEmail: undefined, accId: undefined });
-    emitLog('cf', 'Сессия Cloudflare сброшена', 'info');
-    return state;
-  });
-
   ipcMain.handle('cf:deployBpb', async () => {
     try {
       const state = await deployBpbPages(singbox.bootstrap.port, (msg, lvl = 'info') =>
@@ -291,8 +418,6 @@ function registerIpcHandlers(): void {
       return { ok: false, error, state: loadState() };
     }
   });
-
-  ipcMain.handle('state:get', () => loadState());
 
   ipcMain.handle('state:update', (_e, patch: Partial<BuilderState>) => {
     return updateState(patch);
@@ -339,19 +464,18 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('tgproxy:start', async (_e, lan = false) => {
     lastError = null;
+    const desiredLan = Boolean(lan);
     try {
-      const state = updateState({ tgProxyLan: Boolean(lan) });
-      tgProxyLanEnabled = Boolean(lan);
-      const port = await singbox.startTelegramProxy(state, tgProxyLanEnabled);
-      if (state.tgProxyPort !== port) {
-        updateState({ tgProxyPort: port });
-      }
+      const currentState = loadState();
+      const port = await singbox.startTelegramProxy(currentState, desiredLan);
+      tgProxyLanEnabled = desiredLan;
+      const nextState = updateState({ tgProxyLan: desiredLan, tgProxyPort: port });
       const hostInfo = tgProxyLanEnabled
         ? `0.0.0.0:${port} (LAN IP: ${detectLanIpv4() || '127.0.0.1'})`
         : `127.0.0.1:${port}`;
       emitLog('myvpn', `Telegram SOCKS5-прокси запущен на ${hostInfo} (системный прокси ОС НЕ включается)`, 'info');
       emitProxyStatus();
-      return { ok: true, status: getProxyStatus(), state: loadState() };
+      return { ok: true, status: getProxyStatus(), state: nextState };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       await singbox.stopTelegramProxy().catch(() => {});
@@ -396,7 +520,8 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    sysProxyRecoveredOnBoot = await sysProxy.recoverIfDirty().catch(() => false);
     registerIpcHandlers();
     createWindow();
 

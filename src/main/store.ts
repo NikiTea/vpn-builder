@@ -53,24 +53,61 @@ export function createInitialState(): BuilderState {
   };
 }
 
+let lastCorruptBackupPath: string | null = null;
+
+export function consumeCorruptStateBackup(): string | null {
+  const backup = lastCorruptBackupPath;
+  lastCorruptBackupPath = null;
+  return backup;
+}
+
+function backupCorruptStateFile(filePath: string): string | null {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = path.join(path.dirname(filePath), `state.corrupt.${stamp}.json`);
+    fs.copyFileSync(filePath, backupPath);
+    return backupPath;
+  } catch {
+    return null;
+  }
+}
+
 export function loadState(): BuilderState {
   const filePath = getStatePath();
   if (fs.existsSync(filePath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<BuilderState>;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('Invalid state root object');
+      }
+      const parsed = raw as Partial<BuilderState>;
       const initial = createInitialState();
+      const hasValidNodes =
+        Array.isArray(parsed.nodes) &&
+        parsed.nodes.length > 0 &&
+        parsed.nodes.every(
+          (item) => Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string'
+        );
       const merged: BuilderState = {
         ...initial,
         ...parsed,
-        nodes:
-          Array.isArray(parsed.nodes) && parsed.nodes.length > 0
-            ? parsed.nodes
-            : initial.nodes,
+        nodes: hasValidNodes ? parsed.nodes! : initial.nodes,
       };
-      saveState(merged);
+      const needsMigration =
+        !hasValidNodes ||
+        !parsed.projectName ||
+        !parsed.vlUUID ||
+        !parsed.trPass ||
+        !parsed.securePath ||
+        !parsed.tgProxyUser ||
+        !parsed.tgProxyPass ||
+        parsed.tgProxyPort === undefined;
+      if (needsMigration) {
+        saveState(merged);
+      }
       return merged;
     } catch {
-      // Corrupted state: regenerate cleanly
+      lastCorruptBackupPath = backupCorruptStateFile(filePath);
     }
   }
   const fresh = createInitialState();
@@ -81,7 +118,9 @@ export function loadState(): BuilderState {
 export function saveState(state: BuilderState): void {
   const filePath = getStatePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmpPath, filePath);
 }
 
 export function updateState(patch: Partial<BuilderState>): BuilderState {

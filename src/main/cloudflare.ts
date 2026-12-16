@@ -306,6 +306,29 @@ function httpsOverHttpProxy<T>(
   return new Promise((resolve, reject) => {
     const parsed = new URL(targetUrl);
     const targetPort = Number(parsed.port) || 443;
+    let settled = false;
+    let rawSocket: import('node:net').Socket | null = null;
+    let tlsSock: tls.TLSSocket | null = null;
+
+    const cleanupSockets = () => {
+      if (tlsSock && !tlsSock.destroyed) tlsSock.destroy();
+      if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
+    };
+    const finishResolve = (res: CfApiResponse<T>) => {
+      if (!settled) {
+        settled = true;
+        cleanupSockets();
+        resolve(res);
+      }
+    };
+    const finishReject = (err: Error) => {
+      if (!settled) {
+        settled = true;
+        cleanupSockets();
+        reject(err);
+      }
+    };
+
     const connectReq = http.request({
       host: '127.0.0.1',
       port: proxyPort,
@@ -315,17 +338,28 @@ function httpsOverHttpProxy<T>(
     });
 
     connectReq.on('connect', (res, socket) => {
+      rawSocket = socket;
       if (res.statusCode !== 200) {
-        socket.destroy();
-        reject(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+        finishReject(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
         return;
       }
-      socket.on('error', (err) => reject(err));
-      const tlsSock = tls.connect({
+      socket.on('error', (err) => finishReject(err));
+
+      const tlsTimer = setTimeout(() => {
+        finishReject(new Error('Proxy TLS handshake timeout'));
+      }, 20_000);
+
+      tlsSock = tls.connect({
         socket,
         servername: parsed.hostname,
       });
-      tlsSock.on('error', (err) => reject(err));
+      tlsSock.once('secureConnect', () => clearTimeout(tlsTimer));
+      tlsSock.on('error', (err) => {
+        clearTimeout(tlsTimer);
+        finishReject(err);
+      });
+
+      const currentTlsSock = tlsSock;
       const req = https.request(
         {
           hostname: parsed.hostname,
@@ -335,12 +369,17 @@ function httpsOverHttpProxy<T>(
           headers,
           agent: false,
           timeout: 25_000,
-          createConnection: () => tlsSock,
+          createConnection: () => currentTlsSock,
         },
         (resp) => {
           const chunks: Buffer[] = [];
           resp.on('data', (c: Buffer) => chunks.push(c));
+          resp.on('error', (err) => {
+            clearTimeout(tlsTimer);
+            finishReject(err);
+          });
           resp.on('end', () => {
+            clearTimeout(tlsTimer);
             const raw = Buffer.concat(chunks).toString('utf8');
             let data: CfApiResponse<T>['data'] = null;
             try {
@@ -349,20 +388,28 @@ function httpsOverHttpProxy<T>(
               data = null;
             }
             const status = resp.statusCode || 0;
-            resolve({ status, ok: status >= 200 && status < 300, data });
+            finishResolve({ status, ok: status >= 200 && status < 300, data });
           });
         }
       );
-      req.on('error', reject);
-      req.on('timeout', () => req.destroy(new Error('Cloudflare API request timeout')));
+      req.on('error', (err) => {
+        clearTimeout(tlsTimer);
+        finishReject(err);
+      });
+      req.on('timeout', () => {
+        clearTimeout(tlsTimer);
+        req.destroy(new Error('Cloudflare API request timeout'));
+      });
       if (bodyStr !== undefined) {
         req.write(bodyStr);
       }
       req.end();
     });
 
-    connectReq.on('error', reject);
-    connectReq.on('timeout', () => connectReq.destroy(new Error('Proxy CONNECT timeout')));
+    connectReq.on('error', (err) => finishReject(err));
+    connectReq.on('timeout', () => {
+      connectReq.destroy(new Error('Proxy CONNECT timeout'));
+    });
     connectReq.end();
   });
 }

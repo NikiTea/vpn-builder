@@ -19,11 +19,10 @@ const api = {
   startBootstrap: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('bootstrap:start'),
   stopBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:stop'),
-  skipBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:skip'),
 
   openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; error?: string }> =>
     ipcRenderer.invoke('browser:openUrl', url, useProxy),
-  openExternal: (url: string): Promise<{ ok: boolean }> =>
+  openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('browser:openExternal', url),
   clearBrowserCookies: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('browser:clearCookies'),
@@ -38,11 +37,9 @@ const api = {
   cfReopenOAuth: (useCleanBrowser = true): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
   cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
-  cfLogout: (): Promise<BuilderState> => ipcRenderer.invoke('cf:logout'),
   cfDeployBpb: (): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
     ipcRenderer.invoke('cf:deployBpb'),
 
-  getState: (): Promise<BuilderState> => ipcRenderer.invoke('state:get'),
   updateState: (patch: Partial<BuilderState>): Promise<BuilderState> =>
     ipcRenderer.invoke('state:update', patch),
 

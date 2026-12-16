@@ -60,7 +60,15 @@ export async function ensureAccountInfo(
   if (!Array.isArray(accounts) || accounts.length === 0) {
     throw new Error('Не найдено ни одного аккаунта Cloudflare.');
   }
-  const accId = accounts[0].id;
+  const selectedAccount =
+    (state.accId ? accounts.find((a) => a.id === state.accId) : undefined) || accounts[0];
+  const accId = selectedAccount.id;
+  if (accounts.length > 1) {
+    onLog(
+      `Найдено ${accounts.length} аккаунтов Cloudflare — выбран «${selectedAccount.name}» (${accId}).`,
+      'warn'
+    );
+  }
 
   let accEmail = state.accEmail || '';
   const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort });
