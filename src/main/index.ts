@@ -105,6 +105,12 @@ function emitLog(
 
 const sysProxy = new SystemProxyManager();
 
+function reportRestoreFailure(error: unknown): void {
+  const reason = error instanceof Error ? error.message : String(error);
+  lastError = `Не удалось восстановить системный прокси. Повторите отключение или перезапустите приложение. ${reason}`;
+  emitLog('myvpn', lastError, 'error');
+}
+
 const singbox = new SingboxManager(
   (msg, level = 'info') => {
     const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
@@ -114,17 +120,8 @@ const singbox = new SingboxManager(
     const reason = code !== null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная ошибка';
     if (name === 'personal') {
       lastError = `Личный VPN неожиданно остановился (${reason})`;
-      void sysProxy
-        .disable()
-        .catch(() => {})
-        .finally(() => {
-          emitLog(
-            'myvpn',
-            `${lastError} — системный прокси автоматически отключён для сохранности доступа в интернет.`,
-            'error'
-          );
-          emitProxyStatus();
-        });
+      emitLog('myvpn', lastError, 'error');
+      void sysProxy.disable().catch(reportRestoreFailure).finally(emitProxyStatus);
       return;
     }
     if (name === 'bootstrap') {
@@ -149,7 +146,7 @@ function getProxyStatus(): ProxyStatus {
     bootstrapRunning: singbox.bootstrap.isRunning,
     bootstrapPort: singbox.bootstrap.port,
     bootstrapBypassed,
-    myVpnRunning: singbox.personal.isRunning,
+    myVpnRunning: singbox.personal.isRunning && sysProxy.enabled,
     myVpnPort: singbox.personal.port,
     systemProxyEnabled: sysProxy.enabled,
     tgProxyRunning: singbox.telegram.isRunning,
@@ -406,10 +403,12 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('cf:deployBpb', async () => {
+  ipcMain.handle('cf:deployBpb', async (_e, gcoreDomain?: string) => {
     try {
-      const state = await deployBpbPages(singbox.bootstrap.port, (msg, lvl = 'info') =>
-        emitLog('cf', msg, lvl)
+      const state = await deployBpbPages(
+        singbox.bootstrap.port,
+        (msg, lvl = 'info') => emitLog('cf', msg, lvl),
+        gcoreDomain
       );
       return { ok: true, state };
     } catch (err) {
@@ -441,12 +440,13 @@ function registerIpcHandlers(): void {
       const state = loadState();
       const port = await singbox.startPersonal(state);
       await sysProxy.enable(port);
+      if (!singbox.personal.isRunning) throw new Error('Личный VPN остановился при запуске.');
       emitLog('myvpn', `Личный VPN запущен и включён системный прокси (127.0.0.1:${port})`, 'info');
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      await sysProxy.disable().catch(() => {});
+      await sysProxy.disable().catch(reportRestoreFailure);
       await singbox.stopPersonal().catch(() => {});
       emitLog('myvpn', `Ошибка запуска личного VPN: ${lastError}`, 'error');
       emitProxyStatus();
@@ -455,7 +455,15 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('myvpn:stop', async () => {
-    await sysProxy.disable().catch(() => {});
+    lastError = null;
+    try {
+      await sysProxy.disable();
+    } catch (error) {
+      // Keep the listener alive while the OS may still be pointing at it.
+      reportRestoreFailure(error);
+      emitProxyStatus();
+      return getProxyStatus();
+    }
     await singbox.stopPersonal();
     emitLog('myvpn', 'Личный VPN и системный прокси остановлены', 'info');
     emitProxyStatus();
@@ -505,7 +513,7 @@ async function cleanupAll(): Promise<void> {
   clearBootstrapAutoStop();
   cancelWranglerLogin();
   stopWizardBrowserProxy();
-  await sysProxy.disable().catch(() => {});
+  await sysProxy.disable().catch(reportRestoreFailure);
   await singbox.stopAll().catch(() => {});
 }
 
@@ -521,7 +529,11 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    sysProxyRecoveredOnBoot = await sysProxy.recoverIfDirty().catch(() => false);
+    try {
+      sysProxyRecoveredOnBoot = await sysProxy.recoverIfDirty();
+    } catch (error) {
+      reportRestoreFailure(error);
+    }
     registerIpcHandlers();
     createWindow();
 

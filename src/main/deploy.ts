@@ -10,7 +10,7 @@ import {
   unwrapCf,
   type CfLogFn,
 } from './cloudflare';
-import { loadState, saveState } from './store';
+import { loadState, updateState } from './store';
 
 const COMPAT_DATE = '2026-06-03';
 
@@ -85,15 +85,14 @@ export async function ensureAccountInfo(
     throw new Error('Не удалось определить email аккаунта Cloudflare.');
   }
 
-  state.accId = accId;
-  state.accEmail = accEmail;
-  saveState(state);
+  updateState({ accId, accEmail });
   return { accId, accEmail, token };
 }
 
 export async function deployBpbPages(
   bootstrapPort: number | null,
-  onLog: CfLogFn
+  onLog: CfLogFn,
+  gcoreDomain?: string
 ): Promise<BuilderState> {
   const rawWorkerPath = getRawWorkerPath();
   if (!fs.existsSync(rawWorkerPath)) {
@@ -129,22 +128,21 @@ export async function deployBpbPages(
     );
     kvNs = unwrapCf(createKvResp, 'Create KV namespace');
   }
-  state.kvNamespaceId = kvNs.id;
-  saveState(state);
+  updateState({ kvNamespaceId: kvNs.id });
 
   const deploymentConfigs = {
     production: {
       compatibility_date: COMPAT_DATE,
       compatibility_flags: ['nodejs_compat'],
       kv_namespaces: {
-        kv: { namespace_id: state.kvNamespaceId },
+        kv: { namespace_id: kvNs.id },
       },
     },
     preview: {
       compatibility_date: COMPAT_DATE,
       compatibility_flags: ['nodejs_compat'],
       kv_namespaces: {
-        kv: { namespace_id: state.kvNamespaceId },
+        kv: { namespace_id: kvNs.id },
       },
     },
   };
@@ -186,8 +184,6 @@ export async function deployBpbPages(
   }
 
   const mainDomain = project.subdomain || `${state.projectName}.pages.dev`;
-  state.mainDomain = mainDomain;
-  saveState(state);
 
   const rawWorker = fs.readFileSync(rawWorkerPath, 'utf8');
   const exportMarker = 'export{Bo as default};';
@@ -195,7 +191,8 @@ export async function deployBpbPages(
     throw new Error('Формат raw-worker.js не содержит ожидаемый export{Bo as default};');
   }
 
-  const gcoreHost = String(state.gcoreDomain || 'your-resource.gcorecdn.com').replace(
+  const targetDomain = gcoreDomain ?? state.gcoreDomain;
+  const gcoreHost = String(targetDomain || 'your-resource.gcorecdn.com').replace(
     /[^A-Za-z0-9.-]/g,
     ''
   );
@@ -292,7 +289,7 @@ export { __gcoreSubWrapper as default };
     kv_namespaces: [
       {
         binding: 'kv',
-        id: state.kvNamespaceId,
+        id: kvNs.id,
       },
     ],
   };
@@ -323,5 +320,5 @@ export { __gcoreSubWrapper as default };
     }
   );
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
-  return state;
+  return updateState({ mainDomain, gcoreDomain: targetDomain });
 }

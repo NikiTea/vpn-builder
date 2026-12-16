@@ -37,8 +37,8 @@ const api = {
   cfReopenOAuth: (useCleanBrowser = true): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
   cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
-  cfDeployBpb: (): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
-    ipcRenderer.invoke('cf:deployBpb'),
+  cfDeployBpb: (gcoreDomain?: string): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
+    ipcRenderer.invoke('cf:deployBpb', gcoreDomain),
 
   updateState: (patch: Partial<BuilderState>): Promise<BuilderState> =>
     ipcRenderer.invoke('state:update', patch),

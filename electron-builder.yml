@@ -22,7 +22,11 @@ win:
     - target: portable
       arch:
         - x64
+    - target: zip
+      arch:
+        - x64
 nsis:
+  include: build/installer.nsh
   oneClick: false
   allowToChangeInstallationDirectory: true
   artifactName: "VPN-Builder-Setup-${version}.${ext}"

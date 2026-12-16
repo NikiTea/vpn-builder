@@ -1,3 +1,4 @@
+import { Landscape } from './Landscape';
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
@@ -35,31 +36,6 @@ const paths = {
 
 function Icon({ name }: { name: keyof typeof paths }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
-}
-
-function CloudArt() {
-  return (
-    <svg className="art" viewBox="0 0 300 180" aria-hidden="true">
-      <defs>
-        <pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#7899d0" opacity=".32" /></pattern>
-        <radialGradient id="globe"><stop stopColor="#35568e" stopOpacity=".65"/><stop offset="1" stopColor="#21385f" stopOpacity=".25"/></radialGradient>
-      </defs>
-      <path fill="url(#dots)" d="M0 0h300v180H0z" />
-      <g stroke="#628cd5" strokeOpacity=".48" fill="none" transform="rotate(-19 158 90)">
-        <circle cx="158" cy="90" r="73" fill="url(#globe)"/>
-        {[28,52,68].map(radius => <ellipse key={radius} cx="158" cy="90" rx={radius} ry="73"/>)}
-        <path d="M85 90h146M158 17v146M90 64q68-18 136 0M90 116q68 18 136 0M105 40q53-17 106 0M105 140q53 17 106 0"/>
-        <ellipse cx="158" cy="90" rx="119" ry="34" stroke="#8eb6ff" strokeOpacity=".85" strokeDasharray="4 4"/>
-        {[[52,105],[245,67],[125,25],[206,144]].map(([left,top]) => <circle key={left} cx={left} cy={top} r="4" fill="#95bcff" stroke="#477aca" strokeWidth="5"/>)}
-      </g>
-      <rect x="119" y="53" width="78" height="74" rx="19" fill="#1b202a" stroke="#46536c"/>
-      <g transform="translate(126 71)">
-        <path fill="#f6821f" d="M2 32q-1-10 10-11a9 9 0 0 1 14-10 16 16 0 0 1 30 6l-6 10-3 5z"/>
-        <path fill="#fbad41" d="M48 32l4-9q2-6 6-5 8 2 7 14z"/>
-        <path fill="#1b202a" d="M9 26l37-1 5-5-2 5 12 1-12 1-4 6 1-6z"/>
-      </g>
-    </svg>
-  );
 }
 
 const guides = [
@@ -181,6 +157,7 @@ export default function App() {
       const init = await window.vpnApi.init();
       if (cancelled) return;
       setStatus(init.status);
+      if (init.status.lastError) setBanner({ type: 'err', text: init.status.lastError });
       setState(init.state);
       setOauthLoggedIn(init.oauthLoggedIn);
       setBrowserName(init.browserName);
@@ -289,12 +266,23 @@ export default function App() {
     setBanner({ type: 'info', text: 'Ожидание входа отменено. Можете нажать кнопку входа ещё раз.' });
   };
 
+  const clearTestResults = () => {
+    setSubTest(null);
+    setNodeTests({});
+  };
+
+  const deploy = async (domain?: string) => {
+    clearTestResults();
+    const res = await window.vpnApi.cfDeployBpb(domain);
+    setState(res.state);
+    return res;
+  };
+
   const handleDeployBpb = async () => {
     setBusy(true);
     setBanner({ type: 'info', text: 'Создаём KV, Pages и загружаем BPB Worker...' });
     try {
-      const res = await window.vpnApi.cfDeployBpb();
-      setState(res.state);
+      const res = await deploy();
       if (res.ok) {
         setBanner({
           type: 'ok',
@@ -317,10 +305,7 @@ export default function App() {
     setBusy(true);
     setBanner({ type: 'info', text: 'Сохраняем домен Gcore и обновляем BPB Worker…' });
     try {
-      const updated = await window.vpnApi.updateState({ gcoreDomain: clean });
-      setState(updated);
-      const res = await window.vpnApi.cfDeployBpb();
-      setState(res.state);
+      const res = await deploy(clean);
       if (res.ok) {
         setBanner({ type: 'ok', text: `Готово! Подписка настроена на ${clean}` });
         setStep(4);
@@ -354,8 +339,24 @@ export default function App() {
     }
   };
 
+  const saveNodes = async (nodes: BuilderState['nodes']) => {
+    setBusy(true);
+    setAction('nodes');
+    try {
+      setState(await window.vpnApi.updateState({ nodes }));
+      clearTestResults();
+      setBanner(null);
+      return true;
+    } catch {
+      setBanner({ type: 'err', text: 'Не удалось сохранить список IP-адресов.' });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAddIp = async () => {
-    if (!state || !newIp.trim()) return;
+    if (busy || !state || !newIp.trim()) return;
     const ip = newIp.trim();
     const octets = ip.split('.');
     const validIpv4 =
@@ -376,17 +377,15 @@ export default function App() {
       return;
     }
     const nextNodes: Array<[string, string]> = [...state.nodes, [ip, label]];
-    const updated = await window.vpnApi.updateState({ nodes: nextNodes });
-    setState(updated);
-    setNewIp('');
-    setNewIpName('');
+    if (await saveNodes(nextNodes)) {
+      setNewIp('');
+      setNewIpName('');
+    }
   };
 
   const handleRemoveIp = async (ip: string) => {
-    if (!state) return;
-    const nextNodes = state.nodes.filter(([addr]) => addr !== ip);
-    const updated = await window.vpnApi.updateState({ nodes: nextNodes });
-    setState(updated);
+    if (busy || !state) return;
+    await saveNodes(state.nodes.filter(([addr]) => addr !== ip));
   };
 
   const handleRedeployWithIps = async () => {
@@ -394,8 +393,7 @@ export default function App() {
     setBusy(true);
     setBanner({ type: 'info', text: 'Обновляем воркер со свежим списком IP...' });
     try {
-      const res = await window.vpnApi.cfDeployBpb();
-      setState(res.state);
+      const res = await deploy();
       if (res.ok) {
         setBanner({ type: 'ok', text: 'Воркер обновлён! Обновите подписку в вашем VPN-клиенте.' });
       } else {
@@ -413,6 +411,7 @@ export default function App() {
       if (status?.myVpnRunning) {
         const s = await window.vpnApi.stopMyVpn();
         setStatus(s);
+        setBanner(s.lastError ? { type: 'err', text: s.lastError } : null);
       } else {
         const res = await window.vpnApi.startMyVpn();
         setStatus(res.status);
@@ -467,8 +466,8 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <svg width="32" height="36" viewBox="0 0 32 36" fill="none" aria-hidden="true">
-            <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#739fff"/>
-            <path d="m8 11 8 13 8-13" stroke="#101a30" strokeWidth="4" strokeLinejoin="round"/>
+            <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#f35421"/>
+            <path d="m8 11 8 13 8-13" stroke="#fff" strokeWidth="4" strokeLinejoin="round"/>
           </svg>
           VPN Builder
         </div>
@@ -512,11 +511,11 @@ export default function App() {
             <div className="eyebrow">Шаг 1 из 4</div>
             <h1>Аккаунт Cloudflare</h1>
             <p>Подключите Cloudflare, чтобы разместить ваш VPN на бесплатном тарифе.</p>
-            <CloudArt />
+            <Landscape />
           </div>
           <div className="action-row">
             <span className="tile"><Icon name="user" /></span>
-            <div><h2>Создайте аккаунт</h2><p>Если у вас уже есть аккаунт, пропустите этот пункт.</p></div>
+            <div><h2>Создайте аккаунт</h2><p>Если аккаунт уже есть, переходите к входу.</p></div>
             <button data-desktop="" onClick={() => void openPage('https://dash.cloudflare.com/sign-up', false)}>Регистрация <Icon name="external" /></button>
           </div>
           <div className="action-row">
@@ -632,7 +631,7 @@ export default function App() {
                       {status?.myVpnRunning ? 'Остановить мой VPN' : 'Запустить мой VPN'}
                     </button>
                   </div>
-                  {status?.myVpnRunning && (
+                  {status?.myVpnRunning && !status.lastError && (
                     <div className="alert ok">
                       Ваш VPN работает на локальном порту <b>127.0.0.1:{status.myVpnPort}</b> (системный прокси включён и выключится автоматически при выходе).
                     </div>
@@ -746,10 +745,10 @@ export default function App() {
                             <td className="mono">{ip}</td>
                             <td>{name}</td>
                             <td>
-                              {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error}</span>}
+                              {!t ? '—' : t.ok ? <span className="ok">{t.latencyMs} мс</span> : <span className="err">{t.error}</span>}
                             </td>
                             <td>
-                              <button className="sm" aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(ip)}>×</button>
+                              <button className="sm" disabled={busy} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(ip)}>×</button>
                             </td>
                           </tr>
                         );
@@ -769,7 +768,7 @@ export default function App() {
                       value={newIpName}
                       onChange={(e) => setNewIpName(e.target.value)}
                     />
-                    <button className="sm" disabled={!newIp.trim()} onClick={() => void handleAddIp()}>Добавить</button>
+                    <button className="sm" disabled={busy || !newIp.trim()} onClick={() => void handleAddIp()}>Добавить</button>
                   </div>
                 </div>
               </div>

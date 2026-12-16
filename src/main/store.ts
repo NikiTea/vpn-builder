@@ -84,7 +84,6 @@ export function loadState(): BuilderState {
       const initial = createInitialState();
       const hasValidNodes =
         Array.isArray(parsed.nodes) &&
-        parsed.nodes.length > 0 &&
         parsed.nodes.every(
           (item) => Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string'
         );

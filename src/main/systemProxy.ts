@@ -63,65 +63,68 @@ export class SystemProxyManager {
   private winBackup: WinProxyBackup | null = null;
   private macBackups: MacServiceBackup[] | null = null;
   private linuxBackup: LinuxProxyBackup | null = null;
+  private pending: Promise<void> = Promise.resolve();
   public enabled = false;
+
+  // The VPN process can exit while the OS is still applying proxy settings.
+  private enqueue(change: () => Promise<void>): Promise<void> {
+    const result = this.pending.then(change);
+    this.pending = result.catch(() => {});
+    return result;
+  }
 
   private hasBackup(): boolean {
     return this.winBackup !== null || this.macBackups !== null || this.linuxBackup !== null;
   }
 
-  private persistBackup(): void {
-    try {
-      const payload: PersistedProxyBackup = {
-        platform: process.platform,
-        ...(this.winBackup ? { winBackup: this.winBackup } : {}),
-        ...(this.macBackups ? { macBackups: this.macBackups } : {}),
-        ...(this.linuxBackup ? { linuxBackup: this.linuxBackup } : {}),
-      };
-      const filePath = getBackupMarkerPath();
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
-    } catch {
-      // Non-fatal
-    }
+  private forgetBackup(): void {
+    this.winBackup = null;
+    this.macBackups = null;
+    this.linuxBackup = null;
   }
 
-  private clearPersistedBackup(): void {
+  private persistBackup(): void {
+    const payload: PersistedProxyBackup = {
+      platform: process.platform,
+      winBackup: this.winBackup ?? undefined,
+      macBackups: this.macBackups ?? undefined,
+      linuxBackup: this.linuxBackup ?? undefined,
+    };
+    const file = getBackupMarkerPath();
     try {
-      const filePath = getBackupMarkerPath();
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-    } catch {
-      // Non-fatal
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file + '.tmp', JSON.stringify(payload, null, 2), 'utf8');
+      fs.renameSync(file + '.tmp', file);
+    } catch (error) {
+      // No system settings have been changed yet.
+      this.forgetBackup();
+      throw error;
     }
   }
 
   async recoverIfDirty(): Promise<boolean> {
-    const filePath = getBackupMarkerPath();
-    if (!fs.existsSync(filePath)) return false;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as PersistedProxyBackup;
-      if (parsed.platform !== process.platform) {
-        this.clearPersistedBackup();
-        return false;
-      }
-      if (parsed.winBackup) this.winBackup = parsed.winBackup;
-      if (parsed.macBackups) this.macBackups = parsed.macBackups;
-      if (parsed.linuxBackup) this.linuxBackup = parsed.linuxBackup;
-      if (this.hasBackup()) {
-        this.enabled = true;
-        await this.disable();
-        return true;
-      }
-      this.clearPersistedBackup();
-      return false;
-    } catch {
-      this.clearPersistedBackup();
-      return false;
-    }
+    const file = getBackupMarkerPath();
+    if (!fs.existsSync(file)) return false;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as PersistedProxyBackup;
+    if (parsed.platform !== process.platform) return false;
+    if (process.platform === 'win32' && parsed.winBackup) this.winBackup = parsed.winBackup;
+    if (process.platform === 'darwin' && parsed.macBackups) this.macBackups = parsed.macBackups;
+    if (process.platform === 'linux' && parsed.linuxBackup) this.linuxBackup = parsed.linuxBackup;
+    if (!this.hasBackup()) throw new Error('Не удалось прочитать копию настроек прокси.');
+    await this.restore();
+    return true;
   }
 
-  async enable(port: number): Promise<void> {
+  enable(port: number): Promise<void> {
+    return this.enqueue(() => this.apply(port));
+  }
+
+  disable(): Promise<void> {
+    return this.enqueue(() => this.restore());
+  }
+
+  private async apply(port: number): Promise<void> {
+    if (!this.enabled && fs.existsSync(getBackupMarkerPath())) await this.recoverIfDirty();
     try {
       if (process.platform === 'win32') {
         await this.enableWindows(port);
@@ -140,51 +143,41 @@ export class SystemProxyManager {
       }
       throw new Error(`Системный прокси не поддерживается на платформе ${process.platform}`);
     } catch (err) {
-      await this.disable().catch(() => {});
+      await this.restore();
       throw err;
     }
   }
 
-  async disable(): Promise<void> {
-    if (!this.enabled && !this.hasBackup()) return;
-    try {
-      if (process.platform === 'win32') {
-        await this.disableWindows();
-      } else if (process.platform === 'darwin') {
-        await this.disableMac();
-      } else if (process.platform === 'linux') {
-        await this.disableLinux();
-      }
-    } finally {
-      this.enabled = false;
-      this.clearPersistedBackup();
+  private async restore(): Promise<void> {
+    if (!this.hasBackup()) return;
+    if (process.platform === 'win32') {
+      await this.disableWindows();
+    } else if (process.platform === 'darwin') {
+      await this.disableMac();
+    } else if (process.platform === 'linux') {
+      await this.disableLinux();
     }
+    // Keep both copies until the entire restore succeeds, including after a restart.
+    const file = getBackupMarkerPath();
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    this.enabled = false;
+    this.forgetBackup();
   }
 
-  private async queryWinRegValue(name: string): Promise<string | null> {
-    try {
-      const { stdout } = await execFileAsync('reg', ['query', WIN_REG_KEY, '/v', name], {
-        windowsHide: true,
-      });
-      const line = stdout
-        .split(/\r?\n/)
-        .find((l) => l.includes(name));
-      if (!line) return null;
-      const parts = line.trim().split(/\s{2,}/);
-      return parts.length >= 3 ? parts.slice(2).join(' ') : null;
-    } catch {
-      return null;
-    }
+  private async readWindowsProxy(): Promise<WinProxyBackup> {
+    // Query the key once so an absent value is distinguishable from a failed read.
+    const { stdout } = await execFileAsync('reg', ['query', WIN_REG_KEY], { windowsHide: true });
+    const enabled = stdout.match(/^\s*ProxyEnable[ \t]+REG_DWORD[ \t]+(\S+)/im);
+    const server = stdout.match(/^\s*ProxyServer[ \t]+REG_SZ[ \t]*(.*)$/im);
+    return {
+      proxyEnable: enabled ? Number(enabled[1]) : 0,
+      proxyServer: server?.[1].trim() ?? '',
+    };
   }
 
   private async enableWindows(port: number): Promise<void> {
     if (!this.winBackup) {
-      const prevEnableRaw = await this.queryWinRegValue('ProxyEnable');
-      const prevServerRaw = await this.queryWinRegValue('ProxyServer');
-      this.winBackup = {
-        proxyEnable: prevEnableRaw ? parseInt(prevEnableRaw, 16) || 0 : 0,
-        proxyServer: prevServerRaw || '',
-      };
+      this.winBackup = await this.readWindowsProxy();
       this.persistBackup();
     }
     await execFileAsync(
@@ -203,19 +196,21 @@ export class SystemProxyManager {
 
   private async disableWindows(): Promise<void> {
     const backup = this.winBackup;
-    this.winBackup = null;
-    const targetEnable = backup ? String(backup.proxyEnable) : '0';
+    if (!backup) return;
+    const targetEnable = String(backup.proxyEnable);
     await execFileAsync(
       'reg',
       ['add', WIN_REG_KEY, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', targetEnable, '/f'],
       { windowsHide: true }
     );
-    if (backup && backup.proxyServer) {
+    if (backup.proxyServer) {
       await execFileAsync(
         'reg',
         ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', backup.proxyServer, '/f'],
         { windowsHide: true }
       );
+    } else if ((await this.readWindowsProxy()).proxyServer) {
+      await execFileAsync('reg', ['delete', WIN_REG_KEY, '/v', 'ProxyServer', '/f'], { windowsHide: true });
     }
     await this.refreshWinInet();
   }
@@ -251,7 +246,7 @@ public class WinInet {
   private async parseMacProxyInfo(flag: string, service: string) {
     const { stdout } = await execFileAsync('networksetup', [flag, service]);
     const getField = (key: string) => {
-      const m = stdout.match(new RegExp(`^${key}:\\s*(.*)$`, 'mi'));
+      const m = stdout.match(new RegExp(`^${key}:[ \\t]*(.*)$`, 'mi'));
       return m ? m[1].trim() : '';
     };
     return {
@@ -263,13 +258,14 @@ public class WinInet {
 
   private async enableMac(port: number): Promise<void> {
     const services = await this.listMacServices();
+    if (!services.length) throw new Error('Нет доступных сетевых служб macOS.');
     if (!this.macBackups) {
-      this.macBackups = [];
+      const backups: MacServiceBackup[] = [];
       for (const service of services) {
         const web = await this.parseMacProxyInfo('-getwebproxy', service);
         const sec = await this.parseMacProxyInfo('-getsecurewebproxy', service);
         const socks = await this.parseMacProxyInfo('-getsocksfirewallproxy', service);
-        this.macBackups.push({
+        backups.push({
           service,
           webEnabled: web.enabled,
           webServer: web.server,
@@ -282,48 +278,42 @@ public class WinInet {
           socksPort: socks.port,
         });
       }
+      this.macBackups = backups;
       this.persistBackup();
     }
     const p = String(port);
     for (const service of services) {
-      await execFileAsync('networksetup', ['-setwebproxy', service, '127.0.0.1', p]).catch(() => {});
-      await execFileAsync('networksetup', ['-setsecurewebproxy', service, '127.0.0.1', p]).catch(() => {});
-      await execFileAsync('networksetup', ['-setsocksfirewallproxy', service, '127.0.0.1', p]).catch(() => {});
+      for (const kind of ['webproxy', 'securewebproxy', 'socksfirewallproxy']) {
+        await execFileAsync('networksetup', ['-set' + kind, service, '127.0.0.1', p]);
+        const actual = await this.parseMacProxyInfo('-get' + kind, service);
+        if (!actual.enabled || actual.server !== '127.0.0.1' || actual.port !== p) {
+          throw new Error(`macOS не применила настройки прокси для службы «${service}» (${kind}).`);
+        }
+      }
     }
   }
 
   private async disableMac(): Promise<void> {
-    const backups = this.macBackups;
-    this.macBackups = null;
-    if (!backups) return;
-    for (const b of backups) {
-      if (b.webServer && b.webPort && b.webPort !== '0') {
-        await execFileAsync('networksetup', ['-setwebproxy', b.service, b.webServer, b.webPort]).catch(() => {});
+    const errors: unknown[] = [];
+    const restore = async (...args: string[]) => {
+      try {
+        await execFileAsync('networksetup', args);
+      } catch (error) {
+        errors.push(error);
       }
-      await execFileAsync('networksetup', [
-        '-setwebproxystate',
-        b.service,
-        b.webEnabled ? 'on' : 'off',
-      ]).catch(() => {});
-
-      if (b.secureServer && b.securePort && b.securePort !== '0') {
-        await execFileAsync('networksetup', ['-setsecurewebproxy', b.service, b.secureServer, b.securePort]).catch(() => {});
+    };
+    for (const b of this.macBackups ?? []) {
+      const settings = [
+        ['webproxy', b.webServer, b.webPort, b.webEnabled],
+        ['securewebproxy', b.secureServer, b.securePort, b.secureEnabled],
+        ['socksfirewallproxy', b.socksServer, b.socksPort, b.socksEnabled],
+      ] as const;
+      for (const [kind, server, port, enabled] of settings) {
+        if (server && port && port !== '0') await restore('-set' + kind, b.service, server, port);
+        await restore('-set' + kind + 'state', b.service, enabled ? 'on' : 'off');
       }
-      await execFileAsync('networksetup', [
-        '-setsecurewebproxystate',
-        b.service,
-        b.secureEnabled ? 'on' : 'off',
-      ]).catch(() => {});
-
-      if (b.socksServer && b.socksPort && b.socksPort !== '0') {
-        await execFileAsync('networksetup', ['-setsocksfirewallproxy', b.service, b.socksServer, b.socksPort]).catch(() => {});
-      }
-      await execFileAsync('networksetup', [
-        '-setsocksfirewallproxystate',
-        b.service,
-        b.socksEnabled ? 'on' : 'off',
-      ]).catch(() => {});
     }
+    if (errors.length) throw new AggregateError(errors, 'Не удалось восстановить все настройки прокси macOS.');
   }
 
   private async hasCommand(cmd: string): Promise<boolean> {
@@ -440,23 +430,22 @@ public class WinInet {
 
   private async disableLinux(): Promise<void> {
     const backup = this.linuxBackup;
-    this.linuxBackup = null;
     if (!backup) return;
 
     if (backup.backend === 'gnome') {
       const stripQuotes = (v: string) => v.replace(/^'|'$/g, '');
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', stripQuotes(backup.mode) || 'none']).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', stripQuotes(backup.httpHost)]).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', backup.httpPort || '0']).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', stripQuotes(backup.httpsHost)]).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', backup.httpsPort || '0']).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', stripQuotes(backup.socksHost)]).catch(() => {});
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', backup.socksPort || '0']).catch(() => {});
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', stripQuotes(backup.mode) || 'none']);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', stripQuotes(backup.httpHost)]);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', backup.httpPort || '0']);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', stripQuotes(backup.httpsHost)]);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', backup.httpsPort || '0']);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', stripQuotes(backup.socksHost)]);
+      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', backup.socksPort || '0']);
       return;
     }
 
     const setKey = (key: string, val: string) =>
-      execFileAsync(backup.writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]).catch(() => {});
+      execFileAsync(backup.writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]);
     await setKey('ProxyType', backup.proxyType || '0');
     await setKey('httpProxy', backup.httpProxy);
     await setKey('httpsProxy', backup.httpsProxy);
