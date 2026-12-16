@@ -1,4 +1,3 @@
-import { Landscape } from './Landscape';
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
@@ -36,6 +35,31 @@ const paths = {
 
 function Icon({ name }: { name: keyof typeof paths }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+function CloudArt() {
+  return (
+    <svg className="art" viewBox="0 0 300 180" aria-hidden="true">
+      <defs>
+        <pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#7899d0" opacity=".32" /></pattern>
+        <radialGradient id="globe"><stop stopColor="#35568e" stopOpacity=".65"/><stop offset="1" stopColor="#21385f" stopOpacity=".25"/></radialGradient>
+      </defs>
+      <path fill="url(#dots)" d="M0 0h300v180H0z" />
+      <g stroke="#628cd5" strokeOpacity=".48" fill="none" transform="rotate(-19 158 90)">
+        <circle cx="158" cy="90" r="73" fill="url(#globe)"/>
+        {[28,52,68].map(radius => <ellipse key={radius} cx="158" cy="90" rx={radius} ry="73"/>)}
+        <path d="M85 90h146M158 17v146M90 64q68-18 136 0M90 116q68 18 136 0M105 40q53-17 106 0M105 140q53 17 106 0"/>
+        <ellipse cx="158" cy="90" rx="119" ry="34" stroke="#8eb6ff" strokeOpacity=".85" strokeDasharray="4 4"/>
+        {[[52,105],[245,67],[125,25],[206,144]].map(([left,top]) => <circle key={left} cx={left} cy={top} r="4" fill="#95bcff" stroke="#477aca" strokeWidth="5"/>)}
+      </g>
+      <rect x="119" y="53" width="78" height="74" rx="19" fill="#1b202a" stroke="#46536c"/>
+      <g transform="translate(126 71)">
+        <path fill="#f6821f" d="M2 32q-1-10 10-11a9 9 0 0 1 14-10 16 16 0 0 1 30 6l-6 10-3 5z"/>
+        <path fill="#fbad41" d="M48 32l4-9q2-6 6-5 8 2 7 14z"/>
+        <path fill="#1b202a" d="M9 26l37-1 5-5-2 5 12 1-12 1-4 6 1-6z"/>
+      </g>
+    </svg>
+  );
 }
 
 const guides = [
@@ -80,6 +104,7 @@ export default function App() {
   const [oauthWaiting, setOauthWaiting] = useState(false);
   const [banner, setBanner] = useState<{ type: 'info' | 'warn' | 'ok' | 'err'; text: string } | null>(null);
   const [gcoreInput, setGcoreInput] = useState('');
+  const [gcoreToken, setGcoreToken] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [tgQrDataUrl, setTgQrDataUrl] = useState<string>('');
   const [tgLan, setTgLan] = useState(false);
@@ -206,6 +231,21 @@ export default function App() {
       .catch(() => setTgQrDataUrl(''));
   }, [tgSocksLink]);
 
+  useEffect(() => {
+    if (step !== 3 || !window.vpnApi?.readClipboard) return;
+    const checkClipboard = async () => {
+      const text = (await window.vpnApi.readClipboard().catch(() => '')).trim();
+      const match = text.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.gcorecdn\.com)\b/i);
+      if (match && !gcoreInput.trim()) {
+        const domain = match[1].toLowerCase();
+        setGcoreInput(domain);
+        setBanner({ type: 'info', text: `Подставили домен из буфера обмена: ${domain}` });
+      }
+    };
+    window.addEventListener('focus', checkClipboard);
+    return () => window.removeEventListener('focus', checkClipboard);
+  }, [step, gcoreInput]);
+
   const copy = async (key: string, value: string) => {
     const copied = await window.vpnApi.copyText(value).catch(() => false);
     if (!copied) {
@@ -245,6 +285,7 @@ export default function App() {
         setState(res.state);
         setOauthLoggedIn(true);
         setBanner({ type: 'ok', text: `Cloudflare подключён: ${res.accEmail}` });
+        setStep(2);
       } else if (res.error && !res.error.includes('код null')) {
         setBanner({ type: 'err', text: res.error });
       }
@@ -290,6 +331,35 @@ export default function App() {
         });
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка деплоя BPB' });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGcoreAutoSetup = async () => {
+    const token = gcoreToken.trim();
+    if (!token) {
+      setBanner({ type: 'err', text: 'Вставьте API-токен Gcore.' });
+      return;
+    }
+    setBusy(true);
+    setBanner({ type: 'info', text: 'Создаём CDN-ресурс Gcore (HTTPS + WebSockets + Host)…' });
+    try {
+      const setup = await window.vpnApi.gcoreAutoSetup(token);
+      if (!setup.ok || !setup.gcoreDomain) {
+        setBanner({ type: 'err', text: setup.error || 'Не удалось настроить Gcore по API' });
+        return;
+      }
+      setGcoreInput(setup.gcoreDomain);
+      setGcoreToken('');
+      setBanner({ type: 'info', text: `Gcore готов (${setup.gcoreDomain}). Обновляем BPB Worker…` });
+      const res = await deploy(setup.gcoreDomain);
+      if (res.ok) {
+        setBanner({ type: 'ok', text: `Готово! Gcore настроен автоматически на ${setup.gcoreDomain}` });
+        setStep(4);
+      } else {
+        setBanner({ type: 'err', text: res.error || 'Gcore создан, но не удалось обновить BPB Worker' });
       }
     } finally {
       setBusy(false);
@@ -466,8 +536,8 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <svg width="32" height="36" viewBox="0 0 32 36" fill="none" aria-hidden="true">
-            <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#f35421"/>
-            <path d="m8 11 8 13 8-13" stroke="#fff" strokeWidth="4" strokeLinejoin="round"/>
+            <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#739fff"/>
+            <path d="m8 11 8 13 8-13" stroke="#101a30" strokeWidth="4" strokeLinejoin="round"/>
           </svg>
           VPN Builder
         </div>
@@ -511,30 +581,30 @@ export default function App() {
             <div className="eyebrow">Шаг 1 из 4</div>
             <h1>Аккаунт Cloudflare</h1>
             <p>Подключите Cloudflare, чтобы разместить ваш VPN на бесплатном тарифе.</p>
-            <Landscape />
-          </div>
-          <div className="action-row">
-            <span className="tile"><Icon name="user" /></span>
-            <div><h2>Создайте аккаунт</h2><p>Если аккаунт уже есть, переходите к входу.</p></div>
-            <button data-desktop="" onClick={() => void openPage('https://dash.cloudflare.com/sign-up', false)}>Регистрация <Icon name="external" /></button>
+            <CloudArt />
           </div>
           <div className="action-row">
             <span className="tile"><Icon name="key" /></span>
-            <div><h2>{oauthWaiting ? 'Ожидаем входа' : oauthLoggedIn ? 'Cloudflare подключён' : 'Разрешите доступ'}</h2>
-              <p>{oauthLoggedIn && !oauthWaiting ? state?.accEmail : 'Войдите в браузере и нажмите «Allow» на странице Wrangler.'}</p>
+            <div><h2>{oauthWaiting ? 'Ожидаем входа' : oauthLoggedIn ? 'Cloudflare подключён' : 'Войти или зарегистрироваться'}</h2>
+              <p>{oauthLoggedIn && !oauthWaiting ? state?.accEmail : 'Откроется ваш обычный браузер — быстрее всего войти через Google или GitHub, затем нажать «Allow».'}</p>
             </div>
             {oauthWaiting ? <button className="primary" onClick={() => void handleReopenOAuth(false)}>Открыть снова <Icon name="external" /></button>
               : oauthLoggedIn ? <button className="primary" onClick={() => navigate(2)}>Далее <Icon name="arrow" /></button>
               : <button data-desktop="" className="primary" onClick={() => void handleCfLogin(true)}>Подключить Cloudflare <Icon name="arrow" /></button>}
+          </div>
+          <div className="action-row">
+            <span className="tile"><Icon name="user" /></span>
+            <div><h2>Нет аккаунта Cloudflare?</h2><p>Создайте его за 30 секунд в основном браузере (подходит вход через Google / GitHub).</p></div>
+            <button data-desktop="" onClick={() => void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')}>Регистрация <Icon name="external" /></button>
           </div>
           {oauthWaiting && <div className="row-wrap inset"><button onClick={() => void handleReopenOAuth(true)}>Открыть в {browserName} с прокси</button><button className="danger" onClick={() => void handleCancelOAuth()}>Отменить вход</button></div>}
         </div>}
         {step === 1 && <details>
           <summary><Icon name="help" />Помощь со входом</summary>
           <div className="inside" data-desktop="">
-            <p>Если регистрация или проверка капчи не проходит, отключите прокси в настройках вверху или откройте регистрацию в основном браузере.</p>
+            <p>Если основной браузер не открывает Cloudflare или проверка капчи не проходит, попробуйте изолированный {browserName} с прокси.</p>
             <div className="row-wrap">
-              <button onClick={() => void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')}>Регистрация в основном браузере</button>
+              <button onClick={() => void openPage('https://dash.cloudflare.com/sign-up', true)}>Регистрация с прокси</button>
               <button onClick={() => void openPage('https://dash.cloudflare.com/login', true)}>Войти через прокси</button>
               {!oauthWaiting && <button onClick={() => void handleCfLogin(false)}>OAuth через {browserName} с прокси</button>}
               {oauthLoggedIn && !oauthWaiting && <button onClick={() => void handleCfLogin(true)}>Переподключить Cloudflare</button>}
@@ -557,16 +627,31 @@ export default function App() {
         {step === 3 && <div className="card">
           <div className="eyebrow">Шаг 3 из 4</div>
           <h1>Настройка Gcore CDN</h1>
-          <p>Откройте портал через прокси в отдельном профиле {browserName}. Если раньше входили без прокси, сначала очистите куки в настройках браузера.</p>
+          <p>Быстрый способ: войдите в Gcore (удобнее через Google/GitHub), активируйте бесплатный CDN («Сеть → CDN → Начните бесплатно») и вставьте API-токен — VPN Builder сам настроит HTTPS, WebSockets и заголовок Host.</p>
           <div className="row-wrap" data-desktop="">
-            <button onClick={() => void openPage('https://portal.gcore.com/', true)}>Открыть Gcore Portal <Icon name="external" /></button>
+            <button onClick={() => void openPage('https://portal.gcore.com/accounts/profile/api-tokens', true)}>Открыть API-токены Gcore <Icon name="external" /></button>
+            <button onClick={() => void openPage('https://portal.gcore.com/cdn/resources', true)}>Открыть CDN в Gcore <Icon name="external" /></button>
             {state?.mainDomain && <button onClick={() => void copy('origin-pages', state.mainDomain!)}>{copiedKey === 'origin-pages' ? 'Скопировано' : `Копировать источник: ${state.mainDomain}`}</button>}
           </div>
-          <Guide />
+          <label className="field">API-токен Gcore (для автонастройки — не сохраняется)
+            <input type="password" placeholder="Вставьте API token из Gcore…" value={gcoreToken} onChange={event => setGcoreToken(event.target.value)} />
+          </label>
+          <div className="row-wrap" data-desktop="">
+            <button className="primary" disabled={busy || !gcoreToken.trim()} aria-busy={busy} onClick={() => void handleGcoreAutoSetup()}>
+              {busy ? 'Настраиваем…' : 'Настроить Gcore автоматически'}
+            </button>
+          </div>
+          <details>
+            <summary><Icon name="help" />Или настроить вручную по скриншотам (6 шагов)</summary>
+            <div className="inside">
+              <p>Если не хотите создавать API-токен, настройте ресурс в портале вручную и скопируйте домен <span className="mono">*.gcorecdn.com</span> (при возврате в окно он подставится сам).</p>
+              <Guide />
+            </div>
+          </details>
           <label className="field">Домен Gcore CDN<input type="text" placeholder="myname.gcorecdn.com" value={gcoreInput} onChange={event => setGcoreInput(event.target.value)} /></label>
           <p>При сохранении VPN Builder обновит BPB Worker с новым доменом.</p>
           <div className="row-wrap"><button disabled={busy} onClick={() => navigate(2)}>← Назад</button>
-            <button data-desktop="" className="primary" disabled={busy || !gcoreInput.trim()} aria-busy={busy} onClick={() => void handleGcoreSaveAndRedeploy()}>{busy ? 'Сохранение…' : 'Сохранить и завершить'}</button>
+            <button data-desktop="" className={gcoreInput.trim() ? 'primary' : ''} disabled={busy || !gcoreInput.trim()} aria-busy={busy} onClick={() => void handleGcoreSaveAndRedeploy()}>{busy ? 'Сохранение…' : 'Сохранить и завершить'}</button>
           </div>
         </div>}
         {step === 4 && (
@@ -745,7 +830,7 @@ export default function App() {
                             <td className="mono">{ip}</td>
                             <td>{name}</td>
                             <td>
-                              {!t ? '—' : t.ok ? <span className="ok">{t.latencyMs} мс</span> : <span className="err">{t.error}</span>}
+                              {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error}</span>}
                             </td>
                             <td>
                               <button className="sm" disabled={busy} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(ip)}>×</button>

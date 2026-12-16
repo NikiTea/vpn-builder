@@ -47,6 +47,8 @@ const api = {
     ipcRenderer.invoke('gcore:probeNodes', nodes, sniHost),
   testSub: (gcoreDomain: string, securePath: string): Promise<SubTestResult> =>
     ipcRenderer.invoke('gcore:testSub', gcoreDomain, securePath),
+  gcoreAutoSetup: (apiToken: string): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> =>
+    ipcRenderer.invoke('gcore:autoSetup', apiToken),
 
   startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('myvpn:start'),
@@ -57,6 +59,7 @@ const api = {
     ipcRenderer.invoke('tgproxy:start', lan),
   stopTgProxy: (): Promise<ProxyStatus> => ipcRenderer.invoke('tgproxy:stop'),
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
+  readClipboard: (): Promise<string> => ipcRenderer.invoke('app:readClipboard'),
 
   onLog: (cb: (ev: AppLogEvent) => void): (() => void) => {
     const handler = (_e: Electron.IpcRendererEvent, ev: AppLogEvent) => cb(ev);

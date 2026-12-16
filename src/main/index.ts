@@ -22,6 +22,7 @@ import {
   setWizardBrowserProxyUpstream,
   stopWizardBrowserProxy,
 } from './externalBrowser';
+import { autoSetupGcoreCdn } from './gcoreApi';
 import { probeGcoreNodes, testDirectSubscription } from './gcoreTest';
 import { SingboxManager } from './singbox';
 import { consumeCorruptStateBackup, loadState, updateState } from './store';
@@ -432,6 +433,23 @@ function registerIpcHandlers(): void {
     return testDirectSubscription(gcoreDomain, securePath);
   });
 
+  ipcMain.handle('gcore:autoSetup', async (_e, apiToken: string) => {
+    const state = loadState();
+    if (!state.mainDomain) {
+      return { ok: false, error: 'Сначала завершите Шаг 2 (установка Cloudflare Pages).' };
+    }
+    let port = singbox.bootstrap.port;
+    if ((!singbox.bootstrap.isRunning || port === null) && singbox.isBootstrapConfigured()) {
+      const started = await startBootstrapInternal();
+      if (started.ok && singbox.bootstrap.port !== null) {
+        port = singbox.bootstrap.port;
+      }
+    }
+    return autoSetupGcoreCdn(apiToken, state.mainDomain, port, (msg, lvl = 'info') =>
+      emitLog('app', msg, lvl)
+    );
+  });
+
   ipcMain.handle('myvpn:start', async () => {
     lastError = null;
     try {
@@ -503,6 +521,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:copyText', (_e, text: string) => {
     clipboard.writeText(text);
     return true;
+  });
+
+  ipcMain.handle('app:readClipboard', () => {
+    try {
+      return clipboard.readText() || '';
+    } catch {
+      return '';
+    }
   });
 }
 
