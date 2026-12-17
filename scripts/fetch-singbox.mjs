@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { releaseAssets, verifyAsset, validCache, markCache } from './asset-integrity.mjs';
+const SINGBOX_TAG = 'v1.14.9';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -61,72 +63,18 @@ function findFileRecursive(dir, filename) {
   return null;
 }
 
-async function downloadFile(url, dest) {
+async function downloadFile(url, dest, digest) {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'vpn-builder-app' },
     redirect: 'follow',
+    signal: AbortSignal.timeout(120000),
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} downloading ${url}`);
   }
   const buf = Buffer.from(await res.arrayBuffer());
+  verifyAsset(buf, digest, path.basename(dest));
   fs.writeFileSync(dest, buf);
-}
-
-async function fetchLatestRelease() {
-  const headers = { 'User-Agent': 'vpn-builder-app' };
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-
-  const relRes = await fetch('https://api.github.com/repos/SagerNet/sing-box/releases/latest', {
-    headers,
-  });
-  if (relRes.ok) {
-    return await relRes.json();
-  }
-
-  // Fallback without api.github.com (avoids unauthenticated IP rate limits on CI runners)
-  console.log(`GitHub API returned HTTP ${relRes.status}, falling back to releases/latest redirect...`);
-  const htmlRes = await fetch('https://github.com/SagerNet/sing-box/releases/latest', {
-    headers: { 'User-Agent': 'vpn-builder-app' },
-    redirect: 'follow',
-  });
-  if (!htmlRes.ok) {
-    throw new Error(`Failed to fetch sing-box release: API HTTP ${relRes.status}, web HTTP ${htmlRes.status}`);
-  }
-  const match = htmlRes.url.match(/\/releases\/tag\/(v?([0-9]+\.[0-9]+\.[0-9]+[^\s/]*))$/);
-  if (!match) {
-    throw new Error(`Could not parse sing-box version from ${htmlRes.url}`);
-  }
-  const tag = match[1];
-  const ver = match[2];
-  return {
-    tag_name: tag,
-    assets: [
-      {
-        name: `sing-box-${ver}-windows-amd64.zip`,
-        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-windows-amd64.zip`,
-      },
-      {
-        name: `sing-box-${ver}-darwin-arm64.tar.gz`,
-        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-darwin-arm64.tar.gz`,
-      },
-      {
-        name: `sing-box-${ver}-darwin-amd64.tar.gz`,
-        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-darwin-amd64.tar.gz`,
-      },
-      {
-        name: `sing-box-${ver}-linux-amd64.tar.gz`,
-        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-amd64.tar.gz`,
-      },
-      {
-        name: `sing-box-${ver}-linux-arm64.tar.gz`,
-        browser_download_url: `https://github.com/SagerNet/sing-box/releases/download/${tag}/sing-box-${ver}-linux-arm64.tar.gz`,
-      },
-    ],
-  };
 }
 
 async function main() {
@@ -136,9 +84,10 @@ async function main() {
     return;
   }
 
+  if (wanted.some(t => !TARGETS[t])) throw new Error('Unknown sing-box target');
   const missing = wanted.filter((t) => {
     const spec = TARGETS[t];
-    return spec && !fs.existsSync(path.join(BIN_ROOT, t, spec.binName));
+    return spec && !validCache(path.join(BIN_ROOT, t, spec.binName), SINGBOX_TAG);
   });
 
   if (missing.length === 0) {
@@ -146,9 +95,9 @@ async function main() {
     return;
   }
 
-  console.log('Fetching latest sing-box release metadata...');
-  const release = await fetchLatestRelease();
-  console.log(`Latest sing-box: ${release.tag_name}`);
+  console.log('Fetching pinned sing-box release metadata...');
+  const release = await releaseAssets('SagerNet/sing-box', SINGBOX_TAG);
+  console.log(`Pinned sing-box: ${release.tag_name}`);
 
   for (const target of missing) {
     const spec = TARGETS[target];
@@ -165,7 +114,7 @@ async function main() {
 
     const archivePath = path.join(tmpDir, asset.name);
     console.log(`Downloading ${asset.name}...`);
-    await downloadFile(asset.browser_download_url, archivePath);
+    await downloadFile(asset.browser_download_url, archivePath, asset.digest);
 
     if (spec.archive === 'zip') {
       if (process.platform === 'win32') {
@@ -190,6 +139,7 @@ async function main() {
     if (process.platform !== 'win32') {
       fs.chmodSync(destBin, 0o755);
     }
+    markCache(destBin, SINGBOX_TAG);
     fs.rmSync(tmpDir, { recursive: true, force: true });
     console.log(`Ready: ${destBin}`);
   }

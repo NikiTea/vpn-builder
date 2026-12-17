@@ -4,7 +4,8 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
-import { app, shell } from 'electron';
+import { shell } from 'electron';
+import { getUserDataDir } from './store';
 
 export interface BrowserLaunchInfo {
   browserName: string;
@@ -215,7 +216,7 @@ export function stopWizardBrowserProxy(): void {
 }
 
 export function getCleanProfileDir(): string {
-  return path.join(app.getPath('userData'), 'clean-browser-profile');
+  return path.join(getUserDataDir(), 'clean-browser-profile');
 }
 
 export function findChromiumBrowser(): BrowserLaunchInfo {

@@ -1,36 +1,43 @@
 import fs from 'node:fs';
+import { releaseAssets, verifyAsset, validCache, markCache } from './asset-integrity.mjs';
+const BPB_TAG = 'v5.1.1';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const OUT_PATH = path.join(ROOT, 'resources', 'raw-worker.js');
-const LOCAL_FALLBACK = path.resolve(ROOT, '..', 'weather-notes-cf', 'raw-worker.js');
 const BPB_RELEASE_URL = 'https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/v5.1.1/worker.js';
 const BPB_ZIP_URL = 'https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/v5.1.1/worker.zip';
 
-async function downloadBuffer(url) {
+async function downloadBuffer(url, digest) {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'vpn-builder-app' },
     redirect: 'follow',
+    signal: AbortSignal.timeout(120000),
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} for ${url}`);
   }
-  return Buffer.from(await res.arrayBuffer());
+  const bytes = Buffer.from(await res.arrayBuffer());
+  verifyAsset(bytes, digest, url);
+  return bytes;
 }
 
 async function main() {
-  if (fs.existsSync(OUT_PATH) && fs.statSync(OUT_PATH).size > 100000) {
+  if (validCache(OUT_PATH, BPB_TAG)) {
     console.log('raw-worker.js already exists at', OUT_PATH);
     return;
   }
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
+  const release = await releaseAssets('bia-pain-bache/BPB-Worker-Panel', BPB_TAG);
+  const digest = name => release.assets.find(asset => asset.name === name)?.digest;
 
   try {
     console.log('Downloading BPB Worker Panel v5.1.1 worker.js...');
-    const buf = await downloadBuffer(BPB_RELEASE_URL);
+    const buf = await downloadBuffer(BPB_RELEASE_URL, process.env.BPB_WORKER_SHA256 || digest('worker.js'));
     if (buf.toString('utf8').includes('export{Bo as default};')) {
       fs.writeFileSync(OUT_PATH, buf);
+      markCache(OUT_PATH, BPB_TAG);
       console.log('Saved raw-worker.js from GitHub release');
       return;
     }
@@ -39,7 +46,7 @@ async function main() {
   }
 
   try {
-    const zipBuf = await downloadBuffer(BPB_ZIP_URL);
+    const zipBuf = await downloadBuffer(BPB_ZIP_URL, process.env.BPB_ZIP_SHA256 || digest('worker.zip'));
     const tmpDir = path.join(ROOT, 'resources', '_tmp_worker');
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -55,8 +62,9 @@ async function main() {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });
     }
     const candidate = path.join(tmpDir, 'worker.js');
-    if (fs.existsSync(candidate)) {
+    if (fs.existsSync(candidate) && fs.readFileSync(candidate, 'utf8').includes('export{Bo as default};')) {
       fs.copyFileSync(candidate, OUT_PATH);
+      markCache(OUT_PATH, BPB_TAG);
       fs.rmSync(tmpDir, { recursive: true, force: true });
       console.log('Saved raw-worker.js from worker.zip');
       return;
@@ -64,12 +72,6 @@ async function main() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   } catch (err) {
     console.log('worker.zip download failed:', err.message);
-  }
-
-  if (fs.existsSync(LOCAL_FALLBACK)) {
-    console.log('Using local raw-worker.js fallback from ../weather-notes-cf/raw-worker.js');
-    fs.copyFileSync(LOCAL_FALLBACK, OUT_PATH);
-    return;
   }
 
   throw new Error('Could not obtain BPB v5.1.1 worker.js');

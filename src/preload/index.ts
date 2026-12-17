@@ -4,6 +4,7 @@ import type {
   BuilderState,
   GcoreNodeTestResult,
   ProxyStatus,
+  ProfileSummary,
   SubTestResult,
 } from '../shared/types';
 
@@ -11,10 +12,14 @@ export interface InitResponse {
   status: ProxyStatus;
   state: BuilderState;
   oauthLoggedIn: boolean;
+  stateEncrypted: boolean;
   browserName: string;
+  profiles: ProfileSummary[];
+  activeProfileId: string;
 }
 
 const api = {
+  changeProfile: (id?: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('profiles:change', id),
   init: (): Promise<InitResponse> => ipcRenderer.invoke('app:init'),
   startBootstrap: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('bootstrap:start'),
@@ -50,6 +55,9 @@ const api = {
   gcoreAutoSetup: (apiToken: string): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> =>
     ipcRenderer.invoke('gcore:autoSetup', apiToken),
 
+  diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => ipcRenderer.invoke('myvpn:diagnose'),
+  restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
+  backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
   startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('myvpn:start'),
   stopMyVpn: (): Promise<ProxyStatus> => ipcRenderer.invoke('myvpn:stop'),

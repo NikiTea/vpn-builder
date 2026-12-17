@@ -6,6 +6,17 @@ import { app } from 'electron';
 import type { BuilderState } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
 
+function runtimeBootstrapConfig(): BootstrapConfig {
+  const server = process.env.BOOTSTRAP_SERVER?.trim();
+  const uuid = process.env.BOOTSTRAP_UUID?.trim();
+  const sni = process.env.BOOTSTRAP_SNI?.trim();
+  const port = Number(process.env.BOOTSTRAP_PORT || 443);
+  if (server && uuid && sni && Number.isInteger(port) && port > 0 && port <= 65535) {
+    return { enabled: true, server, uuid, sni, port, host: process.env.BOOTSTRAP_HOST?.trim() || sni, path: process.env.BOOTSTRAP_PATH?.trim() || '/vl/gcore' };
+  }
+  return BOOTSTRAP_CONFIG;
+}
+
 export type LogCallback = (msg: string, level?: 'info' | 'warn' | 'error') => void;
 export type SingboxInstanceName = 'bootstrap' | 'personal' | 'telegram';
 export type UnexpectedExitCallback = (
@@ -25,6 +36,22 @@ export function getFreePort(): Promise<number> {
       srv.close(() => resolve(port));
     });
   });
+}
+
+async function waitForListener(port: number, running: () => boolean): Promise<void> {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline && running()) {
+    const ready = await new Promise<boolean>(resolve => {
+      const socket = net.createConnection({ host: '127.0.0.1', port });
+      const finish = (ok: boolean) => { socket.destroy(); resolve(ok); };
+      socket.once('connect', () => finish(true));
+      socket.once('error', () => finish(false));
+      socket.setTimeout(300, () => finish(false));
+    });
+    if (ready && running()) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('Локальный порт sing-box не начал принимать соединения.');
 }
 
 export function getSingboxBinaryPath(): string {
@@ -208,6 +235,9 @@ export function buildTelegramSocksConfig(
   );
   const tags = vlessOutbounds.map((o) => String(o.tag));
 
+  if (lanEnabled && (!state.tgProxyUser || !state.tgProxyPass)) {
+    throw new Error('Для доступа из локальной сети обязательны логин и пароль.');
+  }
   const inbound: Record<string, unknown> = {
     type: 'socks',
     tag: 'tg-socks-in',
@@ -280,7 +310,7 @@ class SingboxProcess {
     const cfgDir = path.join(app.getPath('userData'), 'singbox');
     fs.mkdirSync(cfgDir, { recursive: true });
     this.configPath = path.join(cfgDir, `${this.name}.json`);
-    fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), 'utf8');
+    fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
 
     const child = spawn(binPath, ['run', '-c', this.configPath], {
       windowsHide: true,
@@ -317,6 +347,7 @@ class SingboxProcess {
         if (this.proc === child) {
           this.proc = null;
           this.port = null;
+          if (this.configPath) { try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ } this.configPath = null; }
         }
         if (!settled) {
           settled = true;
@@ -332,6 +363,7 @@ class SingboxProcess {
         if (this.proc === child) {
           this.proc = null;
           this.port = null;
+          if (this.configPath) { try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ } this.configPath = null; }
         }
         if (!settled) {
           settled = true;
@@ -349,12 +381,17 @@ class SingboxProcess {
       });
     });
 
+    try { await waitForListener(port, () => this.proc === child && this.isRunning); }
+    catch (error) { await this.stop(); throw error; }
     this.onLog(`[${this.name}] запущен на 127.0.0.1:${port}`, 'info');
     return port;
   }
 
   async stop(): Promise<void> {
     const child = this.proc;
+    const configPath = this.configPath;
+    this.configPath = null;
+    if (configPath) { try { fs.rmSync(configPath, { force: true }); } catch { /* best effort */ } }
     if (!child) {
       this.port = null;
       return;
@@ -412,18 +449,19 @@ export class SingboxManager {
   }
 
   isBootstrapConfigured(): boolean {
-    return BOOTSTRAP_CONFIG.enabled;
+    return runtimeBootstrapConfig().enabled;
   }
 
   async startBootstrap(): Promise<number | null> {
-    if (!BOOTSTRAP_CONFIG.enabled) {
-      this.onLog('Временный ключ владельца не зашит (.env пуст) — режим прямого подключения', 'warn');
+    const bootstrapConfig = runtimeBootstrapConfig();
+    if (!bootstrapConfig.enabled) {
+      this.onLog('Временный ключ регистрации не настроен — режим прямого подключения', 'warn');
       return null;
     }
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       const port = await getFreePort();
-      const cfg = buildBootstrapSingboxConfig(port, BOOTSTRAP_CONFIG);
+      const cfg = buildBootstrapSingboxConfig(port, bootstrapConfig);
       try {
         return await this.bootstrap.start(cfg, port);
       } catch (err) {
@@ -437,10 +475,10 @@ export class SingboxManager {
     await this.bootstrap.stop();
   }
 
-  async startPersonal(state: BuilderState): Promise<number> {
+  async startPersonal(state: BuilderState, preferredPort?: number): Promise<number> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const port = await getFreePort();
+      const port = preferredPort ?? await getFreePort();
       const cfg = buildPersonalSingboxConfig(port, state);
       try {
         return await this.personal.start(cfg, port);

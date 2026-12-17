@@ -56,15 +56,14 @@ export async function testDirectSubscription(
 ): Promise<SubTestResult> {
   const url = `https://${gcoreDomain.replace(/^https?:\/\//, '').trim()}/${securePath}/gcore`;
   const start = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
     const res = await fetch(url, {
       method: 'GET',
       cache: 'no-store',
       signal: ctrl.signal,
     });
-    clearTimeout(timer);
     const body = await res.text();
     const latencyMs = Date.now() - start;
     if (!res.ok) {
@@ -110,5 +109,5 @@ export async function testDirectSubscription(
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
-  }
+  } finally { clearTimeout(timer); }
 }

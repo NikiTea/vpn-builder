@@ -225,7 +225,7 @@ export async function autoSetupGcoreCdn(
         }
       );
       if (!patchResp.ok) {
-        onLog?.(`Не удалось обновить опции ресурса: ${extractApiError(patchResp)}`, 'warn');
+        return { ok: false, error: `Не удалось обновить опции ресурса: ${extractApiError(patchResp)}` };
       }
       return { ok: true, gcoreDomain: existingMatch.cname };
     }

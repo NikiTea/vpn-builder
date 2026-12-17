@@ -91,6 +91,9 @@ function Guide() {
 }
 
 export default function App() {
+  const [profiles, setProfiles] = useState<import('../../shared/types').ProfileSummary[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState('default');
+  const profileDialog = React.useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<WizardStep>(1);
   const [finalTab, setFinalTab] = useState<'main' | 'settings'>('main');
   const [status, setStatus] = useState<ProxyStatus | null>(null);
@@ -181,18 +184,23 @@ export default function App() {
     (async () => {
       const init = await window.vpnApi.init();
       if (cancelled) return;
+      setProfiles(init.profiles || []);
+      setActiveProfileId(init.activeProfileId || 'default');
       setStatus(init.status);
       if (init.status.lastError) setBanner({ type: 'err', text: init.status.lastError });
       setState(init.state);
       setOauthLoggedIn(init.oauthLoggedIn);
       setBrowserName(init.browserName);
-      setGcoreInput(init.state.gcoreDomain || '');
+      setGcoreInput(init.state.pendingGcoreDomain || init.state.gcoreDomain || '');
       setTgLan(Boolean(init.state.tgProxyLan));
 
-      if (init.status.bootstrapConfigured && !init.status.bootstrapRunning && !init.status.bootstrapBypassed) {
+      const resume: WizardStep = init.state.mainDomain && init.state.gcoreDomain && !init.state.pendingGcoreDomain ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
+      setStep(resume);
+      if (init.stateEncrypted === false && !init.status.lastError) setBanner({ type: 'warn', text: 'Системное шифрование недоступно: локальная конфигурация может храниться в открытом виде.' });
+      if (resume !== 4 && init.status.bootstrapConfigured && !init.status.bootstrapRunning && !init.status.bootstrapBypassed) {
         await window.vpnApi.startBootstrap();
       }
-    })();
+    })().catch((error: unknown) => { if (!cancelled) setBanner({ type: 'err', text: String(error) }); });
 
     return () => {
       cancelled = true;
@@ -478,7 +486,7 @@ export default function App() {
     setAction('vpn');
     setBusy(true);
     try {
-      if (status?.myVpnRunning) {
+      if (status?.myVpnRunning || status?.proxyProtectionActive || status?.reconnecting) {
         const s = await window.vpnApi.stopMyVpn();
         setStatus(s);
         setBanner(s.lastError ? { type: 'err', text: s.lastError } : null);
@@ -523,6 +531,16 @@ export default function App() {
     Boolean(state?.mainDomain && state?.gcoreDomain),
   ];
   const pending = busy || oauthWaiting;
+  const changeProfile = async (id?: string) => {
+    if (pending || proxyPending) return;
+    setBusy(true);
+    try {
+      const result = await window.vpnApi.changeProfile(id);
+      if (!result.ok) throw new Error(result.error || 'Не удалось переключить профиль.');
+      // Remount the wizard so no QR codes, OAuth forms or async results survive the switch.
+      // The main process reloads the renderer after a successful switch.
+    } catch (error) { profileDialog.current?.close(); setBanner({ type: 'err', text: String(error) }); setBusy(false); }
+  };
   const desktopOnly = () => setBanner({ type: 'info', text: 'Откройте VPN Builder на компьютере, чтобы выполнить это действие.' });
 
   return (
@@ -543,11 +561,23 @@ export default function App() {
         </div>
         <div className="row">
           <span className={`badge ${proxyRunning ? 'ok' : ''}`}><span className="dot" />
-            {step === 4 ? (proxyRunning ? 'VPN подключён' : 'VPN выключен') : (proxyRunning ? 'Прокси включён' : 'Прокси выключен')}
+            {step === 4 ? (status?.reconnecting ? 'Переподключение' : status?.proxyProtectionActive ? 'Прокси удерживается' : proxyRunning ? 'Локальный прокси запущен' : 'VPN выключен') : (proxyRunning ? 'Прокси включён' : 'Прокси выключен')}
           </span>
+          <button className="sm" disabled={pending || proxyPending || !state} onClick={() => profileDialog.current?.showModal()}>Мои VPN</button>
           {step !== 4 && <button className="square" aria-label="Настройки браузера и прокси" title="Настройки браузера и прокси" onClick={() => proxyDialog.current?.showModal()}><Icon name="settings" /></button>}
         </div>
       </header>
+      <dialog ref={profileDialog} aria-label="Мои VPN" onClick={event => { if (!busy && event.target === profileDialog.current) profileDialog.current?.close(); }}>
+        <div className="card">
+          <div className="row"><h2>Мои VPN</h2><button disabled={busy} aria-label="Закрыть" onClick={() => profileDialog.current?.close()}><Icon name="close" /></button></div>
+          <p className="muted">У каждого VPN свой аккаунт и ключи. При переключении текущее подключение остановится, сервер и подписка сохранятся.</p>
+          {profiles.map(profile => <div className="kv-row" key={profile.id}>
+            <div><strong>{profile.id === activeProfileId ? state?.accEmail || profile.label : profile.label}</strong><div className="muted">{profile.projectName || ''} · {profile.id === activeProfileId ? 'Текущий' : profile.ready ? 'Готов' : 'Настройка'}</div></div>
+            <button disabled={busy || profile.id === activeProfileId} onClick={() => void changeProfile(profile.id)}>{profile.id === activeProfileId ? 'Выбран' : 'Открыть'}</button>
+          </div>)}
+          <button className="primary" disabled={busy} onClick={() => void changeProfile()}>+ Создать ещё VPN</button>
+        </div>
+      </dialog>
       <dialog ref={proxyDialog} aria-label="Браузер и прокси" onClick={event => { if (event.target === proxyDialog.current) proxyDialog.current.close(); }}>
         <div className="card">
           <div className="row"><h2>Браузер и прокси</h2><button aria-label="Закрыть" onClick={() => proxyDialog.current?.close()}><Icon name="close" /></button></div>
@@ -586,18 +616,18 @@ export default function App() {
           <div className="action-row">
             <span className="tile"><Icon name="key" /></span>
             <div><h2>{oauthWaiting ? 'Ожидаем входа' : oauthLoggedIn ? 'Cloudflare подключён' : 'Войти или зарегистрироваться'}</h2>
-              <p>{oauthLoggedIn && !oauthWaiting ? state?.accEmail : 'Откроется ваш обычный браузер — быстрее всего войти через Google или GitHub, затем нажать «Allow».'}</p>
+              <p>{oauthLoggedIn && !oauthWaiting ? state?.accEmail : activeProfileId === 'default' ? 'Откроется ваш обычный браузер — быстрее всего войти через Google или GitHub, затем нажать «Allow».' : 'Откроется отдельный профиль браузера. Войдите в нужный аккаунт Cloudflare и нажмите «Allow». Если открылся обычный браузер, сначала смените аккаунт.'}</p>
             </div>
-            {oauthWaiting ? <button className="primary" onClick={() => void handleReopenOAuth(false)}>Открыть снова <Icon name="external" /></button>
+            {oauthWaiting ? <button className="primary" onClick={() => void handleReopenOAuth(activeProfileId !== 'default')}>Открыть снова <Icon name="external" /></button>
               : oauthLoggedIn ? <button className="primary" onClick={() => navigate(2)}>Далее <Icon name="arrow" /></button>
-              : <button data-desktop="" className="primary" onClick={() => void handleCfLogin(true)}>Подключить Cloudflare <Icon name="arrow" /></button>}
+              : <button data-desktop="" className="primary" onClick={() => void handleCfLogin(activeProfileId === 'default')}>Подключить Cloudflare <Icon name="arrow" /></button>}
           </div>
           <div className="action-row">
             <span className="tile"><Icon name="user" /></span>
             <div><h2>Нет аккаунта Cloudflare?</h2><p>Создайте его за 30 секунд в основном браузере (подходит вход через Google / GitHub).</p></div>
             <button data-desktop="" onClick={() => void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')}>Регистрация <Icon name="external" /></button>
           </div>
-          {oauthWaiting && <div className="row-wrap inset"><button onClick={() => void handleReopenOAuth(true)}>Открыть в {browserName} с прокси</button><button className="danger" onClick={() => void handleCancelOAuth()}>Отменить вход</button></div>}
+          {oauthWaiting && <div className="row-wrap inset"><button onClick={() => void handleReopenOAuth(true)}>Открыть в {browserName}</button><button onClick={() => void handleReopenOAuth(false)}>Обычный браузер</button><button className="danger" onClick={() => void handleCancelOAuth()}>Отменить вход</button></div>}
         </div>}
         {step === 1 && <details>
           <summary><Icon name="help" />Помощь со входом</summary>
@@ -705,15 +735,15 @@ export default function App() {
                 <div className="card">
                   <h2>Быстрый запуск</h2>
                   <div className="alert info">
-                    Для быстрой проверки включите системный прокси Windows или macOS. При выходе он отключится.
+                    Для быстрой проверки включите системный прокси Windows, macOS или поддерживаемого Linux-окружения. При выходе он отключится.
                   </div>
                   <div className="row-wrap">
                     <button
-                      className={status?.myVpnRunning ? 'danger' : 'primary'} aria-busy={busy && action === 'vpn'}
-                      disabled={busy || !state?.gcoreDomain}
+                      className={status?.myVpnRunning || status?.proxyProtectionActive || status?.reconnecting ? 'danger' : 'primary'} aria-busy={busy && action === 'vpn'}
+                      disabled={busy || (!state?.gcoreDomain && !status?.systemProxyEnabled && !status?.reconnecting)}
                       onClick={() => void handleToggleMyVpn()}
                     >
-                      {status?.myVpnRunning ? 'Остановить мой VPN' : 'Запустить мой VPN'}
+                      {status?.myVpnRunning || status?.reconnecting || status?.proxyProtectionActive ? 'Остановить / восстановить интернет' : 'Запустить мой VPN'}
                     </button>
                   </div>
                   {status?.myVpnRunning && !status.lastError && (
@@ -722,6 +752,8 @@ export default function App() {
                     </div>
                   )}
 
+                  {status?.reconnecting && <div className="alert info">Автопереподключение…</div>}
+                  {status?.proxyProtectionActive && <div className="alert warn">Системный прокси оставлен включённым. Это не блокирует приложения, обходящие прокси. Нажмите «Остановить» для восстановления интернета.</div>}
                   <hr />
 
                   <h2>Прокси для Telegram (SOCKS5)</h2>
@@ -804,6 +836,17 @@ export default function App() {
                 </div></details>
 
                 <div className="card">
+                  <details><summary>Безопасность и диагностика</summary><div className="inside">
+                  <label className="row"><input type="checkbox" checked={state?.autoReconnect !== false} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ autoReconnect: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Автопереподключение при падении процесса</label>
+                  <label className="row"><input type="checkbox" checked={!!state?.protectSystemProxy} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ protectSystemProxy: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Не отключать системный прокси при сбое</label>
+                  <p className="muted">Ограниченная защита: не является системным Kill Switch. Прямые соединения и DNS могут обходить прокси.</p>
+                  <button disabled={busy || !status?.myVpnRunning} onClick={async () => { setBusy(true); try { const r = await window.vpnApi.diagnoseMyVpn(); setBanner(r.ok ? { type: 'ok', text: `Тест через прокси: ${r.latencyMs} мс` } : { type: 'err', text: r.error || 'Ошибка проверки' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } finally { setBusy(false); } }}>Проверить VPN через прокси</button>
+                  </div></details>
+                  <details><summary>Резервная копия</summary><div className="inside">
+                  <p className="muted">Зашифрованная копия конфигурации для того же пользователя ОС. OAuth-токены не включаются.</p>
+                  <button disabled={busy} onClick={async () => { try { const r = await window.vpnApi.backupState(); if (!r.canceled) setBanner(r.ok ? { type: 'ok', text: 'Резервная копия сохранена.' } : { type: 'err', text: r.error || 'Ошибка резервного копирования' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }}>Сохранить резервную копию</button>
+                  <button disabled={busy || !!status?.systemProxyEnabled || !!status?.tgProxyRunning || !!status?.bootstrapRunning || !!status?.reconnecting} onClick={async () => { setBusy(true); try { const r = await window.vpnApi.restoreState(); if (r.ok && r.state) { setState(r.state); setGcoreInput(r.state.pendingGcoreDomain || r.state.gcoreDomain || ''); setTgLan(!!r.state.tgProxyLan); setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' }); } else if (!r.canceled) setBanner({ type: 'err', text: r.error || 'Ошибка восстановления' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } finally { setBusy(false); } }}>Восстановить из копии</button>
+                  </div></details>
                   <h2>Gcore IP-адреса и пинг</h2>
                   <div className="row-wrap">
                     <button className="sm primary" aria-busy={busy && action === 'test'} disabled={busy || !state?.gcoreDomain} onClick={() => void handleRunDirectTests()}>

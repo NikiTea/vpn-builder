@@ -33,7 +33,8 @@ function main() {
   const host = get('BOOTSTRAP_HOST') || sni;
   const wsPath = get('BOOTSTRAP_PATH', '/vl/gcore');
 
-  const enabled = Boolean(server && uuid && sni);
+  const enabled = get('BOOTSTRAP_ALLOW_EMBEDDED') === '1' && Boolean(server && uuid && sni);
+  if (!enabled && server && uuid && sni) console.warn('Bootstrap credentials not embedded: set BOOTSTRAP_ALLOW_EMBEDDED=1 only for private builds.');
   const config = enabled
     ? {
         enabled: true,

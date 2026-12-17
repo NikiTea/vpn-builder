@@ -60,8 +60,8 @@ export async function ensureAccountInfo(
   if (!Array.isArray(accounts) || accounts.length === 0) {
     throw new Error('Не найдено ни одного аккаунта Cloudflare.');
   }
-  const selectedAccount =
-    (state.accId ? accounts.find((a) => a.id === state.accId) : undefined) || accounts[0];
+  const selectedAccount = state.accId ? accounts.find((a) => a.id === state.accId) : accounts[0];
+  if (!selectedAccount) throw new Error('OAuth не имеет доступа к аккаунту этого VPN. Выберите правильный аккаунт или создайте новый профиль.');
   const accId = selectedAccount.id;
   if (accounts.length > 1) {
     onLog(
@@ -320,5 +320,5 @@ export { __gcoreSubWrapper as default };
     }
   );
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
-  return updateState({ mainDomain, gcoreDomain: targetDomain });
+  return updateState({ mainDomain, gcoreDomain: targetDomain, pendingGcoreDomain: undefined });
 }

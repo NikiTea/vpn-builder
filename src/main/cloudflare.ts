@@ -59,6 +59,7 @@ export function readOAuthToken(): string {
   if (!fs.existsSync(tomlPath)) {
     throw new Error('Вы ещё не авторизовались в Cloudflare. Нажмите «Подключить Cloudflare».');
   }
+  if (process.platform !== 'win32') fs.chmodSync(tomlPath, 0o600);
   const toml = fs.readFileSync(tomlPath, 'utf8');
   const match = toml.match(/^\s*oauth_token\s*=\s*"([^"]+)"/m);
   if (!match) {
@@ -125,7 +126,8 @@ function buildWranglerEnv(
   extraEnv?: Record<string, string>
 ): NodeJS.ProcessEnv {
   const cfAuth = getCfAuthDir();
-  fs.mkdirSync(cfAuth, { recursive: true });
+  fs.mkdirSync(cfAuth, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(cfAuth, 0o700);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...(extraEnv || {}),
@@ -135,6 +137,8 @@ function buildWranglerEnv(
     no_proxy: 'localhost,127.0.0.1',
   };
   delete env.CI;
+  // OAuth must use this profile, not a token inherited from the shell.
+  for (const key of ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CF_API_KEY', 'CLOUDFLARE_EMAIL', 'CF_EMAIL', 'CLOUDFLARE_ACCOUNT_ID', 'CF_ACCOUNT_ID', 'WRANGLER_HOME']) delete env[key];
   if (bootstrapPort) {
     const proxyUrl = `http://127.0.0.1:${bootstrapPort}`;
     env.HTTPS_PROXY = proxyUrl;
@@ -256,7 +260,7 @@ export function startWranglerOAuthLogin(
     const inspectChunk = (chunk: string, level: 'info' | 'warn') => {
       combined += chunk;
       const clean = chunk.trim();
-      if (clean) onLog(`[wrangler login] ${clean}`, level);
+      if (clean && !/https?:|oauth_token|refresh_token|authorization/i.test(clean)) onLog(`[wrangler login] ${clean}`, level);
       if (!urlEmitted) {
         const match = combined.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/auth[^\s"'<>]+/i);
         if (match) {
