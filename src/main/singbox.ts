@@ -285,7 +285,7 @@ export function buildTelegramSocksConfig(
 class SingboxProcess {
   private proc: ChildProcess | null = null;
   private configPath: string | null = null;
-  private stopping = false;
+  private readonly stoppedChildren = new WeakSet<ChildProcess>();
   public port: number | null = null;
 
   constructor(
@@ -312,15 +312,25 @@ class SingboxProcess {
     this.configPath = path.join(cfgDir, `${this.name}.json`);
     fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
 
-    const child = spawn(binPath, ['run', '-c', this.configPath], {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(binPath, ['run', '-c', this.configPath], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      if (this.configPath) {
+        try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ }
+        this.configPath = null;
+      }
+      throw err;
+    }
     this.proc = child;
     this.port = port;
-    this.stopping = false;
 
     let lastStderr = '';
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
     child.stdout?.on('data', (d: Buffer) => {
       const txt = d.toString('utf8').trim();
       if (txt) this.onLog(`[${this.name}] ${txt}`, 'info');
@@ -352,7 +362,7 @@ class SingboxProcess {
         if (!settled) {
           settled = true;
           reject(err);
-        } else if (!this.stopping) {
+        } else if (!this.stoppedChildren.has(child)) {
           this.onLog(`[${this.name}] ошибка процесса: ${err.message}`, 'error');
           this.onUnexpectedExit?.(this.name, null, null);
         }
@@ -369,7 +379,7 @@ class SingboxProcess {
           settled = true;
           const detail = lastStderr ? `: ${lastStderr.split(/\r?\n/).pop()}` : '';
           reject(new Error(`sing-box (${this.name}) завершился сразу с кодом ${code ?? signal ?? 'unknown'}${detail}`));
-        } else if (!this.stopping) {
+        } else if (!this.stoppedChildren.has(child)) {
           this.onLog(
             `[${this.name}] неожиданно завершился (код ${code ?? signal ?? 'unknown'})`,
             'error'
@@ -383,7 +393,10 @@ class SingboxProcess {
 
     try { await waitForListener(port, () => this.proc === child && this.isRunning); }
     catch (error) { await this.stop(); throw error; }
-    this.onLog(`[${this.name}] запущен на 127.0.0.1:${port}`, 'info');
+    const inbounds = Array.isArray(config.inbounds) ? config.inbounds : [];
+    const firstInbound = inbounds[0] as Record<string, unknown> | undefined;
+    const bindHost = firstInbound?.listen === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
+    this.onLog(`[${this.name}] запущен на ${bindHost}:${port}`, 'info');
     return port;
   }
 
@@ -398,10 +411,10 @@ class SingboxProcess {
     }
     this.proc = null;
     this.port = null;
+    this.stoppedChildren.add(child);
     if (child.exitCode !== null || child.signalCode !== null) {
       return;
     }
-    this.stopping = true;
     await new Promise<void>((resolve) => {
       let done = false;
       let killTimer: ReturnType<typeof setTimeout> | null = null;
@@ -409,7 +422,6 @@ class SingboxProcess {
         if (!done) {
           done = true;
           if (killTimer) clearTimeout(killTimer);
-          this.stopping = false;
           resolve();
         }
       };

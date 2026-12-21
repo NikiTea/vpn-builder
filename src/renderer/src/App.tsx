@@ -6,12 +6,12 @@ import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
 import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
 import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
+import { VpnConnection, VpnDiagnostics, VpnSubscription } from './MyVpn';
+import { checkDirectVpn, type DirectVpnChecks, type ProxyCheck } from './vpnDiagnostics';
 import type {
   AppLogEvent,
   BuilderState,
-  GcoreNodeTestResult,
   ProxyStatus,
-  SubTestResult,
   WizardStep,
 } from '../../shared/types';
 
@@ -19,8 +19,12 @@ const STEP_LABELS: Array<{ id: WizardStep; title: string }> = [
   { id: 1, title: 'Cloudflare' },
   { id: 2, title: 'Установка BPB' },
   { id: 3, title: 'Gcore CDN' },
-  { id: 4, title: 'Готово' },
+  { id: 4, title: 'Мой VPN' },
 ];
+
+function isVpnReady(state: BuilderState | null) {
+  return Boolean(state?.mainDomain && state.gcoreDomain && state.securePath && !state.pendingGcoreDomain);
+}
 
 const paths = {
   check: 'M5 12l5 5L20 7', arrow: 'M4 12h16m-7-7 7 7-7 7',
@@ -98,6 +102,7 @@ export default function App() {
   const [finalTab, setFinalTab] = useState<'main' | 'settings'>('main');
   const [status, setStatus] = useState<ProxyStatus | null>(null);
   const [state, setState] = useState<BuilderState | null>(null);
+  const [initializing, setInitializing] = useState(Boolean(window.vpnApi));
   const [oauthLoggedIn, setOauthLoggedIn] = useState(false);
   const [browserName, setBrowserName] = useState('Chrome/Edge');
   const [logs, setLogs] = useState<AppLogEvent[]>([]);
@@ -108,18 +113,21 @@ export default function App() {
   const [banner, setBanner] = useState<{ type: 'info' | 'warn' | 'ok' | 'err'; text: string } | null>(null);
   const [gcoreInput, setGcoreInput] = useState('');
   const [gcoreToken, setGcoreToken] = useState('');
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [subscriptionQr, setSubscriptionQr] = useState<{ url: string; data: string } | null>(null);
   const [tgQrDataUrl, setTgQrDataUrl] = useState<string>('');
   const [tgLan, setTgLan] = useState(false);
-  const [subTest, setSubTest] = useState<SubTestResult | null>(null);
-  const [nodeTests, setNodeTests] = useState<Record<string, GcoreNodeTestResult>>({});
+  const [directChecks, setDirectChecks] = useState<DirectVpnChecks | null>(null);
+  const [proxyCheck, setProxyCheck] = useState<ProxyCheck | null>(null);
+  const connectionRevision = React.useRef(0);
   const [newIp, setNewIp] = useState('');
+  const [ipError, setIpError] = useState(false);
   const [newIpName, setNewIpName] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimer = React.useRef<number | undefined>(undefined);
   const [action, setAction] = useState('');
   const [proxyPending, setProxyPending] = useState(false);
   const proxyDialog = React.useRef<HTMLDialogElement>(null);
+  const prevMyVpnRunningRef = React.useRef(false);
   const navigate = (next: WizardStep) => {
     setBanner(null);
     setStep(next);
@@ -127,10 +135,14 @@ export default function App() {
   useEffect(() => { window.scrollTo(0, 0); }, [step]);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
-  const subUrl = useMemo(() => {
-    if (!state?.gcoreDomain || !state?.securePath) return '';
-    return `https://${state.gcoreDomain}/${state.securePath}/gcore`;
-  }, [state]);
+  const vpnReady = isVpnReady(state);
+  const subUrl = vpnReady && state ? `https://${state.gcoreDomain}/${state.securePath}/gcore` : '';
+  const nodeTests = useMemo(() => Object.fromEntries(directChecks?.nodes?.map(node => [node.ip, node]) ?? []), [directChecks]);
+
+  useEffect(() => {
+    connectionRevision.current += 1;
+    setProxyCheck(null);
+  }, [status?.myVpnRunning, status?.myVpnPort, status?.reconnecting]);
 
   const panelUrl = useMemo(() => {
     if (!state?.mainDomain || !state?.securePath) return '';
@@ -173,12 +185,11 @@ export default function App() {
       setLogs((prev) => [...prev.slice(-150), ev]);
     });
     const unsubProxy = window.vpnApi.onProxyStatus((s) => {
-      setStatus((prev) => {
-        if (prev?.myVpnRunning && !s.myVpnRunning && s.lastError) {
-          setBanner({ type: 'err', text: s.lastError });
-        }
-        return s;
-      });
+      if (prevMyVpnRunningRef.current && !s.myVpnRunning && s.lastError) {
+        setBanner({ type: 'err', text: s.lastError });
+      }
+      prevMyVpnRunningRef.current = s.myVpnRunning;
+      setStatus(s);
     });
 
     (async () => {
@@ -186,6 +197,7 @@ export default function App() {
       if (cancelled) return;
       setProfiles(init.profiles || []);
       setActiveProfileId(init.activeProfileId || 'default');
+      prevMyVpnRunningRef.current = Boolean(init.status.myVpnRunning);
       setStatus(init.status);
       if (init.status.lastError) setBanner({ type: 'err', text: init.status.lastError });
       setState(init.state);
@@ -194,13 +206,24 @@ export default function App() {
       setGcoreInput(init.state.pendingGcoreDomain || init.state.gcoreDomain || '');
       setTgLan(Boolean(init.state.tgProxyLan));
 
-      const resume: WizardStep = init.state.mainDomain && init.state.gcoreDomain && !init.state.pendingGcoreDomain ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
+      const resume: WizardStep = isVpnReady(init.state) ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
       setStep(resume);
+      setInitializing(false);
       if (init.stateEncrypted === false && !init.status.lastError) setBanner({ type: 'warn', text: 'Системное шифрование недоступно: локальная конфигурация может храниться в открытом виде.' });
       if (resume !== 4 && init.status.bootstrapConfigured && !init.status.bootstrapRunning && !init.status.bootstrapBypassed) {
-        await window.vpnApi.startBootstrap();
+        const res = await window.vpnApi.startBootstrap();
+        if (!cancelled) {
+          setStatus(res.status);
+          if (!res.ok) {
+            setBanner({ type: 'err', text: res.error || 'Не удалось запустить временный прокси.' });
+          }
+        }
       }
-    })().catch((error: unknown) => { if (!cancelled) setBanner({ type: 'err', text: String(error) }); });
+    })().catch((error: unknown) => {
+      if (cancelled) return;
+      setInitializing(false);
+      setBanner({ type: 'err', text: String(error) });
+    });
 
     return () => {
       cancelled = true;
@@ -211,33 +234,32 @@ export default function App() {
 
   // Shut down owner bootstrap proxy automatically when arriving on Step 4 (Final)
   useEffect(() => {
-    if (step === 4 && status?.bootstrapRunning) {
+    if (step === 4 && vpnReady && status?.bootstrapRunning) {
       void window.vpnApi.stopBootstrap();
       addLocalLog('bootstrap', 'Мастер завершён: временный прокси владельца отключён.', 'info');
     }
-  }, [step, status?.bootstrapRunning]);
+  }, [step, vpnReady, status?.bootstrapRunning]);
 
   // Generate QR code whenever subscription URL updates
   useEffect(() => {
-    if (!subUrl) {
-      setQrDataUrl('');
-      return;
-    }
+    if (!subUrl) return;
+    let cancelled = false;
     QRCode.toDataURL(subUrl, { width: 190, margin: 1 })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
+      .then(data => { if (!cancelled) setSubscriptionQr({ url: subUrl, data }); })
+      .catch(() => { if (!cancelled) setSubscriptionQr({ url: subUrl, data: '' }); });
+    return () => { cancelled = true; };
   }, [subUrl]);
 
   // Generate QR code for Telegram SOCKS5 link (useful in LAN Wi-Fi mode)
   useEffect(() => {
-    if (!tgSocksLink) {
+    if (!tgSocksLink || (tgLan && !status?.tgProxyLanIp)) {
       setTgQrDataUrl('');
       return;
     }
     QRCode.toDataURL(tgSocksLink, { width: 160, margin: 1 })
       .then(setTgQrDataUrl)
       .catch(() => setTgQrDataUrl(''));
-  }, [tgSocksLink]);
+  }, [tgSocksLink, tgLan, status?.tgProxyLanIp]);
 
   useEffect(() => {
     if (step !== 3 || !window.vpnApi?.readClipboard) return;
@@ -316,8 +338,30 @@ export default function App() {
   };
 
   const clearTestResults = () => {
-    setSubTest(null);
-    setNodeTests({});
+    setDirectChecks(null);
+    setProxyCheck(null);
+  };
+
+  const handleRestore = async () => {
+    setBusy(true);
+    try {
+      const result = await window.vpnApi.restoreState();
+      if (result.canceled) return;
+      if (!result.ok || !result.state) {
+        setBanner({ type: 'err', text: result.error || 'Ошибка восстановления' });
+        return;
+      }
+      const restored = result.state;
+      clearTestResults();
+      setState(restored);
+      setGcoreInput(restored.pendingGcoreDomain || restored.gcoreDomain || '');
+      setTgLan(!!restored.tgProxyLan);
+      setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' });
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const deploy = async (domain?: string) => {
@@ -395,23 +439,21 @@ export default function App() {
     }
   };
 
-  const handleRunDirectTests = async () => {
+  const handleRunDiagnostics = async (includeProxy: boolean) => {
     if (!state) return;
-    setAction('test');
+    const revision = connectionRevision.current;
+    setAction(includeProxy ? 'diagnose' : 'test');
     setBusy(true);
+    if (includeProxy) setProxyCheck(null);
     try {
-      const [subRes, nodesRes] = await Promise.all([
-        state.gcoreDomain
-          ? window.vpnApi.testSub(state.gcoreDomain, state.securePath)
-          : Promise.resolve({ ok: false, error: 'Gcore домен не задан' }),
-        state.gcoreDomain
-          ? window.vpnApi.probeNodes(state.nodes, state.gcoreDomain)
-          : Promise.resolve([]),
+      const [direct, proxy] = await Promise.all([
+        checkDirectVpn(window.vpnApi, state),
+        includeProxy && status?.myVpnRunning && !status.reconnecting
+          ? window.vpnApi.diagnoseMyVpn().catch(() => ({ ok: false, error: 'Не удалось выполнить проверку через прокси.' }))
+          : null,
       ]);
-      setSubTest(subRes);
-      const map: Record<string, GcoreNodeTestResult> = {};
-      for (const r of nodesRes) map[r.ip] = r;
-      setNodeTests(map);
+      setDirectChecks(direct);
+      if (includeProxy && revision === connectionRevision.current) setProxyCheck(proxy);
     } finally {
       setBusy(false);
     }
@@ -439,9 +481,9 @@ export default function App() {
     const octets = ip.split('.');
     const validIpv4 =
       octets.length === 4 &&
-      octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) >= 0 && Number(o) <= 255);
+      octets.every((o) => /^(0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255);
     if (!validIpv4) {
-      setBanner({ type: 'err', text: 'Введите корректный IPv4-адрес, например: 92.223.84.84' });
+      setIpError(true);
       return;
     }
     if (state.nodes.some(([addr]) => addr === ip)) {
@@ -461,9 +503,9 @@ export default function App() {
     }
   };
 
-  const handleRemoveIp = async (ip: string) => {
-    if (busy || !state) return;
-    await saveNodes(state.nodes.filter(([addr]) => addr !== ip));
+  const handleRemoveIp = async (index: number) => {
+    if (busy || !state || state.nodes.length <= 1) return;
+    await saveNodes(state.nodes.filter((_, i) => i !== index));
   };
 
   const handleRedeployWithIps = async () => {
@@ -484,9 +526,10 @@ export default function App() {
 
   const handleToggleMyVpn = async () => {
     setAction('vpn');
+    setBanner(null);
     setBusy(true);
     try {
-      if (status?.myVpnRunning || status?.proxyProtectionActive || status?.reconnecting) {
+      if (status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting) {
         const s = await window.vpnApi.stopMyVpn();
         setStatus(s);
         setBanner(s.lastError ? { type: 'err', text: s.lastError } : null);
@@ -497,8 +540,22 @@ export default function App() {
           setBanner({ type: 'err', text: res.error || 'Не удалось запустить VPN' });
         }
       }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleOpenTgExternal = async () => {
+    try {
+      const res = await window.vpnApi.openExternal(tgSocksLink);
+      if (!res.ok) {
+        setBanner({ type: 'err', text: res.error || 'Не удалось открыть ссылку в Telegram.' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBanner({ type: 'err', text: `Не удалось открыть ссылку в Telegram: ${msg}` });
     }
   };
 
@@ -522,13 +579,15 @@ export default function App() {
     }
   };
 
-  const proxyRunning = step === 4 ? status?.myVpnRunning : status?.bootstrapRunning;
+  const noNodes = state?.nodes.length === 0;
+  const activeProfile = profiles.find(profile => profile.id === activeProfileId);
+  const activeProfileLabel = state?.accEmail || activeProfile?.label || state?.projectName;
   const completed = [
     false,
     oauthLoggedIn,
     Boolean(state?.mainDomain),
-    Boolean(state?.gcoreDomain),
-    Boolean(state?.mainDomain && state?.gcoreDomain),
+    Boolean(state?.gcoreDomain && !state.pendingGcoreDomain),
+    vpnReady,
   ];
   const pending = busy || oauthWaiting;
   const changeProfile = async (id?: string) => {
@@ -560,9 +619,9 @@ export default function App() {
           VPN Builder
         </div>
         <div className="row">
-          <span className={`badge ${proxyRunning ? 'ok' : ''}`}><span className="dot" />
-            {step === 4 ? (status?.reconnecting ? 'Переподключение' : status?.proxyProtectionActive ? 'Прокси удерживается' : proxyRunning ? 'Локальный прокси запущен' : 'VPN выключен') : (proxyRunning ? 'Прокси включён' : 'Прокси выключен')}
-          </span>
+          {step !== 4 && <span className={`badge ${status?.bootstrapRunning ? 'ok' : ''}`}><span className="dot" />
+            {status?.bootstrapRunning ? 'Прокси включён' : 'Прокси выключен'}
+          </span>}
           <button className="sm" disabled={pending || proxyPending || !state} onClick={() => profileDialog.current?.showModal()}>Мои VPN</button>
           {step !== 4 && <button className="square" aria-label="Настройки браузера и прокси" title="Настройки браузера и прокси" onClick={() => proxyDialog.current?.showModal()}><Icon name="settings" /></button>}
         </div>
@@ -586,16 +645,38 @@ export default function App() {
             {status?.bootstrapConfigured ? <button disabled={proxyPending} aria-busy={proxyPending} onClick={async () => {
               setProxyPending(true);
               try {
-                if (status.bootstrapRunning) await window.vpnApi.stopBootstrap();
-                else await window.vpnApi.startBootstrap();
+                if (status.bootstrapRunning) {
+                  const nextStatus = await window.vpnApi.stopBootstrap();
+                  setStatus(nextStatus);
+                  if (nextStatus.lastError) {
+                    setBanner({ type: 'err', text: nextStatus.lastError });
+                  }
+                } else {
+                  const res = await window.vpnApi.startBootstrap();
+                  setStatus(res.status);
+                  if (!res.ok) {
+                    setBanner({ type: 'err', text: res.error || 'Не удалось включить прокси.' });
+                  }
+                }
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                setBanner({
+                  type: 'err',
+                  text: status.bootstrapRunning
+                    ? `Не удалось выключить прокси: ${msg}`
+                    : `Не удалось включить прокси: ${msg}`,
+                });
               } finally { setProxyPending(false); }
             }}>{status.bootstrapRunning ? `Выключить прокси (порт ${status.bootstrapPort})` : 'Включить прокси'}</button> : <span className="muted">Ключ прокси не настроен</span>}
             <button data-desktop="" onClick={() => { proxyDialog.current?.close(); void handleClearCookies(); }}>Очистить куки</button>
           </div>
         </div>
       </dialog>
-      <main className={step === 4 ? 'wide' : ''}>
-        <nav className="stepper" aria-label="Этапы настройки">
+      <main className={step === 4 ? 'wide vpn-dashboard' : ''}>
+        {initializing ? (
+          <div className="card vpn-loading" role="status"><h1>Загружаем настройки VPN…</h1></div>
+        ) : <>
+        {(step !== 4 || !vpnReady) && <nav className="stepper" aria-label="Этапы настройки">
           {STEP_LABELS.map(item => <React.Fragment key={item.id}>
             {item.id > 1 && <span className={`line ${item.id <= step && completed[item.id - 1] ? 'done' : ''}`} />}
             <button className={`step ${item.id === step ? 'active' : completed[item.id] ? 'done' : ''}`}
@@ -603,7 +684,7 @@ export default function App() {
               <span>{item.id !== step && completed[item.id] ? <Icon name="check" /> : item.id}</span>{item.title}
             </button>
           </React.Fragment>)}
-        </nav>
+        </nav>}
         {banner && <div role="status" className={`alert ${banner.type}`}>{pending && <span className="spinner"/>}{banner.text}</div>}
         <section key={step} className="stage">
         {step === 1 && <div className="panel">
@@ -686,77 +767,32 @@ export default function App() {
         </div>}
         {step === 4 && (
           <>
-            <div className="row-wrap tabs">
-              <button aria-pressed={finalTab === 'main'} onClick={() => setFinalTab('main')}>Подписка и запуск</button>
-              <button aria-pressed={finalTab === 'settings'} onClick={() => setFinalTab('settings')}>Настройки и IP</button>
-              <button disabled={busy} onClick={() => navigate(3)}>← К мастеру</button>
-            </div>
+            <header className="vpn-dashboard-heading">
+              <div>
+                <h1>Мой VPN</h1>
+                {activeProfileLabel && <p className="muted">{activeProfileLabel}</p>}
+              </div>
+              <div className="row-wrap">
+                <button disabled={busy} onClick={() => navigate(state?.mainDomain ? 3 : oauthLoggedIn ? 2 : 1)}>К мастеру</button>
+                <button disabled={busy} onClick={() => setFinalTab(finalTab === 'main' ? 'settings' : 'main')}>
+                  {finalTab === 'main' ? 'Настройки и IP' : 'К подключению'}
+                </button>
+              </div>
+            </header>
             {finalTab === 'main' ? (
-              <div className="grid-2" data-desktop="">
-                <div className="card">
-                  <h2>Ваша ссылка подписки</h2>
-                  <p className="muted">
-                    Для постоянного подключения добавьте подписку в VPN-клиент.
-                  </p>
-                  <div className="kv-row">
-                    <span className="mono">{subUrl || 'Сначала укажите Gcore домен на шаге 3'}</span>
-                    {subUrl && (
-                      <button className="sm" onClick={() => void copy('sub', subUrl)}>
-                        {copiedKey === 'sub' ? 'Скопировано' : 'Копировать'}
-                      </button>
-                    )}
-                  </div>
-                  {qrDataUrl && (
-                    <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
-                      <div className="qr-wrap">
-                        <img src={qrDataUrl} alt="QR код подписки" width={170} height={170} />
-                      </div>
-                      <div className="muted">
-                        <b>Как подключить на телефоне или ПК:</b>
-                        <br />• Android / iOS: <b>Happ</b>, <b>Hiddify</b> или <b>v2rayNG</b> — отсканируйте QR или вставьте ссылку.
-                        <br />• Windows / Mac: <b>Happ</b> или <b>v2rayN</b> — «Добавить из буфера» / «Подписки».
-                      </div>
-                    </div>
-                  )}
-                  <div className="row-wrap">
-                    <button aria-busy={busy && action === 'test'} disabled={busy || !subUrl} onClick={() => void handleRunDirectTests()}>
-                      Проверить подписку и IP напрямую
-                    </button>
-                  </div>
-                  {subTest && (
-                    <div className={`alert ${subTest.ok ? 'ok' : 'err'}`}>
-                      {subTest.ok
-                        ? `Подписка доступна напрямую! Отклик ${subTest.latencyMs} мс, узлов в подписке: ${subTest.lineCount}`
-                        : `Не удалось загрузить подписку напрямую: ${subTest.error || `HTTP ${subTest.status}`}`}
-                    </div>
-                  )}
+              <>
+                <div className="vpn-overview" data-desktop="">
+                  <VpnConnection ready={vpnReady} noNodes={noNodes} status={status} busy={busy}
+                    toggling={busy && action === 'vpn'} onToggle={() => void handleToggleMyVpn()} />
+                  <VpnSubscription url={subUrl} qr={subscriptionQr?.url === subUrl ? subscriptionQr.data : null}
+                    copied={copiedKey === 'sub'} onCopy={() => void copy('sub', subUrl)} />
+                  <VpnDiagnostics ready={vpnReady} busy={busy} checking={busy && action === 'diagnose'}
+                    report={directChecks} proxy={proxyCheck} proxyRunning={Boolean(status?.myVpnRunning && !status.reconnecting)}
+                    onCheck={() => void handleRunDiagnostics(true)} />
                 </div>
-
-                <div className="card">
-                  <h2>Быстрый запуск</h2>
-                  <div className="alert info">
-                    Для быстрой проверки включите системный прокси Windows, macOS или поддерживаемого Linux-окружения. При выходе он отключится.
-                  </div>
-                  <div className="row-wrap">
-                    <button
-                      className={status?.myVpnRunning || status?.proxyProtectionActive || status?.reconnecting ? 'danger' : 'primary'} aria-busy={busy && action === 'vpn'}
-                      disabled={busy || (!state?.gcoreDomain && !status?.systemProxyEnabled && !status?.reconnecting)}
-                      onClick={() => void handleToggleMyVpn()}
-                    >
-                      {status?.myVpnRunning || status?.reconnecting || status?.proxyProtectionActive ? 'Остановить / восстановить интернет' : 'Запустить мой VPN'}
-                    </button>
-                  </div>
-                  {status?.myVpnRunning && !status.lastError && (
-                    <div className="alert ok">
-                      Ваш VPN работает на локальном порту <b>127.0.0.1:{status.myVpnPort}</b> (системный прокси включён и выключится автоматически при выходе).
-                    </div>
-                  )}
-
-                  {status?.reconnecting && <div className="alert info">Автопереподключение…</div>}
-                  {status?.proxyProtectionActive && <div className="alert warn">Системный прокси оставлен включённым. Это не блокирует приложения, обходящие прокси. Нажмите «Остановить» для восстановления интернета.</div>}
-                  <hr />
-
-                  <h2>Прокси для Telegram (SOCKS5)</h2>
+                <details open={status?.tgProxyRunning || undefined}>
+                  <summary>Прокси для Telegram (SOCKS5){status?.tgProxyRunning ? ' · включён' : ''}</summary>
+                  <div className="inside" data-desktop="">
                   <p className="muted">
                     Направляет через VPN только трафик Telegram. Системный прокси для этого включать не нужно.
                   </p>
@@ -775,7 +811,7 @@ export default function App() {
                   <div className="row-wrap">
                     <button
                       className={status?.tgProxyRunning ? 'danger' : ''} aria-busy={busy && action === 'telegram'}
-                      disabled={busy || !state?.gcoreDomain}
+                      disabled={busy || ((!vpnReady || noNodes) && !status?.tgProxyRunning)}
                       onClick={() => void handleToggleTgProxy()}
                     >
                       {status?.tgProxyRunning ? 'Остановить Telegram SOCKS5' : 'Запустить Telegram SOCKS5'}
@@ -783,7 +819,7 @@ export default function App() {
                     <button
                       className="secondary"
                       disabled={!status?.tgProxyRunning}
-                      onClick={() => void window.vpnApi.openExternal(tgSocksLink)}
+                      onClick={() => void handleOpenTgExternal()}
                     >
                       Подключить в Telegram
                     </button>
@@ -794,18 +830,25 @@ export default function App() {
                   <details><summary>Параметры SOCKS5</summary>
                     <div className="inside mono">{tgHost}:{tgPort} | {state?.tgProxyUser || '—'} / {state?.tgProxyPass || '—'}</div>
                   </details>
-                  {status?.tgProxyRunning && tgLan && tgQrDataUrl && (
-                    <div className="row" style={{ alignItems: 'center', gap: 14 }}>
-                      <div className="qr-wrap">
-                        <img src={tgQrDataUrl} alt="QR код Telegram SOCKS5" width={130} height={130} />
+                  {status?.tgProxyRunning && tgLan && (
+                    status.tgProxyLanIp && tgQrDataUrl ? (
+                      <div className="row" style={{ alignItems: 'center', gap: 14 }}>
+                        <div className="qr-wrap">
+                          <img src={tgQrDataUrl} alt="QR код Telegram SOCKS5" width={130} height={130} />
+                        </div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Отсканируйте камерой телефона в той же Wi-Fi сети — откроется Telegram с готовым прокси.
+                        </div>
                       </div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        Отсканируйте камерой телефона в той же Wi-Fi сети — откроется Telegram с готовым прокси.
+                    ) : !status.tgProxyLanIp ? (
+                      <div className="alert warn">
+                        Локальный IPv4-адрес сети (LAN) не обнаружен — QR-код для телефона скрыт, чтобы не ссылаться на 127.0.0.1. Проверьте подключение к Wi-Fi или локальной сети.
                       </div>
-                    </div>
+                    ) : null
                   )}
-                </div>
-              </div>
+                  </div>
+                </details>
+              </>
             ) : (
               <div className="grid-2" data-desktop="">
                 <details className="access">
@@ -836,20 +879,19 @@ export default function App() {
                 </div></details>
 
                 <div className="card">
-                  <details><summary>Безопасность и диагностика</summary><div className="inside">
+                  <details><summary>Безопасность</summary><div className="inside">
                   <label className="row"><input type="checkbox" checked={state?.autoReconnect !== false} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ autoReconnect: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Автопереподключение при падении процесса</label>
                   <label className="row"><input type="checkbox" checked={!!state?.protectSystemProxy} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ protectSystemProxy: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Не отключать системный прокси при сбое</label>
                   <p className="muted">Ограниченная защита: не является системным Kill Switch. Прямые соединения и DNS могут обходить прокси.</p>
-                  <button disabled={busy || !status?.myVpnRunning} onClick={async () => { setBusy(true); try { const r = await window.vpnApi.diagnoseMyVpn(); setBanner(r.ok ? { type: 'ok', text: `Тест через прокси: ${r.latencyMs} мс` } : { type: 'err', text: r.error || 'Ошибка проверки' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } finally { setBusy(false); } }}>Проверить VPN через прокси</button>
                   </div></details>
                   <details><summary>Резервная копия</summary><div className="inside">
                   <p className="muted">Зашифрованная копия конфигурации для того же пользователя ОС. OAuth-токены не включаются.</p>
                   <button disabled={busy} onClick={async () => { try { const r = await window.vpnApi.backupState(); if (!r.canceled) setBanner(r.ok ? { type: 'ok', text: 'Резервная копия сохранена.' } : { type: 'err', text: r.error || 'Ошибка резервного копирования' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }}>Сохранить резервную копию</button>
-                  <button disabled={busy || !!status?.systemProxyEnabled || !!status?.tgProxyRunning || !!status?.bootstrapRunning || !!status?.reconnecting} onClick={async () => { setBusy(true); try { const r = await window.vpnApi.restoreState(); if (r.ok && r.state) { setState(r.state); setGcoreInput(r.state.pendingGcoreDomain || r.state.gcoreDomain || ''); setTgLan(!!r.state.tgProxyLan); setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' }); } else if (!r.canceled) setBanner({ type: 'err', text: r.error || 'Ошибка восстановления' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } finally { setBusy(false); } }}>Восстановить из копии</button>
+                  <button disabled={busy || !!status?.systemProxyEnabled || !!status?.tgProxyRunning || !!status?.bootstrapRunning || !!status?.reconnecting} onClick={() => void handleRestore()}>Восстановить из копии</button>
                   </div></details>
                   <h2>Gcore IP-адреса и пинг</h2>
                   <div className="row-wrap">
-                    <button className="sm primary" aria-busy={busy && action === 'test'} disabled={busy || !state?.gcoreDomain} onClick={() => void handleRunDirectTests()}>
+                    <button className="sm primary" aria-busy={busy && action === 'test'} disabled={busy || !state?.gcoreDomain} onClick={() => void handleRunDiagnostics(false)}>
                       Проверить задержку (TLS)
                     </button>
                     <button className="sm" aria-busy={busy && action === 'update'} disabled={busy || !oauthLoggedIn} onClick={() => void handleRedeployWithIps()}>
@@ -866,7 +908,7 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {state?.nodes.map(([ip, name]) => {
+                      {state?.nodes.map(([ip, name], index) => {
                         const t = nodeTests[ip];
                         return (
                           <tr key={ip}>
@@ -876,19 +918,23 @@ export default function App() {
                               {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error}</span>}
                             </td>
                             <td>
-                              <button className="sm" disabled={busy} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(ip)}>×</button>
+                              <button className="sm" disabled={busy || state.nodes.length === 1} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(index)}>×</button>
                             </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
+                  {noNodes && <p className="muted">Добавьте IP-адрес Gcore для запуска VPN и Telegram-прокси.</p>}
+                  {state?.nodes.length === 1 && <p className="muted">Чтобы заменить последний IP-адрес, сначала добавьте новый.</p>}
                   <div className="row">
                     <input
                       type="text"
                       aria-label="Новый Gcore IPv4" placeholder="Новый Gcore IPv4"
                       value={newIp}
-                      onChange={(e) => setNewIp(e.target.value)}
+                      aria-invalid={ipError}
+                      aria-describedby={ipError ? 'ip-error' : undefined}
+                      onChange={(e) => { setNewIp(e.target.value); setIpError(false); }}
                     />
                     <input
                       type="text"
@@ -898,6 +944,7 @@ export default function App() {
                     />
                     <button className="sm" disabled={busy || !newIp.trim()} onClick={() => void handleAddIp()}>Добавить</button>
                   </div>
+                  {ipError && <p className="err" role="alert" id="ip-error">Введите IPv4 из четырёх чисел от 0 до 255 без ведущих нулей, например 92.223.84.84.</p>}
                 </div>
               </div>
             )}
@@ -919,6 +966,7 @@ export default function App() {
             )}
           </div>
         </details>
+        </>}
       </main>
     </div>
   );

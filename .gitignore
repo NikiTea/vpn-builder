@@ -5,6 +5,7 @@ release/
 .env
 resources/bin/
 resources/raw-worker.js
+resources/*.integrity.json
 src/main/bootstrap.generated.ts
 MEMORY.md
 *.log

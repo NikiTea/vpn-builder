@@ -31,7 +31,7 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function parseAuthority(authority: string): { host: string; port: number } | null {
-  if (!authority) return null;
+  if (!authority || /[\s\r\n\0]/.test(authority)) return null;
   if (authority.startsWith('[')) {
     const endIdx = authority.indexOf(']');
     if (endIdx === -1) return null;
@@ -81,6 +81,14 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       const headers = { ...req.headers };
       delete headers['proxy-connection'];
 
+      const onProxyResponse = (proxyRes: http.IncomingMessage) => {
+        proxyRes.on('error', () => {
+          if (!res.destroyed) res.destroy();
+        });
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res);
+      };
+
       const proxyReq = direct
         ? http.request(
             {
@@ -90,10 +98,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
               path: `${parsed.pathname}${parsed.search}`,
               headers,
             },
-            (proxyRes) => {
-              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
-              proxyRes.pipe(res);
-            }
+            onProxyResponse
           )
         : http.request(
             {
@@ -103,20 +108,27 @@ export function ensureWizardBrowserProxy(): Promise<number> {
               path: parsed.toString(),
               headers,
             },
-            (proxyRes) => {
-              res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
-              proxyRes.pipe(res);
-            }
+            onProxyResponse
           );
+
+      proxyReq.setTimeout(30_000, () => {
+        proxyReq.destroy(new Error('Proxy request timeout'));
+      });
 
       proxyReq.on('error', () => {
         if (!res.headersSent) {
           res.writeHead(502);
+          res.end();
+        } else if (!res.destroyed) {
+          res.destroy();
         }
-        res.end();
       });
 
       req.on('error', () => proxyReq.destroy());
+      req.on('aborted', () => proxyReq.destroy());
+      res.on('close', () => {
+        if (!res.writableEnded) proxyReq.destroy();
+      });
       req.pipe(proxyReq);
     });
 
@@ -137,37 +149,161 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       const direct = upstream === null || isLoopbackHost(target.host);
 
       if (direct) {
-        const targetSocket = net.connect(target.port, target.host, () => {
+        let connected = false;
+        const targetSocket = net.connect(target.port, target.host);
+        trackRouterSocket(targetSocket);
+
+        const connectTimer = setTimeout(() => {
+          if (!connected) {
+            targetSocket.destroy();
+            if (!clientSocket.destroyed) {
+              clientSocket.end('HTTP/1.1 504 Gateway Timeout\r\n\r\n');
+            }
+          }
+        }, 20_000);
+
+        const clearConnectTimer = () => clearTimeout(connectTimer);
+
+        targetSocket.once('connect', () => {
+          connected = true;
+          clearConnectTimer();
+          if (clientSocket.destroyed) {
+            targetSocket.destroy();
+            return;
+          }
           clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
           if (head.length > 0) targetSocket.write(head);
           targetSocket.pipe(clientSocket);
           clientSocket.pipe(targetSocket);
         });
-        trackRouterSocket(targetSocket);
         targetSocket.on('error', () => {
-          if (!clientSocket.destroyed) {
+          clearConnectTimer();
+          if (!connected && !clientSocket.destroyed) {
             clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          } else {
+            clientSocket.destroy();
           }
         });
-        clientSocket.on('error', () => targetSocket.destroy());
-        clientSocket.on('close', () => targetSocket.destroy());
-        targetSocket.on('close', () => clientSocket.destroy());
+        clientSocket.on('error', () => {
+          clearConnectTimer();
+          targetSocket.destroy();
+        });
+        clientSocket.on('close', () => {
+          clearConnectTimer();
+          targetSocket.destroy();
+        });
+        targetSocket.on('close', () => {
+          clearConnectTimer();
+          clientSocket.destroy();
+        });
       } else {
-        const upstreamSocket = net.connect(upstream!, '127.0.0.1', () => {
-          upstreamSocket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+        const MAX_CONNECT_HEADER_BYTES = 16 * 1024;
+        let headerBuf: Buffer = Buffer.alloc(0);
+        let handshakeDone = false;
+
+        const upstreamSocket = net.connect(upstream!, '127.0.0.1');
+        trackRouterSocket(upstreamSocket);
+
+        const handshakeTimer = setTimeout(() => {
+          failClient('504 Gateway Timeout');
+        }, 20_000);
+
+        const cleanupHandshake = () => {
+          handshakeDone = true;
+          clearTimeout(handshakeTimer);
+        };
+
+        const failClient = (statusLine: string) => {
+          if (handshakeDone) return;
+          cleanupHandshake();
+          upstreamSocket.destroy();
+          if (!clientSocket.destroyed) {
+            clientSocket.end(`HTTP/1.1 ${statusLine}\r\n\r\n`);
+          }
+        };
+
+        const onUpstreamData = (chunk: Buffer) => {
+          if (handshakeDone) return;
+          headerBuf = Buffer.concat([headerBuf, chunk]);
+          const sepIdx = headerBuf.indexOf('\r\n\r\n');
+          if (sepIdx === -1) {
+            if (headerBuf.length > MAX_CONNECT_HEADER_BYTES) {
+              failClient('502 Bad Gateway');
+            }
+            return;
+          }
+          if (sepIdx > MAX_CONNECT_HEADER_BYTES) {
+            failClient('502 Bad Gateway');
+            return;
+          }
+
+          cleanupHandshake();
+          upstreamSocket.removeListener('data', onUpstreamData);
+
+          const headerPart = headerBuf.subarray(0, sepIdx).toString('latin1');
+          const leftover = headerBuf.subarray(sepIdx + 4);
+          headerBuf = Buffer.alloc(0);
+
+          const firstLine = headerPart.split('\r\n', 1)[0] || '';
+          const statusMatch = firstLine.match(/^HTTP\/\d\.\d\s+(\d{3})\b/i);
+          const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+
+          if (statusCode !== 200) {
+            if (!clientSocket.destroyed) {
+              if (statusCode >= 100 && statusCode <= 599) {
+                clientSocket.end(
+                  Buffer.concat([Buffer.from(`${headerPart}\r\n\r\n`, 'latin1'), leftover])
+                );
+              } else {
+                clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+              }
+            }
+            upstreamSocket.destroy();
+            return;
+          }
+
+          if (clientSocket.destroyed) {
+            upstreamSocket.destroy();
+            return;
+          }
+
+          clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (leftover.length > 0) clientSocket.write(leftover);
           if (head.length > 0) upstreamSocket.write(head);
           upstreamSocket.pipe(clientSocket);
           clientSocket.pipe(upstreamSocket);
-        });
-        trackRouterSocket(upstreamSocket);
-        upstreamSocket.on('error', () => {
-          if (!clientSocket.destroyed) {
-            clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        };
+
+        upstreamSocket.on('data', onUpstreamData);
+        upstreamSocket.once('connect', () => {
+          if (!handshakeDone && !upstreamSocket.destroyed) {
+            upstreamSocket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
           }
         });
-        clientSocket.on('error', () => upstreamSocket.destroy());
-        clientSocket.on('close', () => upstreamSocket.destroy());
-        upstreamSocket.on('close', () => clientSocket.destroy());
+        upstreamSocket.once('end', () => {
+          if (!handshakeDone) {
+            failClient('502 Bad Gateway');
+          }
+        });
+        upstreamSocket.on('error', () => {
+          if (!handshakeDone) {
+            failClient('502 Bad Gateway');
+          } else {
+            clientSocket.destroy();
+          }
+        });
+        clientSocket.on('error', () => {
+          cleanupHandshake();
+          upstreamSocket.destroy();
+        });
+        clientSocket.on('close', () => {
+          cleanupHandshake();
+          upstreamSocket.destroy();
+        });
+        upstreamSocket.on('close', () => {
+          cleanupHandshake();
+          clientSocket.destroy();
+        });
       }
     });
 

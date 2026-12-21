@@ -12,16 +12,34 @@ const browser = process.env.CHROME_BIN || ({
 })[process.platform];
 
 function setup() {
-  const state = {
-    nodes: [['192.0.2.1', 'Example']],
+  let state = {
+    nodes: [['192.0.2.1', 'Example'], ['192.0.2.3', 'Other']],
     mainDomain: 'pages.example.org',
     gcoreDomain: 'cdn.example.org',
     securePath: 'test',
   };
+  let status = { myVpnRunning: false };
+  let notifyProxyStatus;
+  window.nodeWrites = 0;
+  window.emitProxyStatus = next => notifyProxyStatus(status = next);
   window.vpnApi = {
     onLog: () => () => {},
-    onProxyStatus: () => () => {},
-    init: async () => ({ status: {}, oauthLoggedIn: true, state }),
+    onProxyStatus: callback => { notifyProxyStatus = callback; return () => {}; },
+    init: async () => ({
+      status, oauthLoggedIn: true, state,
+      activeProfileId: 'default', profiles: [{ id: 'default', label: 'Тестовый профиль', ready: true }],
+    }),
+    startMyVpn: async () => ({ ok: true, status: { myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true } }),
+    stopMyVpn: async () => ({ myVpnRunning: false }),
+    updateState: async patch => {
+      window.nodeWrites++;
+      state = { ...state, ...patch };
+      return state;
+    },
+    restoreState: async (nodes = state.nodes) => {
+      state = { ...state, nodes, gcoreDomain: 'restored.example.org' };
+      return { ok: true, state };
+    },
     testSub: async () => ({ ok: true, latencyMs: 42, lineCount: 1 }),
     probeNodes: async () => [{ ip: state.nodes[0][0], ok: true, latencyMs: 43 }],
     cfDeployBpb: () => new Promise(resolve => {
@@ -33,6 +51,8 @@ function setup() {
 async function checkRenderer() {
   const button = label => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label);
   const hasText = text => document.getElementById('root').textContent.includes(text);
+  const expectedWidth = new URLSearchParams(location.search).get('width');
+  if (expectedWidth && innerWidth !== Number(expectedWidth)) throw new Error('Unexpected viewport ' + innerWidth);
   async function waitFor(condition) {
     for (let i = 0; i < 100; i++) {
       if (condition()) return;
@@ -44,15 +64,45 @@ async function checkRenderer() {
     await waitFor(() => button(label)?.disabled === false);
     button(label).click();
   }
-  await waitFor(() => document.querySelectorAll('.step').length === 4);
-  document.querySelectorAll('.step')[3].click();
-  await click('Проверить подписку и IP напрямую');
+  await waitFor(() => document.querySelector('h1')?.textContent === 'Мой VPN');
+  if (!hasText('Тестовый профиль') || document.querySelector('.stepper')) {
+    throw new Error('Configured profile did not open its dashboard');
+  }
+  await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'));
+  await click('Проверить подключение');
+  await waitFor(() => hasText('42 мс'));
+  if (!hasText('Запустите VPN для проверки')) throw new Error('Proxy test not marked as skipped');
+  await click('Настройки и IP');
+  await waitFor(() => hasText('43 мс'));
+  const backup = button('Восстановить из копии');
+  backup.closest('details').querySelector('summary').click();
+  const restore = window.vpnApi.restoreState;
+  window.vpnApi.restoreState = async () => ({ ok: false, error: 'Ошибка копии' });
+  await click('Восстановить из копии');
+  await waitFor(() => hasText('Ошибка копии'));
+  if (!hasText('43 мс')) throw new Error('Failed restore cleared latency');
+  window.vpnApi.restoreState = restore;
+  await click('Восстановить из копии');
+  await waitFor(() => hasText('Конфигурация восстановлена'));
+  if (hasText('43 мс')) throw new Error('Old latency remained after restore');
+  await click('К подключению');
+  await waitFor(() => hasText('restored.example.org'));
+  if (hasText('42 мс')) throw new Error('Old subscription result remained after restore');
+  await click('Проверить подключение');
   await waitFor(() => hasText('42 мс'));
   await click('Настройки и IP');
   await waitFor(() => hasText('43 мс'));
-  const input = document.querySelector('input[aria-label="Новый Gcore IPv4"]');
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '192.0.2.2');
-  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const ipField = () => document.querySelector('input[aria-label="Новый Gcore IPv4"]');
+  function enterIp(ip) {
+    const input = ipField();
+    input.focus();
+    if (document.activeElement !== input || getComputedStyle(input).outlineStyle === 'none') {
+      throw new Error('IP input lacks visible focus');
+    }
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ip);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  enterIp('192.0.2.2');
   await waitFor(() => !button('Добавить').disabled);
   await click('Обновить воркер с этими IP');
   await waitFor(() => document.querySelector('tbody button').disabled);
@@ -60,9 +110,71 @@ async function checkRenderer() {
   window.finishDeploy();
   await waitFor(() => !document.querySelector('tbody button').disabled);
   if (hasText('43 мс')) throw new Error('Old latency remained visible');
-  await click('Подписка и запуск');
+  await click('К подключению');
   await waitFor(() => hasText('Ваша ссылка подписки'));
   if (hasText('42 мс')) throw new Error('Old subscription result remained visible');
+  await click('Настройки и IP');
+  const rows = () => document.querySelectorAll('tbody tr');
+  await waitFor(() => rows().length === 2);
+  const input = ipField();
+  rows()[1].querySelector('button').click();
+  await waitFor(() => rows().length === 1 && !button('Добавить').disabled);
+  const last = document.querySelector('tbody button');
+  if (!last.disabled || !hasText('сначала добавьте новый')) throw new Error('Last node removal not guarded');
+  last.click();
+  for (const invalid of ['192.168.001.001', '192.00.2.1', '192.0.2.256', '192.0.2']) {
+    enterIp(invalid);
+    await waitFor(() => input.getAttribute('aria-invalid') === 'false');
+    await click('Добавить');
+    await waitFor(() => input.getAttribute('aria-invalid') === 'true');
+    if (!hasText('без ведущих нулей') || input.value !== invalid || window.nodeWrites !== 1) {
+      throw new Error('Invalid IP handling failed for ' + invalid);
+    }
+  }
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw new Error('Settings overflow');
+  enterIp('192.0.2.255');
+  await click('Добавить');
+  await waitFor(() => rows().length === 2 && !last.disabled);
+  if (!hasText('192.0.2.255') || hasText('без ведущих нулей')) throw new Error('IP correction failed');
+  window.vpnApi.restoreState = () => restore([]);
+  button('Восстановить из копии').closest('details').querySelector('summary').click();
+  await click('Восстановить из копии');
+  await waitFor(() => rows().length === 0 && hasText('Добавьте IP-адрес Gcore'));
+  await click('К подключению');
+  await waitFor(() => button('Запустить мой VPN')?.disabled && button('Запустить Telegram SOCKS5')?.disabled);
+  await click('Настройки и IP');
+  await waitFor(() => ipField());
+  enterIp('192.0.2.1');
+  await click('Добавить');
+  await waitFor(() => rows().length === 1);
+  await click('К подключению');
+  await waitFor(() => button('Запустить мой VPN')?.disabled === false && button('Запустить Telegram SOCKS5')?.disabled === false);
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw new Error('Dashboard overflow');
+
+  const start = button('Запустить мой VPN');
+  start.focus();
+  if (document.activeElement !== start || getComputedStyle(start).outlineStyle === 'none') throw new Error('VPN button lacks visible focus');
+  await click('Запустить мой VPN');
+  await waitFor(() => hasText('Локальный прокси подключён'));
+  window.vpnApi.diagnoseMyVpn = () => new Promise(resolve => {
+    window.finishProxyCheck = resolve;
+  });
+  window.vpnApi.probeNodes = async () => { throw new Error('IPC failed'); };
+  await click('Проверить подключение');
+  await waitFor(() => button('Проверить подключение').getAttribute('aria-busy') === 'true');
+  window.finishProxyCheck({ ok: false, error: 'Таймаут подключения' });
+  await waitFor(() => hasText('42 мс') && hasText('Не удалось проверить узлы') && hasText('Таймаут подключения'));
+  window.vpnApi.diagnoseMyVpn = async () => ({ ok: true, latencyMs: 66 });
+  await click('Проверить подключение');
+  await waitFor(() => hasText('Ответ получен · 66 мс'));
+  window.emitProxyStatus({ myVpnRunning: false, reconnecting: true });
+  await waitFor(() => hasText('Переподключение') && !hasText('66 мс'));
+  await click('Отменить переподключение');
+  await waitFor(() => hasText('VPN выключен'));
+  await click('К мастеру');
+  await waitFor(() => document.querySelectorAll('.step').length === 4);
+  document.querySelectorAll('.step')[3].click();
+  await waitFor(() => document.querySelector('h1')?.textContent === 'Мой VPN');
 }
 
 const dir = path.resolve('node_modules/.cache/vpn-builder-ui-test');
@@ -76,14 +188,23 @@ buildSync({
 });
 const file = path.join(dir, 'test.html');
 fs.writeFileSync(file, [
-  '<!doctype html><meta charset="utf-8"><div id="root"></div>',
+  '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="ui.css"><div id="root"></div>',
   '<script>(' + setup + ')()</script><script src="ui.js"></script>',
-  '<script>(' + checkRenderer + ')().then(() => document.title = "PASS", error => document.title = error.message)</script>',
+  '<script>(' + checkRenderer + ')().then(() => report("PASS"), error => report(error.message));',
+  'function report(result) { document.title = result; if (parent !== window) parent.postMessage(result, "*"); }</script>',
 ].join('\n'));
-const html = execFileSync(browser, [
-  '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
-  '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=5000', '--dump-dom',
-  pathToFileURL(file).href,
-], { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
-assert.equal(html.match(/<title>(.*?)<\/title>/)?.[1], 'PASS');
-console.log('PASS: node edits locked during publish, previous test results cleared');
+const phone = path.join(dir, 'phone.html');
+fs.writeFileSync(phone, [
+  '<!doctype html><meta charset="utf-8"><title>Pending</title>',
+  '<script>addEventListener("message", event => { if (event.source === frames[0]) document.title = event.data; });</script>',
+  '<iframe title="Phone viewport" width="390" height="800" src="test.html?width=390"></iframe>',
+].join('\n'));
+for (const width of [390, 780, 1280]) {
+  const html = execFileSync(browser, [
+    '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+    '--window-size=' + Math.max(width, 780) + ',900', '--user-data-dir=' + path.join(dir, 'profile'),
+    '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
+  ], { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(html.match(/<title>(.*?)<\/title>/)?.[1], 'PASS');
+  console.log('PASS at ' + width + 'px: VPN dashboard, diagnostics, restore, publish and node editing');
+}

@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 interface WinProxyBackup {
   proxyEnable: number;
   proxyServer: string;
+  appliedServer?: string;
 }
 
 interface MacServiceBackup {
@@ -59,6 +60,81 @@ function getBackupMarkerPath(): string {
   return path.join(app.getPath('userData'), 'sysproxy-backup.json');
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidWinBackup(value: unknown): value is WinProxyBackup {
+  return (
+    isRecord(value) &&
+    typeof value.proxyEnable === 'number' &&
+    Number.isFinite(value.proxyEnable) &&
+    typeof value.proxyServer === 'string' &&
+    (value.appliedServer === undefined || typeof value.appliedServer === 'string')
+  );
+}
+
+function isValidMacBackups(value: unknown): value is MacServiceBackup[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        isRecord(item) &&
+        typeof item.service === 'string' &&
+        typeof item.webEnabled === 'boolean' &&
+        typeof item.webServer === 'string' &&
+        typeof item.webPort === 'string' &&
+        typeof item.secureEnabled === 'boolean' &&
+        typeof item.secureServer === 'string' &&
+        typeof item.securePort === 'string' &&
+        typeof item.socksEnabled === 'boolean' &&
+        typeof item.socksServer === 'string' &&
+        typeof item.socksPort === 'string'
+    )
+  );
+}
+
+function isValidLinuxBackup(value: unknown): value is LinuxProxyBackup {
+  if (!isRecord(value)) return false;
+  if (value.backend === 'gnome') {
+    return (
+      typeof value.mode === 'string' &&
+      typeof value.httpHost === 'string' &&
+      typeof value.httpPort === 'string' &&
+      typeof value.httpsHost === 'string' &&
+      typeof value.httpsPort === 'string' &&
+      typeof value.socksHost === 'string' &&
+      typeof value.socksPort === 'string'
+    );
+  }
+  if (value.backend === 'kde') {
+    return (
+      (value.writeCmd === 'kwriteconfig5' || value.writeCmd === 'kwriteconfig6') &&
+      typeof value.proxyType === 'string' &&
+      typeof value.httpProxy === 'string' &&
+      typeof value.httpsProxy === 'string' &&
+      typeof value.socksProxy === 'string'
+    );
+  }
+  return false;
+}
+
+function quarantineCorruptBackup(file: string): void {
+  const corruptPath = path.join(
+    path.dirname(file),
+    `sysproxy-backup.corrupt.${Date.now()}.json`
+  );
+  try {
+    fs.renameSync(file, corruptPath);
+  } catch {
+    try {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    } catch {
+      // Best-effort cleanup so enable() is not permanently blocked.
+    }
+  }
+}
+
 export class SystemProxyManager {
   private winBackup: WinProxyBackup | null = null;
   private macBackups: MacServiceBackup[] | null = null;
@@ -105,12 +181,29 @@ export class SystemProxyManager {
   async recoverIfDirty(): Promise<boolean> {
     const file = getBackupMarkerPath();
     if (!fs.existsSync(file)) return false;
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as PersistedProxyBackup;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      quarantineCorruptBackup(file);
+      return false;
+    }
+    if (!isRecord(raw) || typeof raw.platform !== 'string') {
+      quarantineCorruptBackup(file);
+      return false;
+    }
+    const parsed = raw as unknown as PersistedProxyBackup;
     if (parsed.platform !== process.platform) return false;
-    if (process.platform === 'win32' && parsed.winBackup) this.winBackup = parsed.winBackup;
-    if (process.platform === 'darwin' && parsed.macBackups) this.macBackups = parsed.macBackups;
-    if (process.platform === 'linux' && parsed.linuxBackup) this.linuxBackup = parsed.linuxBackup;
-    if (!this.hasBackup()) throw new Error('Не удалось прочитать копию настроек прокси.');
+    if (process.platform === 'win32' && isValidWinBackup(raw.winBackup)) {
+      this.winBackup = raw.winBackup;
+    } else if (process.platform === 'darwin' && isValidMacBackups(raw.macBackups)) {
+      this.macBackups = raw.macBackups;
+    } else if (process.platform === 'linux' && isValidLinuxBackup(raw.linuxBackup)) {
+      this.linuxBackup = raw.linuxBackup;
+    } else {
+      quarantineCorruptBackup(file);
+      return false;
+    }
     await this.restore();
     return true;
   }
@@ -176,13 +269,17 @@ export class SystemProxyManager {
   }
 
   private async enableWindows(port: number): Promise<void> {
+    const appliedServer = `127.0.0.1:${port}`;
     if (!this.winBackup) {
-      this.winBackup = await this.readWindowsProxy();
+      this.winBackup = { ...(await this.readWindowsProxy()), appliedServer };
+      this.persistBackup();
+    } else if (this.winBackup.appliedServer !== appliedServer) {
+      this.winBackup = { ...this.winBackup, appliedServer };
       this.persistBackup();
     }
     await execFileAsync(
       'reg',
-      ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', `127.0.0.1:${port}`, '/f'],
+      ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', appliedServer, '/f'],
       { windowsHide: true }
     );
     await execFileAsync(
@@ -197,6 +294,19 @@ export class SystemProxyManager {
   private async disableWindows(): Promise<void> {
     const backup = this.winBackup;
     if (!backup) return;
+    if (backup.appliedServer) {
+      const current = await this.readWindowsProxy().catch(() => null);
+      // If a third-party app replaced our proxy with another server while VPN Builder ran,
+      // do not clobber that app's active proxy settings.
+      if (
+        current &&
+        current.proxyServer &&
+        current.proxyServer !== backup.appliedServer &&
+        current.proxyServer !== backup.proxyServer
+      ) {
+        return;
+      }
+    }
     const targetEnable = String(backup.proxyEnable);
     await execFileAsync(
       'reg',

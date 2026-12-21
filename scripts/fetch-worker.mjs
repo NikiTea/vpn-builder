@@ -55,8 +55,8 @@ async function main() {
     if (process.platform === 'win32') {
       execFileSync(
         'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -Force -Path '${zipPath}' -DestinationPath '${tmpDir}'`],
-        { stdio: 'inherit' }
+        ['-NoProfile', '-Command', 'Expand-Archive -Force -LiteralPath $env:VPN_ZIP_PATH -DestinationPath $env:VPN_ZIP_DEST'],
+        { stdio: 'inherit', env: { ...process.env, VPN_ZIP_PATH: zipPath, VPN_ZIP_DEST: tmpDir } }
       );
     } else {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });

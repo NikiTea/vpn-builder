@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import type net from 'node:net';
 import tls from 'node:tls';
 
 const GCORE_API_BASE = 'https://api.gcore.com';
@@ -49,11 +50,44 @@ function requestViaOptionalProxy(
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let tlsTimer: NodeJS.Timeout | null = null;
+    let proxyReq: http.ClientRequest | null = null;
+    let activeReq: http.ClientRequest | null = null;
+    let rawSocket: net.Socket | null = null;
+    let tlsSocket: tls.TLSSocket | null = null;
+
+    const cleanup = () => {
+      if (tlsTimer) {
+        clearTimeout(tlsTimer);
+        tlsTimer = null;
+      }
+      if (activeReq && !activeReq.destroyed) activeReq.destroy();
+      if (proxyReq && !proxyReq.destroyed) proxyReq.destroy();
+      if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+      if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
+    };
+
+    const settleResolve = (value: { status: number; body: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const settleReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
     const finishReq = (req: http.ClientRequest) => {
+      activeReq = req;
       req.setTimeout(25_000, () => {
-        req.destroy(new Error('Таймаут запроса к Gcore API (25 сек)'));
+        settleReject(new Error('Таймаут запроса к Gcore API (25 сек)'));
       });
-      req.on('error', reject);
+      req.on('error', settleReject);
       if (body !== undefined) req.write(body);
       req.end();
     };
@@ -61,8 +95,9 @@ function requestViaOptionalProxy(
     const onResponse = (res: http.IncomingMessage) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('error', settleReject);
       res.on('end', () => {
-        resolve({
+        settleResolve({
           status: res.statusCode || 0,
           body: Buffer.concat(chunks).toString('utf8'),
         });
@@ -84,26 +119,46 @@ function requestViaOptionalProxy(
       return;
     }
 
-    const proxyReq = http.request({
+    proxyReq = http.request({
       host: '127.0.0.1',
       port: bootstrapPort,
       method: 'CONNECT',
       path: `${parsed.hostname}:${parsed.port || 443}`,
     });
     proxyReq.setTimeout(20_000, () => {
-      proxyReq.destroy(new Error('Таймаут подключения к Gcore API через прокси'));
+      settleReject(new Error('Таймаут подключения к Gcore API через прокси'));
     });
-    proxyReq.on('error', reject);
+    proxyReq.on('error', settleReject);
     proxyReq.on('connect', (res, socket) => {
-      if (res.statusCode !== 200) {
+      proxyReq?.setTimeout(0);
+      rawSocket = socket;
+      socket.on('error', settleReject);
+      if (settled) {
         socket.destroy();
-        reject(new Error(`Прокси отклонил соединение к Gcore API (HTTP ${res.statusCode})`));
         return;
       }
-      const tlsSocket = tls.connect({
+      if (res.statusCode !== 200) {
+        settleReject(new Error(`Прокси отклонил соединение к Gcore API (HTTP ${res.statusCode})`));
+        return;
+      }
+
+      tlsTimer = setTimeout(() => {
+        settleReject(new Error('Таймаут TLS-рукопожатия с Gcore API через прокси (20 сек)'));
+      }, 20_000);
+
+      tlsSocket = tls.connect({
         socket,
         servername: parsed.hostname,
       });
+      tlsSocket.once('secureConnect', () => {
+        if (tlsTimer) {
+          clearTimeout(tlsTimer);
+          tlsTimer = null;
+        }
+      });
+      tlsSocket.on('error', settleReject);
+
+      const currentTlsSocket = tlsSocket;
       const req = https.request(
         {
           hostname: parsed.hostname,
@@ -111,7 +166,8 @@ function requestViaOptionalProxy(
           path: `${parsed.pathname}${parsed.search}`,
           method,
           headers: reqHeaders,
-          createConnection: () => tlsSocket,
+          agent: false,
+          createConnection: () => currentTlsSocket,
         },
         onResponse
       );

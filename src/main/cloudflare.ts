@@ -194,7 +194,7 @@ function runWranglerOnce(
 
 function isNetworkError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|TLS|network|timeout|aborted|403/i.test(
+  return /fetch failed|ECONN[A-Z]*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|TLS|network|timeout|aborted|\b(?:error\s*1020|blocked by cloudflare)\b/i.test(
     msg
   );
 }
@@ -275,7 +275,7 @@ export function startWranglerOAuthLogin(
 
     child.on('error', (err) => {
       clearTimeout(timer);
-      activeLoginProc = null;
+      if (activeLoginProc === child) activeLoginProc = null;
       if (!settled) {
         settled = true;
         reject(err);
@@ -284,7 +284,7 @@ export function startWranglerOAuthLogin(
 
     child.on('exit', (code) => {
       clearTimeout(timer);
-      activeLoginProc = null;
+      if (activeLoginProc === child) activeLoginProc = null;
       if (settled) return;
       settled = true;
       if (code === 0) {
@@ -311,10 +311,17 @@ function httpsOverHttpProxy<T>(
     const parsed = new URL(targetUrl);
     const targetPort = Number(parsed.port) || 443;
     let settled = false;
+    let tlsTimer: NodeJS.Timeout | null = null;
+    let activeReq: http.ClientRequest | null = null;
     let rawSocket: import('node:net').Socket | null = null;
     let tlsSock: tls.TLSSocket | null = null;
 
     const cleanupSockets = () => {
+      if (tlsTimer) {
+        clearTimeout(tlsTimer);
+        tlsTimer = null;
+      }
+      if (activeReq && !activeReq.destroyed) activeReq.destroy();
       if (tlsSock && !tlsSock.destroyed) tlsSock.destroy();
       if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
     };
@@ -342,6 +349,7 @@ function httpsOverHttpProxy<T>(
     });
 
     connectReq.on('connect', (res, socket) => {
+      connectReq.setTimeout(0);
       rawSocket = socket;
       if (res.statusCode !== 200) {
         finishReject(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
@@ -349,7 +357,7 @@ function httpsOverHttpProxy<T>(
       }
       socket.on('error', (err) => finishReject(err));
 
-      const tlsTimer = setTimeout(() => {
+      tlsTimer = setTimeout(() => {
         finishReject(new Error('Proxy TLS handshake timeout'));
       }, 20_000);
 
@@ -357,9 +365,13 @@ function httpsOverHttpProxy<T>(
         socket,
         servername: parsed.hostname,
       });
-      tlsSock.once('secureConnect', () => clearTimeout(tlsTimer));
+      tlsSock.once('secureConnect', () => {
+        if (tlsTimer) {
+          clearTimeout(tlsTimer);
+          tlsTimer = null;
+        }
+      });
       tlsSock.on('error', (err) => {
-        clearTimeout(tlsTimer);
         finishReject(err);
       });
 
@@ -379,11 +391,9 @@ function httpsOverHttpProxy<T>(
           const chunks: Buffer[] = [];
           resp.on('data', (c: Buffer) => chunks.push(c));
           resp.on('error', (err) => {
-            clearTimeout(tlsTimer);
             finishReject(err);
           });
           resp.on('end', () => {
-            clearTimeout(tlsTimer);
             const raw = Buffer.concat(chunks).toString('utf8');
             let data: CfApiResponse<T>['data'] = null;
             try {
@@ -396,12 +406,11 @@ function httpsOverHttpProxy<T>(
           });
         }
       );
+      activeReq = req;
       req.on('error', (err) => {
-        clearTimeout(tlsTimer);
         finishReject(err);
       });
       req.on('timeout', () => {
-        clearTimeout(tlsTimer);
         req.destroy(new Error('Cloudflare API request timeout'));
       });
       if (bodyStr !== undefined) {
