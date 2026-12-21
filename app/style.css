@@ -115,6 +115,24 @@ select{padding:7px 10px;min-height:44px;border:1px solid #637797;border-radius:8
 .checksum div{display:flex;align-items:center;gap:12px}
 .checksum code{overflow-wrap:anywhere;font-size:13px;color:var(--secondary);user-select:all;min-width:0}
 .checksum span{color:var(--accent);font-size:14px}
+.verify{padding:5px 0;border-bottom:1px solid #37465f;color:var(--secondary);font-size:14px}
+.verify summary,.verify button,.verify strong,.verdict p{display:flex;align-items:center;gap:8px}
+.verify summary{min-height:44px;color:var(--accent);font-weight:700;line-height:1.45}
+.verify summary::-webkit-details-marker{display:none}
+.verify summary:hover{color:white}
+.verify summary svg:last-child{margin-left:auto}
+.verify[open] summary svg:last-child{transform:rotate(180deg)}
+.verify[open]{padding-bottom:16px}
+.verify button{background:#1b2c47;border:1px solid #718cb8;color:var(--text);border-radius:10px;padding:8px 14px;min-height:44px;margin-top:12px;font-weight:650}
+.verify button:hover{background:#273e61;border-color:var(--accent)}
+.verify button:active{background:#16263e}
+.verify progress{accent-color:var(--accent);height:8px;width:100%;margin-top:8px}
+.verdict:not(:empty){margin-top:12px}
+.verdict p,.verify strong{align-items:flex-start}
+.verdict svg{margin-top:2px}
+.verdict strong{color:#8ce4c5}
+.verdict code{display:block;color:var(--text);font-size:13px;margin:6px 0;overflow-wrap:anywhere}
+.verdict:is(.size,.mismatch,.error){color:#ffcbad}
 .gallery{width:min(94vw,960px);background:#101115}
 .gallery header, .controls{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;gap:12px;background:var(--surface)}
 .gallery h2{font-size:clamp(16px,1.8vw,22px)}

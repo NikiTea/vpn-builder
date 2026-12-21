@@ -1,6 +1,6 @@
 import test,{before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile,mkdir} from 'node:fs/promises';
+import {readFile,mkdir,open as openFile,unlink} from 'node:fs/promises';
 import {AxeBuilder} from '@axe-core/playwright';
 import {testSite} from './local.mjs';
 
@@ -47,6 +47,67 @@ async function open(locale,width=1280) {
   return {page,errors};
 }
 for(const locale of ['ru','en']){
+  test(locale+' local file checks, recovery, cancellation and feedback',async()=>{
+    const {page,errors}=await open(locale,locale==='ru'?320:1280);
+    const bogus='.work/size-only-'+locale+'-'+process.pid+'.testdata';
+    const target=assets.find(file=>file.name.includes('Portable'));
+    const handle=await openFile(bogus,'wx');
+    try{
+      await handle.truncate(target.size);
+    }finally{await handle.close()}
+    try{
+      await page.locator('.download').click();
+      const dialog=page.locator('dialog.downloads');
+      const verify=dialog.locator('.verify');
+      const input=verify.locator('input');
+      await verify.locator('summary').focus();
+      await page.keyboard.press('Enter');
+      await verify.locator('button').waitFor();
+      await page.keyboard.press('Tab');
+      assert.equal(await verify.locator('button:focus-visible').count(),1);
+      assert.equal(await dialog.locator('a[href$="/discussions/1"]').getAttribute('href'),
+        'https://github.com/NikiTea/vpn-builder/discussions/1');
+      const requests=[];
+      page.on('request',req=>requests.push(req.url()));
+      await page.context().setOffline(true);
+      await input.setInputFiles({name:'partial.testdata',mimeType:'application/octet-stream',buffer:Buffer.from('incomplete')});
+      await verify.locator('.size').waitFor();
+      assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth));
+      // Simulate a file removed after the picker closed. Restore the original reader immediately.
+      await page.evaluate(()=>{
+        const read=Blob.prototype.arrayBuffer;
+        Blob.prototype.arrayBuffer=function(){
+          Blob.prototype.arrayBuffer=read;
+          return Promise.reject(new DOMException('Unavailable','NotReadableError'));
+        };
+      });
+      await input.setInputFiles(bogus);
+      await verify.locator('.error').waitFor();
+      await input.setInputFiles(bogus);
+      await verify.locator('.running').waitFor();
+      await verify.locator('button').click();
+      await verify.locator('.stopped').waitFor();
+      await input.setInputFiles(bogus);
+      await verify.locator('.mismatch').waitFor({timeout:30000});
+      assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth));
+      assert.equal(await input.evaluate(el=>el.files.length),0);
+      if(process.env.PORTABLE_TEST_FILE){
+        await input.setInputFiles(process.env.PORTABLE_TEST_FILE);
+        await verify.locator('.match').waitFor({timeout:30000});
+        assert.equal(await verify.locator('code').innerText(),target.name);
+        await verify.locator('code').scrollIntoViewIfNeeded();
+        await page.screenshot({path:'.work/'+locale+'-checked.png'});
+        assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth));
+      }
+      assert.deepEqual(requests,[]);
+      await page.context().setOffline(false);
+      await clean(page);
+      await page.keyboard.press('Escape');
+      await page.locator('.download').click();
+      await verify.locator('.idle').waitFor({state:'attached'});
+      assert.deepEqual(errors,[]);
+    }finally{await page.context().close(); await unlink(bogus)}
+  });
   test(locale+' profile guide on phone and desktop',async()=>{
     const {page,errors}=await open(locale,390);
     try{

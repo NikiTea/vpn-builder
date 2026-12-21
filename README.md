@@ -16,6 +16,10 @@ npm test
 
 The browser tests run against a local copy and check links without downloading binaries. The site has no third-party analytics. Font files are bundled in the export.
 
+The download dialog checks file size against the current release and then computes SHA-256 locally in 1 MiB chunks. It matches the digest against the complete release manifest, even when the file has been renamed. A match does not establish who signed a binary. The verifier sends no file contents, names, digests or results to a server. First-launch feedback is optional and opens a public GitHub discussion.
+
+For a successful match test, set `PORTABLE_TEST_FILE` to an absolute path to the exact Windows Portable artifact from the release build before running `npm test`. The test reads the file without executing it. Both languages also run offline tests for incomplete files, same-size mismatches and cancellation.
+
 ## Updating a release
 
 1. Run `node tools/release.mjs` to refresh the pinned release metadata from GitHub. Inspect the changed file names, sizes and checksums. Update the package mapping in `lib/product.ts` if needed.

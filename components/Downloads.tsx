@@ -2,8 +2,9 @@
 import {useRef,useState} from 'react';
 import {Download, X, ArrowUpRight, Copy, Check} from 'lucide-react';
 import {motion,useReducedMotion} from 'framer-motion';
-import {systems,formats,localOS,getChoices,version,repo,latest,type Lang,type Format,type System} from '@/lib/product';
+import {systems,formats,localOS,getChoices,version,repo,latest,feedback,type Lang,type Format,type System} from '@/lib/product';
 import {content} from '@/lib/text';
+import {VerifyFile} from './VerifyFile';
 
 function Checksum({sha,lang}:{sha:string;lang:Lang}){
   const [message,setMessage]=useState('');
@@ -65,10 +66,12 @@ export function Downloads({lang}:{lang:Lang}){
             <Checksum sha={file.sha} lang={lang}/>
           </li>)}
         </ul>
-        <div className="flex flex-wrap justify-between gap-2 pt-4">
+        <VerifyFile lang={lang}/>
+        <div className="flex flex-wrap justify-between gap-x-3 pt-2">
           <a className="inline-link" href={repo+'/releases'}>{t.all}<ArrowUpRight size={16}/></a>
           <a className="inline-link" href={repo+'/blob/main/SECURITY.md'}>{t.safety}<ArrowUpRight size={16}/></a>
         </div>
+        <a className="inline-link" href={feedback}>{ru?'Отзыв о запуске на GitHub':'Share launch feedback on GitHub'}<ArrowUpRight size={16}/></a>
       </div>
     </dialog>
   </>

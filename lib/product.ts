@@ -6,6 +6,7 @@ export const site = 'https://nikitea.github.io/vpn-builder/';
 export const path = '/vpn-builder/';
 export const version = release.version;
 export const latest = repo + '/releases/latest';
+export const feedback = repo + '/discussions/1';
 export const tag = repo + '/releases/tag/v' + version;
 export type Lang = 'ru' | 'en';
 export const systems = ['Windows', 'macOS', 'Linux'] as const;
