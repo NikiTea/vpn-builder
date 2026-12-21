@@ -1,72 +1,72 @@
 # VPN Builder
 
-Десктопное приложение для **Windows 10/11**, **macOS** (Apple Silicon & Intel) и **Linux** (все дистрибутивы, x64 & arm64), которое за 4 шага помогает развернуть **собственный бесплатный личный VPN** на базе **Cloudflare Pages (BPB Worker Panel v5.1.1)** + **Gcore Free CDN** (обход 16 КБ-ограничения Cloudflare без аренды VPS и без привязки банковской карты).
+[English](README.en.md) · [Скачать последнюю версию](https://github.com/NikiTea/vpn-builder/releases/latest) · [Настройка вручную](https://github.com/NikiTea/cloudflare-vpn)
+
+Мастер для Windows, macOS и Linux помогает развернуть BPB Worker Panel в вашем аккаунте Cloudflare Pages, настроить Gcore CDN и получить QR-код для телефона. Арендовать VPS не нужно. Понадобятся аккаунты Cloudflare и Gcore. Доступность и лимиты тарифов зависят от провайдеров.
+
+**В версии 1.2.1** можно хранить несколько профилей с отдельными настройками и переключаться между ними. Одновременно работает один профиль. Встроенный клиент использует системный HTTP/SOCKS-прокси. Приложения, игнорирующие настройки прокси, могут подключаться напрямую.
+
+| Система | Скачать 1.2.1 |
+| --- | --- |
+| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-Setup-1.2.1.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-Portable-1.2.1.exe) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.tar.gz) |
+
+Сборка для macOS не подписана сертификатом Apple Developer. Перед запуском ознакомьтесь с [ограничениями и рекомендациями по безопасности](SECURITY.md).
 
 ## Возможности
 
-- **4 простых шага без лишних доменов и NS:**
+- **4 простых шага для настройки:**
   1. **Cloudflare OAuth** — вход в собственный аккаунт Cloudflare через официальный Wrangler OAuth (с автообновлением токена).
   2. **Автодеплой BPB (1 кнопка)** — автоматическое создание KV-хранилища, проекта Cloudflare Pages (`*.pages.dev`), генерация уникальных ключей (`UUID`, `Trojan`, `securePath`) и загрузка воркера.
   3. **Gcore Free CDN** — пошаговая инструкция со скриншотами (создание ресурса с Origin = `*.pages.dev`, `HTTPS`, `WebSockets`, `Host header` и отключение антибота `WAAP`).
   4. **Готовая подписка и запуск** — ссылка подписки + QR-код для **Happ / Hiddify / v2rayN / v2rayNG / Nekoray**, проверка задержки Gcore IP напрямую, кнопка быстрого запуска личного VPN и встроенный **SOCKS5-прокси для Telegram** (в том числе по домашней Wi-Fi сети для телефона).
 - **Изолированный браузер для регистрации:** все сайты открываются в отдельном чистом профиле Chrome / Chromium / Edge / Brave / Vivaldi (`--lang=en-US`), не затрагивая основной браузер.
 
-## Скачать готовую сборку
+## Установка в Linux
 
-Перейдите в раздел **[Releases](../../releases)**:
-
-### Windows 10/11 (x64)
-- `VPN-Builder-Setup-1.1.0.exe` — классический установщик
-- `VPN-Builder-Portable-1.1.0.exe` — портативная версия (без установки)
-
-### macOS (Apple Silicon / Intel)
-- `VPN-Builder-1.1.0-arm64.dmg` — для чипов M1/M2/M3/M4
-- `VPN-Builder-1.1.0-x64.dmg` — для Intel Mac
-
-> **Примечание для macOS:** сборка не подписана платным сертификатом Apple Developer. Если при первом запуске macOS напишет, что приложение повреждено или от неизвестного разработчика, перетащите `VPN Builder.app` в `/Applications` и выполните в Терминале:
-> ```bash
-> xattr -cr "/Applications/VPN Builder.app"
-> ```
-
-### Linux (все дистрибутивы, x64 и arm64)
 
 Доступны сборки для архитектуры **x64** (обычные ПК/ноутбуки) и **arm64** (ARM-ноутбуки, Raspberry Pi, серверы):
 
 - **Универсальный формат для любого дистрибутива (AppImage):**
-  - `VPN-Builder-1.1.0-x64.AppImage` / `VPN-Builder-1.1.0-arm64.AppImage`
+  - `VPN-Builder-1.2.1-x86_64.AppImage` / `VPN-Builder-1.2.1-arm64.AppImage`
   ```bash
-  chmod +x VPN-Builder-1.1.0-x64.AppImage
-  ./VPN-Builder-1.1.0-x64.AppImage
+  chmod +x VPN-Builder-1.2.1-x86_64.AppImage
+  ./VPN-Builder-1.2.1-x86_64.AppImage
   ```
   > На Ubuntu 22.04/24.04 для запуска AppImage может потребоваться `sudo apt install libfuse2` (или запуск с `--appimage-extract-and-run`). Если система ограничивает user namespaces, добавьте флаг `--no-sandbox`.
 
 - **Debian / Ubuntu / Linux Mint / Pop!_OS / Kali (`.deb`):**
-  - `VPN-Builder-1.1.0-x64.deb` / `VPN-Builder-1.1.0-arm64.deb`
+  - `VPN-Builder-1.2.1-amd64.deb` / `VPN-Builder-1.2.1-arm64.deb`
   ```bash
-  sudo apt install ./VPN-Builder-1.1.0-x64.deb
+  sudo apt install ./VPN-Builder-1.2.1-amd64.deb
   ```
 
 - **Fedora / RHEL / CentOS / Rocky / AlmaLinux / openSUSE (`.rpm`):**
-  - `VPN-Builder-1.1.0-x64.rpm` / `VPN-Builder-1.1.0-arm64.rpm`
+  - `VPN-Builder-1.2.1-x86_64.rpm` / `VPN-Builder-1.2.1-aarch64.rpm`
   ```bash
   # Fedora / RHEL / Rocky
-  sudo dnf install ./VPN-Builder-1.1.0-x64.rpm
+  sudo dnf install ./VPN-Builder-1.2.1-x86_64.rpm
 
   # openSUSE
-  sudo zypper install ./VPN-Builder-1.1.0-x64.rpm
+  sudo zypper install ./VPN-Builder-1.2.1-x86_64.rpm
   ```
 
 - **Arch Linux / Manjaro / EndeavourOS / CachyOS (`.pacman`):**
-  - `VPN-Builder-1.1.0-x64.pacman` / `VPN-Builder-1.1.0-arm64.pacman`
+  - `VPN-Builder-1.2.1-x64.pacman` / `VPN-Builder-1.2.1-aarch64.pacman`
   ```bash
-  sudo pacman -U VPN-Builder-1.1.0-x64.pacman
+  sudo pacman -U VPN-Builder-1.2.1-x64.pacman
   ```
 
 - **Любой другой дистрибутив (Gentoo, NixOS, Void, Slackware и др. — `.tar.gz`):**
-  - `VPN-Builder-1.1.0-x64.tar.gz` / `VPN-Builder-1.1.0-arm64.tar.gz`
+  - `VPN-Builder-1.2.1-x64.tar.gz` / `VPN-Builder-1.2.1-arm64.tar.gz`
   ```bash
-  tar -xzf VPN-Builder-1.1.0-x64.tar.gz
-  cd VPN-Builder-1.1.0-x64
+  tar -xzf VPN-Builder-1.2.1-x64.tar.gz
+  cd VPN-Builder-1.2.1-x64
   ./vpn-builder
   ```
 
