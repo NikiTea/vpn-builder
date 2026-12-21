@@ -47,6 +47,26 @@ async function open(locale,width=1280) {
   return {page,errors};
 }
 for(const locale of ['ru','en']){
+  test(locale+' profile guide on phone and desktop',async()=>{
+    const {page,errors}=await open(locale,390);
+    try{
+      await page.locator('#faq a[href$="profiles/"]').click();
+      await page.waitForLoadState('networkidle');
+      const base=locale==='ru'?'':'en/';
+      assert.equal(page.url(),server.root+base+'profiles/');
+      assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'),'https://nikitea.github.io/vpn-builder/'+base+'profiles/');
+      await clean(page);
+      for(const width of [320,390,640,768,940,1280]){
+        await page.setViewportSize({width,height:840});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Profile guide at '+width);
+        if([390,1280].includes(width))await page.screenshot({path:'.work/'+locale+'-profiles-'+width+'.png'});
+      }
+      await page.locator('.download').click();
+      await page.locator('.downloads').waitFor({state:'visible'});
+      await page.keyboard.press('Escape');
+      assert.deepEqual(errors,[]);
+    }finally{await page.context().close()}
+  });
   test(locale+' navigation, keyboards and all release assets',async()=>{
     const {page,errors}=await open(locale);
     try{
