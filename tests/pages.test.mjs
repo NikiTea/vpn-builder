@@ -21,6 +21,10 @@ test('static links, social images and download without JavaScript',async()=>{
       assert.equal(pic.readUInt32BE(16),1200);
       assert.equal(pic.readUInt32BE(20),630);
       assert.ok((await readFile('out/notices.txt','utf8')).includes('Manrope'));
+      await page.goto(server.root+suffix+'verify/');
+      assert.equal(await page.locator('.check-intro .verify').isVisible(),false);
+      assert.equal(await page.locator('.terminal dd code').count(),3);
+      assert.equal(await page.locator('.download').getAttribute('href'),'https://github.com/NikiTea/vpn-builder/releases/latest');
     }
   }finally{await page.close()}
 });
@@ -47,6 +51,44 @@ async function open(locale,width=1280) {
   return {page,errors};
 }
 for(const locale of ['ru','en']){
+  test(locale+' verification guide, movie and manual commands',async()=>{
+    const {page,errors}=await open(locale,390);
+    try{
+      await page.locator('#faq a[href$="verify/"]').click();
+      await page.waitForLoadState('networkidle');
+      const base=locale==='ru'?'':'en/';
+      assert.equal(page.url(),server.root+base+'verify/');
+      assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),'https://nikitea.github.io/vpn-builder/'+base+'verify/');
+      await clean(page);
+      for(const size of [320,360,390,640,768,850,940,1024,1280,1920]){
+        await page.setViewportSize({width:size,height:900});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Overflow at '+size);
+        if([390,1280].includes(size))await page.screenshot({path:'.work/'+locale+'-verify-'+size+'.png'});
+      }
+      const main=page.locator('.check-intro');
+      await main.locator('summary').focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await main.locator('button:focus-visible').count(),1);
+      await main.locator('input').setInputFiles({name:'truncated',mimeType:'application/octet-stream',buffer:Buffer.from('abc')});
+      await main.locator('.size').waitFor();
+      for(const s of await page.locator('.terminal dd code').allTextContents())assert.ok(assets.some(a=>s.includes(a.name)));
+      const movie=page.locator('.check-movie video');
+      assert.equal(await movie.getAttribute('src'),'/vpn-builder/verify-'+locale+'.mp4');
+      assert.equal(await movie.getAttribute('preload'),'none');
+      assert.equal(await movie.getAttribute('autoplay'),null);
+      await movie.evaluate(async el=>{el.textTracks[0].mode='hidden';el.muted=true;await el.play()});
+      await page.waitForFunction(()=>document.querySelector('video').currentTime>0.1);
+      const data=await movie.evaluate(el=>{el.pause();return [el.duration,el.videoWidth,el.videoHeight,el.textTracks[0].cues?.length]});
+      assert.deepEqual(data,[24,1080,1920,6]);
+      await page.locator('.check-movie summary').click();
+      assert.equal(await page.locator('#movie-text').isVisible(),true);
+      await page.locator('.download').click();
+      await page.locator('dialog[open]').waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.download:focus').count(),1);
+      assert.deepEqual(errors,[]);
+    } finally {await page.context().close()}
+  });
   test(locale+' local file checks, recovery, cancellation and feedback',async()=>{
     const {page,errors}=await open(locale,locale==='ru'?320:1280);
     const bogus='.work/size-only-'+locale+'-'+process.pid+'.testdata';

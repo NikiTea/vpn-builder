@@ -29,7 +29,7 @@ const words={
 
 type Result = Awaited<ReturnType<typeof verifyDownload>> | {kind:'idle'|'running'|'error'|'stopped'};
 
-export function VerifyFile({lang}:{lang:Lang}){
+export function VerifyFile({lang,expanded=false}:{lang:Lang;expanded?:boolean}){
   const t=words[lang];
   const input=useRef<HTMLInputElement>(null);
   const current=useRef<AbortController|null>(null);
@@ -62,7 +62,7 @@ export function VerifyFile({lang}:{lang:Lang}){
       if(current.current===run)current.current=null;
     }
   }
-  return <details className="verify" onToggle={e=>{if(!e.currentTarget.open)stop('idle')}}>
+  return <details className="verify" open={expanded||undefined} onToggle={e=>{if(!e.currentTarget.open)stop('idle')}}>
     <summary><FileCheck2 size={18}/>{t.title}<ChevronDown size={18}/></summary>
     <p>{t.intro}</p>
     <input hidden ref={input} type="file" aria-label={t.pick} onChange={event=>{

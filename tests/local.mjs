@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {extname,resolve,sep} from 'node:path';
 import {chromium} from 'playwright-core';
 
-const types={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.png':'image/png','.woff2':'font/woff2','.txt':'text/plain','.svg':'image/svg+xml','.xml':'application/xml'};
+const types={'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.png':'image/png','.woff2':'font/woff2','.txt':'text/plain','.svg':'image/svg+xml','.xml':'application/xml','.mp4':'video/mp4','.vtt':'text/vtt','.jpg':'image/jpeg'};
 const base=resolve('out');
 export async function testSite(){
   const server=createServer(async(req,res)=>{

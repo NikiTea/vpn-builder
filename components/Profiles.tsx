@@ -1,9 +1,10 @@
 import type {Metadata} from 'next';
 import Image from 'next/image';
-import {ArrowLeft,ArrowUpRight,Globe2} from 'lucide-react';
-import {path,site,repo,type Lang} from '@/lib/product';
+import {ArrowLeft,ArrowUpRight} from 'lucide-react';
+import {path,site,type Lang} from '@/lib/product';
 import {article,files,tree,source} from '@/lib/profiles';
 import {Downloads} from './Downloads';
+import {GuideHeader} from './GuideHeader';
 import './profiles.css';
 
 export function profileMetadata(lang:Lang):Metadata{
@@ -23,13 +24,7 @@ export function Profiles({lang}:{lang:Lang}){
   const t=article[lang];
   const home=ru?path:path+'en/';
   return <div className="shell">
-    <header className="top">
-      <a href={home} className="brand"><Image src={path+'shield.svg'} width={30} height={34} alt=""/>VPN Builder</a>
-      <nav aria-label={ru?'Навигация':'Navigation'}>
-        <a className="lang" href={path+(ru?'en/':'')+'profiles/'} lang={ru?'en':'ru'}><Globe2 size={17}/>{ru?'EN':'RU'}</a>
-        <a href={repo} className="git">GitHub<ArrowUpRight size={15}/></a>
-      </nav>
-    </header>
+    <GuideHeader lang={lang} topic="profiles"/>
     <main className="read">
       <article>
         <a className="inline-link" href={home}><ArrowLeft size={17}/>{t.home}</a>

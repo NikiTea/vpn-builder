@@ -33,6 +33,7 @@ export function Landing({lang}:{lang:Lang}){
       <Preview lang={lang}/>
       <section id="faq" aria-labelledby="questions">
         <div><h2 id="questions">{t.faq}</h2>
+          <a className="inline-link" href={path+(ru?'':'en/')+'verify/'}>{ru?'Проверить файл по SHA-256':'Verify a file with SHA-256'}<ArrowUpRight size={17}/></a>
           <a className="inline-link" href={path+(ru?'':'en/')+'profiles/'}>{ru?'Как сменить профиль':'Switching profiles'}<ArrowUpRight size={17}/></a>
           <a className="inline-link" href={guide}>{t.manual}<ArrowUpRight size={17}/></a>
         </div>

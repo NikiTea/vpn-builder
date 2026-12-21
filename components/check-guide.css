@@ -1,0 +1,29 @@
+.checking{display:grid;align-items:start;gap:40px;padding:24px 0 74px}
+.checking>section{min-width:0}
+.check-intro h1{font-size:clamp(34px,7vw,68px);letter-spacing:-.043em;line-height:1.15}
+.check-intro>p,.terminal>p,.check-movie p{color:var(--secondary);line-height:1.7}
+.check-intro>p:first-of-type{font-size:clamp(17px,2vw,21px)}
+.check-intro .verify{padding:10px 20px;margin:26px 0 6px;border:1px solid #425572;background:var(--surface);border-radius:18px;font-size:16px}
+.check-intro .verify[open]{padding-bottom:22px}
+.check-intro .verify summary{font-size:17px;font-weight:750;color:var(--text);margin-bottom:5px}
+.check-intro .verify summary svg{color:var(--accent)}
+.check-intro .verify button{color:var(--bg);background:var(--accent);border-color:transparent;font-weight:760;min-height:48px;margin-top:18px;padding-inline:18px}
+.check-intro .verify button:hover{background:#c2d8ff}
+.check-intro .verify button:active{background:#7fa8f8}
+.check-intro p.notice,.check-movie p{font-size:14px;margin-top:10px}
+.check-movie{justify-self:center;width:min(100%,360px);min-width:0}
+.check-movie video{display:block;width:100%;height:auto;aspect-ratio:9/16;border-radius:20px;box-shadow:0 12px 50px #01061388;border:1px solid #425572;background:var(--surface)}
+.check-movie figcaption{padding-top:6px}
+.check-movie summary{font-size:14px;color:var(--secondary);min-height:40px;line-height:1.5;padding:8px 0}
+.check-movie summary:hover{color:var(--text)}
+.terminal{padding-top:38px;border-top:1px solid var(--line);font-size:17px}
+.terminal h2{margin-bottom:20px;font-size:clamp(25px,3vw,34px);letter-spacing:-.03em}
+.terminal dl{margin:28px 0}
+.terminal dt{font-weight:750}
+.terminal dd code{display:block;overflow-wrap:anywhere;user-select:all;line-height:1.65;color:#b1d0ff;font-size:15px;margin:10px 0 23px;padding:14px 18px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+@media(min-width:850px){
+  .checking{grid-template-columns:minmax(0,1.55fr) minmax(270px,.9fr);column-gap:7%;row-gap:52px;padding-top:50px}
+  .check-movie{grid-area:1/2/3/3;position:sticky;top:24px;width:min(100%,348px,46vh)}
+  .terminal{grid-column:1}
+}
+@media(max-height:810px){.check-movie{position:static}}
