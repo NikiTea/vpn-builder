@@ -1,10 +1,10 @@
 # VPN Builder
 
-[Русский](README.md) · [Latest release](https://github.com/NikiTea/vpn-builder/releases/latest) · [Manual setup in Russian](https://github.com/NikiTea/cloudflare-vpn)
+**[Choose a download and check SHA-256](https://nikitea.github.io/vpn-builder/en/)** · [Latest release](https://github.com/NikiTea/vpn-builder/releases/latest) · [Manual setup in Russian](https://github.com/NikiTea/cloudflare-vpn) · [Русский](README.md)
 
 Deploy BPB Worker Panel to your own Cloudflare Pages account, configure Gcore CDN and scan a subscription QR code on your phone. You need accounts with both providers. No VPS is required. Provider limits apply.
 
-Version 1.2.1 keeps separate browser and login data for each profile. One profile can run at a time. The built-in system proxy only covers apps that respect proxy settings. The macOS builds are unsigned.
+The interface is in Russian. [Follow the four steps in English](https://nikitea.github.io/vpn-builder/en/#setup). Version 1.2.1 keeps separate browser and login data for each profile. One profile can run at a time. The built-in system proxy only covers apps that respect proxy settings. The macOS builds are unsigned.
 
 | Platform | Download 1.2.1 |
 | --- | --- |
@@ -15,6 +15,15 @@ Version 1.2.1 keeps separate browser and login data for each profile. One profil
 | Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.rpm) |
 | Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.pacman) |
 | Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.tar.gz) |
+
+## First run
+
+[![VPN Builder 1.2.1 sign-in screen with sample data](https://nikitea.github.io/vpn-builder/step-1.png)](https://nikitea.github.io/vpn-builder/en/#setup)
+
+1. Choose **Подключить Cloudflare** and confirm the account in your browser.
+2. Select **Установить BPB** to create the Pages project and KV namespace.
+3. Configure Gcore CDN with the manual guide or the API option. Keep any API tokens private.
+4. Open **Подписка и запуск** to import your subscription into a compatible client. Do not share the QR code or subscription link.
 
 ## Build
 

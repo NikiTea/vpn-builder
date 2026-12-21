@@ -1,6 +1,6 @@
 # VPN Builder
 
-[English](README.en.md) · [Скачать последнюю версию](https://github.com/NikiTea/vpn-builder/releases/latest) · [Настройка вручную](https://github.com/NikiTea/cloudflare-vpn)
+**[Выбрать сборку и проверить SHA-256](https://nikitea.github.io/vpn-builder/)** · [Последний релиз](https://github.com/NikiTea/vpn-builder/releases/latest) · [Настройка вручную](https://github.com/NikiTea/cloudflare-vpn) · [English](README.en.md)
 
 Мастер для Windows, macOS и Linux помогает развернуть BPB Worker Panel в вашем аккаунте Cloudflare Pages, настроить Gcore CDN и получить QR-код для телефона. Арендовать VPS не нужно. Понадобятся аккаунты Cloudflare и Gcore. Доступность и лимиты тарифов зависят от провайдеров.
 
@@ -18,6 +18,10 @@
 
 Сборка для macOS не подписана сертификатом Apple Developer. Перед запуском ознакомьтесь с [ограничениями и рекомендациями по безопасности](SECURITY.md).
 
+[![Первый шаг мастера VPN Builder 1.2.1 с демонстрационными данными](https://nikitea.github.io/vpn-builder/step-1.png)](https://nikitea.github.io/vpn-builder/#setup)
+
+[Посмотреть все четыре шага настройки](https://nikitea.github.io/vpn-builder/#setup) · [Ответы на вопросы](https://nikitea.github.io/vpn-builder/#faq)
+
 ## Возможности
 
 - **4 простых шага для настройки:**
@@ -25,7 +29,7 @@
   2. **Автодеплой BPB (1 кнопка)** — автоматическое создание KV-хранилища, проекта Cloudflare Pages (`*.pages.dev`), генерация уникальных ключей (`UUID`, `Trojan`, `securePath`) и загрузка воркера.
   3. **Gcore Free CDN** — пошаговая инструкция со скриншотами (создание ресурса с Origin = `*.pages.dev`, `HTTPS`, `WebSockets`, `Host header` и отключение антибота `WAAP`).
   4. **Готовая подписка и запуск** — ссылка подписки + QR-код для **Happ / Hiddify / v2rayN / v2rayNG / Nekoray**, проверка задержки Gcore IP напрямую, кнопка быстрого запуска личного VPN и встроенный **SOCKS5-прокси для Telegram** (в том числе по домашней Wi-Fi сети для телефона).
-- **Изолированный браузер для регистрации:** все сайты открываются в отдельном чистом профиле Chrome / Chromium / Edge / Brave / Vivaldi (`--lang=en-US`), не затрагивая основной браузер.
+- **Несколько профилей.** Для первого входа используется основной браузер. При добавлении нового профиля мастер по возможности открывает отдельный браузерный профиль. Перед авторизацией проверьте выбранный аккаунт.
 
 ## Установка в Linux
 
@@ -38,7 +42,7 @@
   chmod +x VPN-Builder-1.2.1-x86_64.AppImage
   ./VPN-Builder-1.2.1-x86_64.AppImage
   ```
-  > На Ubuntu 22.04/24.04 для запуска AppImage может потребоваться `sudo apt install libfuse2` (или запуск с `--appimage-extract-and-run`). Если система ограничивает user namespaces, добавьте флаг `--no-sandbox`.
+  > Если AppImage не запускается в вашей системе, выберите пакет для своего дистрибутива из таблицы выше.
 
 - **Debian / Ubuntu / Linux Mint / Pop!_OS / Kali (`.deb`):**
   - `VPN-Builder-1.2.1-amd64.deb` / `VPN-Builder-1.2.1-arm64.deb`
@@ -81,11 +85,13 @@
 
 ## Локальная сборка из исходников
 
-Требования: **Node.js 20+** (рекомендуется Node 22).
+Для разработки рекомендуется **Node.js 24**. Перед проверкой типов нужно сгенерировать локальный модуль конфигурации.
 
 ```bash
-npm install
+npm ci
+node scripts/gen-bootstrap.mjs
 npm run typecheck
+npm test
 npm run build
 ```
 
