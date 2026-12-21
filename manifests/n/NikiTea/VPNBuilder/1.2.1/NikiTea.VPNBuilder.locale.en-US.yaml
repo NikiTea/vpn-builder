@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: NikiTea.VPNBuilder
+PackageVersion: 1.2.1
+PackageLocale: en-US
+Publisher: VPN Builder
+PublisherUrl: https://github.com/NikiTea
+PublisherSupportUrl: https://github.com/NikiTea/vpn-builder/issues
+Author: NikiTea
+PackageName: VPN Builder
+PackageUrl: https://github.com/NikiTea/vpn-builder
+License: MIT
+LicenseUrl: https://github.com/NikiTea/vpn-builder/blob/v1.2.1/LICENSE
+ShortDescription: Desktop wizard for deploying BPB Worker Panel to Cloudflare Pages and setting up Gcore CDN.
+Description: |-
+  VPN Builder has a Russian-language interface and requires your own Cloudflare and Gcore accounts. You can switch between separate profiles and scan a subscription QR code on a phone.
+  The built-in client uses a system proxy. Applications that ignore system proxy settings may connect directly.
+Moniker: vpn-builder
+Tags:
+  - cloudflare
+  - gcore
+  - proxy
+  - vpn
+ReleaseNotesUrl: https://github.com/NikiTea/vpn-builder/releases/tag/v1.2.1
+Documentations:
+  - DocumentLabel: Setup guide in English
+    DocumentUrl: https://nikitea.github.io/vpn-builder/en/
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

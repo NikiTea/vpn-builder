@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
+
+PackageIdentifier: NikiTea.VPNBuilder
+PackageVersion: 1.2.1
+PackageLocale: ru-RU
+Publisher: VPN Builder
+PackageName: VPN Builder
+License: MIT
+ShortDescription: Мастер развёртывания BPB Worker Panel в Cloudflare Pages и настройки Gcore CDN.
+Description: |-
+  VPN Builder работает на русском языке. Для настройки нужны собственные аккаунты Cloudflare и Gcore. Можно переключаться между профилями и перенести подписку на телефон с помощью QR-кода.
+  Встроенный клиент использует системный прокси. Приложения, игнорирующие настройки прокси, могут подключаться напрямую.
+Documentations:
+  - DocumentLabel: Руководство по настройке
+    DocumentUrl: https://nikitea.github.io/vpn-builder/
+ManifestType: locale
+ManifestVersion: 1.28.0

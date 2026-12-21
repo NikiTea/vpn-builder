@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: NikiTea.VPNBuilder
+PackageVersion: 1.2.1
+InstallerType: portable
+Commands:
+  - vpn-builder
+ReleaseDate: 2026-12-17
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-Portable-1.2.1.exe
+    InstallerSha256: B6B610E130688BA6E6A745FCA04B0026F5C00BD5ACDB11DCF7E71B32697EB882
+ManifestType: installer
+ManifestVersion: 1.28.0
