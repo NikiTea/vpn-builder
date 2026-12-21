@@ -1,0 +1,119 @@
+import test,{before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile,mkdir} from 'node:fs/promises';
+import {AxeBuilder} from '@axe-core/playwright';
+import {testSite} from './local.mjs';
+
+let server;
+before(async()=>{server=await testSite();await mkdir('.work',{recursive:true})});
+after(async()=>await server?.stop());
+const {assets,version}=JSON.parse(await readFile('lib/release.json','utf8'));
+test('static links, social images and download without JavaScript',async()=>{
+  const page=await server.browser.newPage({javaScriptEnabled:false});
+  try{
+    for(const lang of ['ru','en']){
+      const suffix=lang==='ru'?'':'en/';
+      await page.goto(server.root+suffix);
+      assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),'https://nikitea.github.io/vpn-builder/'+suffix);
+      assert.equal(await page.locator('.download').getAttribute('href'),'https://github.com/NikiTea/vpn-builder/releases/latest');
+      assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'),'https://nikitea.github.io/vpn-builder/share-'+lang+'.png');
+      const pic=await readFile('out/share-'+lang+'.png');
+      assert.equal(pic.readUInt32BE(16),1200);
+      assert.equal(pic.readUInt32BE(20),630);
+      assert.ok((await readFile('out/notices.txt','utf8')).includes('Manrope'));
+    }
+  }finally{await page.close()}
+});
+async function clean(page) {
+ const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+ assert.deepEqual(result.violations.map(v=>[v.id,v.nodes.slice(0,4).map(n=>n.target)]),[]);
+}
+async function open(locale,width=1280) {
+  const context=await server.browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});
+  const page=await context.newPage();
+  page.setDefaultTimeout(4500);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text())});
+  page.on('response',r=>{if(!r.ok())errors.push(r.status()+' '+r.url())});
+  await page.route('**/*',route=>{
+    if(route.request().url().startsWith(server.root))return route.continue();
+    errors.push('Unexpected request: '+route.request().url());
+    return route.abort();
+  });
+  await page.goto(server.root+(locale==='ru'?'':'en/'),{waitUntil:'networkidle'});
+  await page.evaluate(()=>document.fonts.ready);
+  assert.equal(await page.locator('html').getAttribute('lang'),locale);
+  return {page,errors};
+}
+for(const locale of ['ru','en']){
+  test(locale+' navigation, keyboards and all release assets',async()=>{
+    const {page,errors}=await open(locale);
+    try{
+      await page.screenshot({path:'.work/'+locale+'-desktop.png',fullPage:true});
+      await clean(page);
+      await page.keyboard.press('Tab');
+      assert.ok(await page.locator('.skip:focus-visible').count());
+      await page.keyboard.press('Enter');
+      await page.locator('.download').focus();
+      await page.keyboard.press('Enter');
+      const picker=page.locator('dialog.downloads');
+      await picker.waitFor({state:'visible'});
+      await clean(page);
+      const urls=new Set();
+      for(const os of ['Windows','macOS','Linux']){
+        await picker.getByRole('button',{name:os,exact:true}).click();
+        for(const format of os==='Linux'?['AppImage','deb','rpm','pacman','tar.gz']:['']){
+          if(format)await picker.locator('select').selectOption(format);
+          for(const row of await picker.locator('li').all()){
+            const name=await row.locator('small').innerText();
+            const file=assets.find(entry=>entry.name===name);
+            assert.ok(file,name);
+            const url=await row.locator('a').getAttribute('href');
+            assert.equal(url,'https://github.com/NikiTea/vpn-builder/releases/download/v'+version+'/'+name);
+            assert.equal(await row.locator('code').textContent(),file.sha);
+            urls.add(url);
+          }
+        }
+      }
+      assert.equal(urls.size,assets.length);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.download:focus').count(),1);
+      await page.locator('.preview').click();
+      const gallery=page.locator('.gallery');
+      for(let i=1;i<=4;i++){
+        await gallery.locator('img[src$="step-'+i+'.png"]').waitFor({state:'visible'});
+        await gallery.locator('img').evaluate(img=>img.decode());
+        if(i===1)await clean(page);
+        await page.keyboard.press('ArrowRight');
+      }
+      await page.keyboard.press('Escape');
+      for(const button of await page.locator('.steps button').all()){
+        await button.click();
+        await gallery.locator('header button').click();
+      }
+      await page.locator('#faq summary').first().click();
+      assert.equal(await page.locator('#faq details[open]').count(),1);
+      assert.deepEqual(errors,[]);
+    }finally{await page.context().close()}
+  });
+  test(locale+' responsive layouts',async()=>{
+    const {page,errors}=await open(locale,390);
+    try{
+      for(const width of [320,360,390,460,510,640,768,920,980,1100,1121,1280,1440,1920]){
+        await page.setViewportSize({width,height:width<600?750:960});
+        if([390,768,980].includes(width))await page.screenshot({path:'.work/'+locale+'-'+width+'.png',fullPage:true});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Overflow at '+width);
+        assert.ok(await page.evaluate(()=>document.querySelector('h1').getBoundingClientRect().height/parseFloat(getComputedStyle(document.querySelector('h1')).lineHeight)<2.1),'Headline wrap at '+width);
+        if(width===390||width===320){
+          await page.locator('.download').click();
+          await page.locator('dialog.downloads summary').first().click();
+          assert.ok(await page.locator('dialog.downloads').evaluate(d=>d.scrollWidth<=d.clientWidth));
+          if(width===390)await page.screenshot({path:'.work/'+locale+'-downloads.png'});
+          await page.locator('dialog.downloads header button').click();
+        }
+      }
+      assert.deepEqual(errors,[]);
+    } finally {await page.context().close()}
+  });
+}
