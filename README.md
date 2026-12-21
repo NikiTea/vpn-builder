@@ -20,7 +20,17 @@
 
 [![Первый шаг мастера VPN Builder 1.2.1 с демонстрационными данными](https://nikitea.github.io/vpn-builder/step-1.png)](https://nikitea.github.io/vpn-builder/#setup)
 
-[Посмотреть все четыре шага настройки](https://nikitea.github.io/vpn-builder/#setup) · [Ответы на вопросы](https://nikitea.github.io/vpn-builder/#faq)
+[Все четыре шага настройки](https://nikitea.github.io/vpn-builder/#setup) · [Как переключать профили](https://nikitea.github.io/vpn-builder/profiles/) · [Ответы на вопросы](https://nikitea.github.io/vpn-builder/#faq)
+
+## Установка через Scoop для Windows x64
+
+Если у вас уже есть [Scoop](https://scoop.sh/), можно установить Portable 1.2.1 из [манифеста проекта](bucket/vpn-builder.json). В нём указаны адрес файла на GitHub Releases и контрольная сумма SHA-256. Манифест не входит в официальный каталог Extras.
+
+```powershell
+scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/vpn-builder.json
+```
+
+Для обычной установки без Scoop выберите **Установщик** в таблице выше.
 
 ## Возможности
 

@@ -16,6 +16,14 @@ The interface is in Russian. [Follow the four steps in English](https://nikitea.
 | Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.pacman) |
 | Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.tar.gz) |
 
+## Windows x64 with Scoop
+
+If you already use [Scoop](https://scoop.sh/), the [project manifest](bucket/vpn-builder.json) points to the portable executable on GitHub Releases and pins its SHA-256. This is a standalone manifest, outside the official Extras bucket.
+
+```powershell
+scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/vpn-builder.json
+```
+
 ## First run
 
 [![VPN Builder 1.2.1 sign-in screen with sample data](https://nikitea.github.io/vpn-builder/step-1.png)](https://nikitea.github.io/vpn-builder/en/#setup)
@@ -34,4 +42,4 @@ The personal client is a system HTTP/SOCKS proxy, not a full-device TUN VPN. Aut
 This revision is a development candidate, not an independently verified production release. The original manual deployment and third-party integrations require live testing. See [Russian documentation](README.md), [changelog](CHANGELOG.md), [security](SECURITY.md), and [roadmap](ROADMAP.md).
 
 ### Multiple VPN profiles
-Use **Мои VPN → + Создать ещё VPN** to create another profile with separate Cloudflare authentication, browser data and configuration. Switching stops local proxies but does not delete remote deployments. Only one local VPN can run at a time. The old profile stays in its original directory.
+Use **Мои VPN → + Создать ещё VPN** to create another profile with separate Cloudflare authentication, browser data and configuration. Switching stops local proxies but does not delete remote deployments. Only one local VPN can run at a time. The old profile stays in its original directory. [Read the profile switching guide](https://nikitea.github.io/vpn-builder/en/profiles/).

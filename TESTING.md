@@ -15,7 +15,14 @@
 5. Export an encrypted backup, restore it with the same OS user, verify keys and subscription remain unchanged, and verify failure with an inaccessible keyring. Test LAN Telegram authentication and normal shutdown.
 6. Check actual component asset names and SHA-256 metadata, verify sing-box config compatibility with v1.14.9 and run packaging for each target platform. Sign the installers with maintainer credentials before distribution if available.
 
-## 1.2.1 validation
+## 1.2.1 validation on Windows (2026-12-21)
+
+- Used the 1.2.1 sources with documentation updates, Node.js 24.19.0 and the lockfile. Installed dependencies with `npm ci --ignore-scripts`. Running `node scripts/gen-bootstrap.mjs` is necessary before type checking a fresh checkout.
+- `npm run typecheck`, `npm run build`, all 14 tests in `npm test` and the Chrome renderer test in `npm run test:ui` passed. The renderer test uses a mock desktop API.
+- Verified the digest of the Windows archive from [the release workflow](https://github.com/NikiTea/vpn-builder/actions/runs/50052187650). The setup executable, portable executable and ZIP inside it match the sizes and SHA-256 digests in the 1.2.1 release metadata. The standalone Scoop manifest passes the Scoop JSON schema and references that portable executable and hash.
+- No local Scoop install, packaged app execution, code signing verification, live cloud authorization or network tunnel test was performed during these checks. Matching digests do not independently authenticate the publisher.
+
+## Earlier 1.2.1 validation
 
 - 14/14 regression tests passed using the installed TypeScript compiler as a temporary replacement for the esbuild transpiler (outside the delivered project).
 - 13 TS/TSX source files transpiled with no reported syntax diagnostics. Original CSS compared byte-for-byte.
