@@ -1,5 +1,5 @@
-:HL["/vpn-builder/_next/static/chunks/0gf028bje0xij.css","style"]
+:HL["/vpn-builder/_next/static/chunks/1ltmkewtg9opy.css","style"]
 :HC["/",""]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"en","h":112,"c":"$Q2"}]]
-0:{"b":"n32lK26lusabNNJpixA3I","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"TJzBkpmtVwrkRPNnCgkwD","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
