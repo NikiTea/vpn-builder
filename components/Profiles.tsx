@@ -13,7 +13,7 @@ export function profileMetadata(lang:Lang):Metadata{
   const url=lang==='ru'?ru:en;
   const image=site+'profiles.png';
   return {
-    title:title+' · VPN Builder 1.2.1',description,
+    title:title+' · VPN Builder 1.2.2',description,
     alternates:{canonical:url,languages:{ru,en,'x-default':ru}},
     openGraph:{title,description,url,type:'article',images:[{url:image,width:1470,height:885}]},
     twitter:{card:'summary_large_image',title,description,images:[image]},

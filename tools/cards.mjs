@@ -17,7 +17,10 @@ try{
       '.pitch{font-size:22px;max-width:425px;line-height:1.5}',
       '.visual::after{inset:-21% -10%}.maximize{display:none}'
     ].join(' ' )});
-    await page.evaluate(async()=>{await document.fonts.ready; await document.querySelector('.preview img').decode()});
+    await page.evaluate(async()=>{
+      const badge = document.querySelector('.version');
+      document.querySelector('.brand').lastChild.textContent = badge.textContent.trim();
+      await document.fonts.ready; await document.querySelector('.preview img').decode()});
     const file='share-'+lang+'.png';
     await page.screenshot({path:'public/'+file});
     await copyFile('public/'+file,'out/'+file);

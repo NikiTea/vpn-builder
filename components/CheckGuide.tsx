@@ -7,6 +7,8 @@ import {VerifyFile} from './VerifyFile';
 import {Downloads} from './Downloads';
 import './check-guide.css';
 
+const exampleVersion = '1.2.1';
+
 export function checkMeta(lang:Lang):Metadata{
   const {title,description}=copy[lang];
   const ru=site+'verify/',en=site+'en/verify/';
@@ -48,7 +50,7 @@ export function CheckGuide({lang}:{lang:Lang}){
           aria-label={text.movie+' · '+text.length} aria-describedby="movie-text" src={movie+'.mp4'}>
           <track kind="captions" src={movie+'.vtt'} srcLang={lang} label={lang==='ru'?'Русский':'English'}/>
         </video>
-        <figcaption><a className="inline-link" href={movie+'.mp4'}><Play size={15}/>{text.length}</a></figcaption>
+        <figcaption><a className="inline-link" href={movie+'.mp4'}><Play size={15}/>{text.length} · {exampleVersion}</a></figcaption>
         <details><summary>{text.transcript}</summary><p id="movie-text">{text.demo}</p></details>
       </figure>
       <section className="terminal" aria-labelledby="manual-title">

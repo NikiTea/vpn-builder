@@ -204,10 +204,11 @@ for(const locale of ['ru','en']){
       assert.equal(await page.locator('.download:focus').count(),1);
       await page.locator('.preview').click();
       const gallery=page.locator('.gallery');
-      for(let i=1;i<=4;i++){
+      for(const i of [4,1,2,3]){
         await gallery.locator('img[src$="step-'+i+'.png"]').waitFor({state:'visible'});
         await gallery.locator('img').evaluate(img=>img.decode());
-        if(i===1)await clean(page);
+        assert.ok(await gallery.locator('img').evaluate(img=>img.naturalWidth===Number(img.getAttribute('width')) && img.naturalHeight===Number(img.getAttribute('height'))));
+        if(i===1||i===4)await clean(page);
         await page.keyboard.press('ArrowRight');
       }
       await page.keyboard.press('Escape');

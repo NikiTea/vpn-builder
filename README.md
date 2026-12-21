@@ -20,11 +20,11 @@ The download dialog checks file size against the current release and then comput
 
 For a successful match test, set `PORTABLE_TEST_FILE` to an absolute path to the exact Windows Portable artifact from the release build before running `npm test`. The test reads the file without executing it. Both languages also run offline tests for incomplete files, same-size mismatches and cancellation.
 
-The [verification page](https://nikitea.github.io/vpn-builder/en/verify/) includes a 24-second silent comparison of the Windows Portable build and a zero-filled file of the same size, captions, a text summary and commands for Windows, macOS and Linux. The video loads on demand. The clip depicts version 1.2.1.
+The [verification page](https://nikitea.github.io/vpn-builder/en/verify/) includes a 24-second silent comparison of the Windows Portable build and a zero-filled file of the same size, captions, a text summary and commands for Windows, macOS and Linux. The video loads on demand. The clip illustrates the process using 1.2.1. The live verifier uses 1.2.2 release metadata.
 
 ## Updating a release
 
 1. Run `node tools/release.mjs` to refresh the pinned release metadata from GitHub. Inspect the changed file names, sizes and checksums. Update the package mapping in `lib/product.ts` if needed.
-2. Check the copy in both languages. Update the gallery if the desktop UI changes. The current screenshots show the 1.2.1 renderer with synthetic profile and subscription data. Never publish real keys or subscription links.
+2. Produce updated versioned MP4, JPG and VTT files with the matching Portable build before changing the live verifier. Check the copy in both languages. Update the gallery if the desktop UI changes. The current screenshots show the 1.2.2 renderer with synthetic profile and subscription data. Never publish real keys or subscription links.
 3. Run `npm run build`, then `node tools/cards.mjs` to refresh the two social previews. Run the checks above and review the rendered pages before publishing. Include `.nojekyll` in the Pages branch.
 4. Keep unversioned links to the rolling release page for visitors who have disabled JavaScript or want a newer version.
