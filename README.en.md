@@ -16,6 +16,10 @@ The interface is in Russian. [Follow the four steps in English](https://nikitea.
 | Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.pacman) |
 | Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.tar.gz) |
 
+[**Check a downloaded file**](https://nikitea.github.io/vpn-builder/en/verify/) · [Share first-launch feedback](https://github.com/NikiTea/vpn-builder/discussions/1)
+
+Your browser checks SHA-256 against the release metadata locally. The verification page includes a 24-second comparison of two files of the same size and terminal commands for all three platforms.
+
 ## Windows x64 with Scoop
 
 If you already use [Scoop](https://scoop.sh/), the [project manifest](bucket/vpn-builder.json) points to the portable executable on GitHub Releases and pins its SHA-256. This is a standalone manifest, outside the official Extras bucket.

@@ -16,7 +16,9 @@
 | Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-aarch64.pacman) |
 | Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-1.2.1-arm64.tar.gz) |
 
-Сборка для macOS не подписана сертификатом Apple Developer. Перед запуском ознакомьтесь с [ограничениями и рекомендациями по безопасности](SECURITY.md).
+[**Проверить скачанный файл**](https://nikitea.github.io/vpn-builder/verify/) · [Как прошёл первый запуск?](https://github.com/NikiTea/vpn-builder/discussions/1)
+
+Браузер сверяет SHA-256 с данными релиза на устройстве. На странице проверки есть пример на двух файлах одинакового размера и команды для терминала. Сборка для macOS не подписана сертификатом Apple Developer. Перед запуском ознакомьтесь с [ограничениями и рекомендациями по безопасности](SECURITY.md).
 
 [![Первый шаг мастера VPN Builder 1.2.1 с демонстрационными данными](https://nikitea.github.io/vpn-builder/step-1.png)](https://nikitea.github.io/vpn-builder/#setup)
 
