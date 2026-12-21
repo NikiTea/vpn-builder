@@ -1,5 +1,5 @@
 {
-    "version": "1.2.1",
+    "version": "1.2.2",
     "description": "Desktop wizard for deploying BPB Worker Panel to Cloudflare Pages and setting up a system proxy with Gcore CDN.",
     "homepage": "https://github.com/NikiTea/vpn-builder",
     "license": {
@@ -8,8 +8,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/NikiTea/vpn-builder/releases/download/v1.2.1/VPN-Builder-Portable-1.2.1.exe#/VPN-Builder.exe",
-            "hash": "b6b610e130688ba6e6a745fca04b0026f5c00bd5acdb11dcf7e71b32697eb882"
+            "url": "https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-Portable-1.2.2.exe#/VPN-Builder.exe",
+            "hash": "77196b0e20346b491da64412eb41e098f1b321f6bb4b6c3ce8d15009a34d96ee"
         }
     },
     "shortcuts": [
