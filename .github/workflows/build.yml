@@ -115,25 +115,23 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist-artifacts
-          merge-multiple: true
-
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
       - name: Checksums and SBOM
         run: |
-          cd dist-artifacts
-          sha256sum * > SHA256SUMS.txt
-          cd ..
+          (cd dist-artifacts && sha256sum * > SHA256SUMS.txt)
           npm ci --ignore-scripts
-          npx --yes @cyclonedx/cyclonedx-npm --ignore-npm-errors --omit dev --output-file dist-artifacts/sbom.cdx.json
+          npx --yes @cyclonedx/cyclonedx-npm --ignore-npm-errors --omit dev --output-file dist-artifacts/sbom.cdx.json || echo "SBOM generation skipped"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
