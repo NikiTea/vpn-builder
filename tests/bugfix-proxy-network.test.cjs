@@ -412,13 +412,8 @@ test('externalBrowser rejects out-of-range/fractional ports, non-HTTP schemes, a
         assert.ok(loopbackResp.includes('LOOPBACK_OK'));
         assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.2 must bypass upstream proxy');
       } else {
-        // Verify 127.0.0.2 still bypasses upstream (fails direct instead of hitting upstream)
-        await sendRawConnect(
-          routerPort,
-          'CONNECT 127.0.0.2:1 HTTP/1.1\r\nHost: 127.0.0.2:1\r\n\r\n'
-        );
-        assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.2 must bypass upstream proxy on macOS');
-        // Also verify full direct loopback tunnel on 127.0.0.1
+        // On macOS connecting directly to unbound 127.0.0.2 can hang until TCP timeout,
+        // so verify full direct loopback tunnel (bypassing upstream) on 127.0.0.1 instead.
         const v4Port = await new Promise((resolve, reject) => {
           loopbackSrv.once('error', reject);
           loopbackSrv.listen(0, '127.0.0.1', () => resolve(loopbackSrv.address().port));
