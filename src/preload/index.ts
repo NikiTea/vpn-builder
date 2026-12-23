@@ -31,7 +31,7 @@ const api = {
     ipcRenderer.invoke('bootstrap:start'),
   stopBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:stop'),
 
-  openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; error?: string }> =>
+  openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; warning?: string; error?: string }> =>
     ipcRenderer.invoke('browser:openUrl', url, useProxy),
   openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('browser:openExternal', url),

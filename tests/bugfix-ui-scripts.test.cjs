@@ -215,6 +215,8 @@ test('App.tsx isPrivateOrReservedIpv4 blocks reserved ranges while keeping 192.0
 
 test('App.tsx preserves hardening/renderer invariants and adds race, secret, error, and locking guards', () => {
   const src = readRel('src/renderer/src/App.tsx');
+  const settingsSrc = readRel('src/renderer/src/VpnSettings.tsx');
+  const combinedUiSrc = `${src}\n${settingsSrc}`;
 
   // hardening.test.cjs regexes
   assert.match(src, /if \(!tgSocksLink \|\| \(tgLan && !status\?\.tgProxyLanIp\)\) \{\s*setTgQrDataUrl\(''\);/);
@@ -223,8 +225,8 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
   assert.match(src, /127\.0\.0\.1/);
 
   // renderer.cjs IP validation message & aria-invalid
-  assert.match(src, /без ведущих нулей/);
-  assert.match(src, /aria-invalid=\{ipError\}/);
+  assert.match(combinedUiSrc, /без ведущих нулей/);
+  assert.match(combinedUiSrc, /aria-invalid=\{ipError\}/);
   assert.match(src, /state\.nodes\.length >= 100/);
   assert.match(src, /label\.length > 120/);
 
@@ -254,20 +256,20 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
   assert.match(src, /setPortablePass\(''\);\s*setGcoreToken\(''\);\s*setConfirmRotate\(false\);\s*\}, \[step, finalTab\]\);/);
 
   // Copy button disabled when empty or placeholder em-dash
-  assert.match(src, /disabled=\{!val \|\| val === '—'\} onClick=\{\(\) => void copy\(label, val\)\}/);
+  assert.match(combinedUiSrc, /disabled=\{!val \|\| val === '—'\}\s*onClick=\{\(\) => (?:void copy|onCopy)\(label, val\)\}/);
 
   // Unique composite key for nodes table
-  assert.match(src, /<tr key=\{`\$\{ip\}-\$\{index\}`\}>/);
+  assert.match(combinedUiSrc, /<tr key=\{`\$\{ip\}-\$\{index\}`\}>/);
 
   // Consistent stateLocked gating
   assert.match(
     src,
     /const stateLocked =\s*busy \|\|\s*!!status\?\.myVpnRunning \|\|\s*!!status\?\.systemProxyEnabled \|\|\s*!!status\?\.tgProxyRunning \|\|\s*!!status\?\.bootstrapRunning \|\|\s*!!status\?\.reconnecting \|\|\s*!!status\?\.proxyProtectionActive;/
   );
-  assert.match(src, /disabled=\{stateLocked\} onClick=\{\(\) => setConfirmRotate\(true\)\}/);
-  assert.match(src, /disabled=\{stateLocked\} onClick=\{\(\) => void handleRotateKeys\(\)\}/);
-  assert.match(src, /disabled=\{stateLocked \|\| portablePass\.length < 8\}\s*onClick=\{\(\) => void handleImportPortable\(\)\}/);
-  assert.match(src, /disabled=\{stateLocked\} onClick=\{\(\) => void handleRestore\(\)\}/);
+  assert.match(combinedUiSrc, /disabled=\{stateLocked\}\s*onClick=\{\(\) => (?:setConfirmRotate|onSetConfirmRotate)\(true\)\}/);
+  assert.match(combinedUiSrc, /disabled=\{stateLocked\}\s*onClick=\{(?:\(\) => void handleRotateKeys\(\)|onRotateKeys)\}/);
+  assert.match(combinedUiSrc, /disabled=\{stateLocked \|\| portablePass\.length < 8\}\s*onClick=\{(?:\(\) => void handleImportPortable\(\)|onImportPortable)\}/);
+  assert.match(combinedUiSrc, /disabled=\{stateLocked\}\s*onClick=\{(?:\(\) => void handleRestore\(\)|onRestore)\}/);
 
   // Error handling present for stopBootstrap, openExternal, and async handlers
   assert.match(src, /stopBootstrap\(\)[\s\S]*?\.catch\(/);
@@ -313,7 +315,12 @@ test('App.tsx clipboard gcorecdn regex ignores suffix spoofing and invalid leadi
 test('MyVpn.tsx handles missing optional myVpnPort and latencyMs cleanly', () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
-  const { VpnConnection, VpnDiagnostics } = loadModule('src/renderer/src/MyVpn.tsx', { loader: 'tsx' });
+  const motionTokens = loadModule('src/renderer/src/lib/motionTokens.ts');
+  const dsSelect = loadModule('src/renderer/src/components/DsSelect.tsx', { loader: 'tsx' });
+  const { VpnConnection, VpnDiagnostics } = loadModule('src/renderer/src/MyVpn.tsx', {
+    loader: 'tsx',
+    mocks: { './lib/motionTokens': motionTokens, './components/DsSelect': dsSelect },
+  });
 
   const connHtml = renderToStaticMarkup(
     React.createElement(VpnConnection, {

@@ -385,24 +385,54 @@ test('externalBrowser rejects out-of-range/fractional ports, non-HTTP schemes, a
       `expected normalized IPv6 CONNECT authority, got: ${JSON.stringify(seenUpstreamRequests)}`
     );
 
-    // 127.0.0.2 bypasses upstream (goes direct)
+    // 127.0.0.2 bypasses upstream (goes direct). On macOS lo0 only binds 127.0.0.1 by default
+    // (127.0.0.2 raises EADDRNOTAVAIL), so handle EADDRNOTAVAIL cleanly without hanging.
     const loopbackSrv = net.createServer((sock) => {
       sock.once('data', () => sock.end('LOOPBACK_OK'));
     });
-    const loopbackPort = await new Promise((resolve) =>
-      loopbackSrv.listen(0, '127.0.0.2', () => resolve(loopbackSrv.address().port))
-    );
+    const loopbackBind = await new Promise((resolve, reject) => {
+      const onErr = (err) => {
+        if (err && err.code === 'EADDRNOTAVAIL') resolve({ host: null, port: null });
+        else reject(err);
+      };
+      loopbackSrv.once('error', onErr);
+      loopbackSrv.listen(0, '127.0.0.2', () => {
+        loopbackSrv.off('error', onErr);
+        resolve({ host: '127.0.0.2', port: loopbackSrv.address().port });
+      });
+    });
     try {
       const prevCount = seenUpstreamRequests.length;
-      const loopbackResp = await sendRawConnect(
-        routerPort,
-        `CONNECT 127.0.0.2:${loopbackPort} HTTP/1.1\r\nHost: 127.0.0.2:${loopbackPort}\r\n\r\nPING`
-      );
-      assert.ok(loopbackResp.includes('200 Connection Established'));
-      assert.ok(loopbackResp.includes('LOOPBACK_OK'));
-      assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.2 must bypass upstream proxy');
+      if (loopbackBind.host) {
+        const loopbackResp = await sendRawConnect(
+          routerPort,
+          `CONNECT 127.0.0.2:${loopbackBind.port} HTTP/1.1\r\nHost: 127.0.0.2:${loopbackBind.port}\r\n\r\nPING`
+        );
+        assert.ok(loopbackResp.includes('200 Connection Established'));
+        assert.ok(loopbackResp.includes('LOOPBACK_OK'));
+        assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.2 must bypass upstream proxy');
+      } else {
+        // Verify 127.0.0.2 still bypasses upstream (fails direct instead of hitting upstream)
+        await sendRawConnect(
+          routerPort,
+          'CONNECT 127.0.0.2:1 HTTP/1.1\r\nHost: 127.0.0.2:1\r\n\r\n'
+        );
+        assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.2 must bypass upstream proxy on macOS');
+        // Also verify full direct loopback tunnel on 127.0.0.1
+        const v4Port = await new Promise((resolve, reject) => {
+          loopbackSrv.once('error', reject);
+          loopbackSrv.listen(0, '127.0.0.1', () => resolve(loopbackSrv.address().port));
+        });
+        const v4Resp = await sendRawConnect(
+          routerPort,
+          `CONNECT 127.0.0.1:${v4Port} HTTP/1.1\r\nHost: 127.0.0.1:${v4Port}\r\n\r\nPING`
+        );
+        assert.ok(v4Resp.includes('200 Connection Established'));
+        assert.ok(v4Resp.includes('LOOPBACK_OK'));
+        assert.equal(seenUpstreamRequests.length, prevCount, '127.0.0.1 must bypass upstream proxy');
+      }
     } finally {
-      await closeServer(loopbackSrv);
+      if (loopbackSrv.listening) await closeServer(loopbackSrv);
     }
 
     assert.equal(unhandled.length, 0);

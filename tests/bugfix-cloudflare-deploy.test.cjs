@@ -352,6 +352,8 @@ test('buildWranglerEnv strips inherited secrets first, preserves explicit extraE
     assert.equal('WRANGLER_HOME' in env, false);
     assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(env.XDG_CONFIG_HOME, '/cf-auth');
+    assert.equal(env.HOME, '/cf-auth');
+    assert.equal(env.USERPROFILE, '/cf-auth');
     assert.equal(env.NO_PROXY, 'localhost,127.0.0.1');
     assert.equal(env.no_proxy, 'localhost,127.0.0.1');
     assert.equal(env.PATH, '/usr/bin');

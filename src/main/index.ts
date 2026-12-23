@@ -20,6 +20,7 @@ import {
 } from './deploy';
 import {
   clearCleanBrowserProfile,
+  ensureWizardBrowserProxy,
   findChromiumBrowser,
   openInWizardBrowser,
   setWizardBrowserProxyUpstream,
@@ -425,10 +426,43 @@ function reportRestoreFailure(error: unknown): void {
   emitLog('myvpn', lastError, 'error');
 }
 
+let personalHandshakeErrors: number[] = [];
+let autoStopTriggered = false;
+const TUNNEL_FAIL_WINDOW_MS = 10_000;
+const TUNNEL_FAIL_THRESHOLD = 6;
+const TUNNEL_EOF_WINDOW_MS = 15_000;
+const TUNNEL_EOF_THRESHOLD = 18;
+const TUNNEL_HTTP_FAIL_RE = /unexpected HTTP response status:\s*(?:403|502|503)/i;
+const TUNNEL_EOF_RE = /outbound\/(?:vless|trojan)[^\n]*:\s*EOF/i;
+
 const singbox = new SingboxManager(
   (msg, level = 'info') => {
     const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
     emitLog(src, msg, level);
+    const isHttpFail = TUNNEL_HTTP_FAIL_RE.test(msg);
+    const isEofFail = !isHttpFail && TUNNEL_EOF_RE.test(msg);
+    if (
+      msg.startsWith('[personal]') &&
+      desiredPersonal &&
+      !cleanupPromise &&
+      !cleanupDone &&
+      !autoStopTriggered &&
+      (isHttpFail || isEofFail)
+    ) {
+      const now = Date.now();
+      const windowMs = isHttpFail ? TUNNEL_FAIL_WINDOW_MS : TUNNEL_EOF_WINDOW_MS;
+      const threshold = isHttpFail ? TUNNEL_FAIL_THRESHOLD : TUNNEL_EOF_THRESHOLD;
+      personalHandshakeErrors = personalHandshakeErrors.filter((t) => now - t <= windowMs);
+      personalHandshakeErrors.push(now);
+      if (personalHandshakeErrors.length >= threshold) {
+        autoStopTriggered = true;
+        const codeHint = /503/.test(msg) ? '503' : /403/.test(msg) ? '403' : 'EOF';
+        lastError = `Туннель не отвечает (Gcore/Cloudflare возвращает ${codeHint}). VPN автоматически отключён, чтобы не пропал интернет. Проверьте WAAP (Disabled) и WebSockets в Gcore.`;
+        emitLog('myvpn', lastError, 'error');
+        emitProxyStatus();
+        void stopMyVpnFn?.().catch(() => {});
+      }
+    }
   },
   (name, code, signal) => {
     const reason = code !== null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная ошибка';
@@ -693,6 +727,9 @@ function registerIpcHandlers(): void {
     const state = await loadState();
     appInitialized = true;
     syncLogSecrets(state);
+    if (typeof ensureWizardBrowserProxy === 'function') {
+      void ensureWizardBrowserProxy().catch(() => {});
+    }
     const corruptBackup = consumeCorruptStateBackup();
     if (corruptBackup) {
       emitLog(
@@ -741,25 +778,26 @@ function registerIpcHandlers(): void {
       return { ok: false, error: 'Недопустимая схема URL' };
     }
     let port: number | null = null;
+    let warning: string | undefined;
     if (useProxy) {
-      if (!singbox.bootstrap.isRunning || singbox.bootstrap.port === null) {
-        if (!singbox.isBootstrapConfigured()) {
-          return {
-            ok: false,
-            error: 'Временный прокси не настроен. Откройте сайт без прокси или включите свой VPN.',
-          };
-        }
+      if (singbox.bootstrap.isRunning && singbox.bootstrap.port !== null) {
+        port = singbox.bootstrap.port;
+      } else if (singbox.isBootstrapConfigured()) {
         const started = await startBootstrapInternal();
-        if (!started.ok || singbox.bootstrap.port === null) {
-          return {
-            ok: false,
-            error: started.error || 'Не удалось запустить временный прокси.',
-          };
+        if (started.ok && singbox.bootstrap.port !== null) {
+          port = singbox.bootstrap.port;
+        } else {
+          warning = `${started.error || 'Не удалось запустить временный прокси.'} Страница открыта напрямую.`;
         }
+      } else if (singbox.personal.isRunning) {
+        // Свой VPN уже включён: используем его прокси (или системный TUN при tunActive) без предупреждения
+        port = tunActive ? null : singbox.personal.port;
+      } else {
+        warning = 'Временный прокси не настроен — страница открыта напрямую. Если сайт не грузится, включите свой VPN.';
       }
-      port = singbox.bootstrap.port;
     }
-    return openInWizardBrowser(url, port, (msg, lvl = 'info') => emitLog('browser', msg, lvl));
+    const res = await openInWizardBrowser(url, port, (msg, lvl = 'info') => emitLog('browser', msg, lvl));
+    return res.ok && warning ? { ...res, warning } : res;
   });
 
   handle('browser:openExternal', async (_e, url: string) => {
@@ -1021,6 +1059,8 @@ function registerIpcHandlers(): void {
         return { ok: false, error: lastError, status: getProxyStatus() };
       }
       const port = await singbox.startPersonal(state, !wantTun && sysProxy.enabled ? personalPort : undefined);
+      personalHandshakeErrors = [];
+      autoStopTriggered = false;
       if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
       personalPort = port;
       if (wantTun) {
@@ -1076,6 +1116,8 @@ function registerIpcHandlers(): void {
   const stopMyVpnInternal = async () => serializePersonal(async () => {
     desiredPersonal = false;
     tunActive = false;
+    personalHandshakeErrors = [];
+    autoStopTriggered = false;
     cancelReconnect();
     speedTestAbort?.abort();
     trafficMonitor.stop();

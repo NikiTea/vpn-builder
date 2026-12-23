@@ -24,6 +24,8 @@ const BLOCKED_INHERITED_ENV_KEYS: ReadonlySet<string> = new Set([
   'cloudflare_account_id',
   'cf_account_id',
   'wrangler_home',
+  'home',
+  'userprofile',
 ]);
 
 export type CfLogFn = (msg: string, level?: 'info' | 'warn' | 'error') => void;
@@ -181,6 +183,8 @@ function buildWranglerEnv(
   }
   env.ELECTRON_RUN_AS_NODE = '1';
   env.XDG_CONFIG_HOME = cfAuth;
+  env.HOME = cfAuth;
+  env.USERPROFILE = cfAuth;
   env.NO_PROXY = 'localhost,127.0.0.1';
   env.no_proxy = 'localhost,127.0.0.1';
   if (bootstrapPort) {
@@ -325,6 +329,7 @@ export function startWranglerOAuthLogin(
     let combined = '';
     let urlEmitted = false;
     let settled = false;
+    let lastErrorLine = '';
 
     const timer = setTimeout(() => {
       if (!settled) {
@@ -344,14 +349,21 @@ export function startWranglerOAuthLogin(
       const continuesOAuthUrl =
         !urlEmitted && /https:\/\/dash\.cloudflare\.com\/oauth2\/[^\s"'<>]*$/i.test(combined);
       const clean = chunk.trim();
-      if (
-        clean &&
-        !continuesOAuthUrl &&
-        !/https?:|oauth_token|refresh_token|authorization|[?&](?:state|code_challenge|code_verifier|redirect_uri|client_id)=/i.test(
+      const hasSecretOrAuthUrl =
+        /dash\.cloudflare\.com\/oauth2\/(?!token\b)|oauth_token|refresh_token|authorization|[?&](?:state|code_challenge|code_verifier|redirect_uri|client_id)=/i.test(
           clean
-        )
-      ) {
+        );
+      if (clean && !continuesOAuthUrl && !hasSecretOrAuthUrl) {
         onLog(`[wrangler login] ${clean}`, level);
+        const plain = clean.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim();
+        if (
+          plain &&
+          (level === 'warn' ||
+            /\[ERROR\]|Could not reach|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed/i.test(plain)) &&
+          !/Logs were written to/i.test(plain)
+        ) {
+          lastErrorLine = plain.split(/\r?\n/).find((l) => l.trim())?.trim() || plain;
+        }
       }
       if (!urlEmitted) {
         combined = appendCapped(combined, chunk, MAX_OAUTH_BUFFER_CHARS);
@@ -390,7 +402,13 @@ export function startWranglerOAuthLogin(
           reject(err);
         }
       } else {
-        reject(new Error(`wrangler login завершился с кодом ${code}`));
+        reject(
+          new Error(
+            lastErrorLine
+              ? `wrangler login завершился с кодом ${code}: ${lastErrorLine}`
+              : `wrangler login завершился с кодом ${code}`
+          )
+        );
       }
     });
   });

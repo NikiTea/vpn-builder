@@ -1,0 +1,29 @@
+.shiny-text {
+  position: relative;
+  display: inline-block;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.shiny-text__glow,
+.shiny-text--glow::after {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: blur(0.14em);
+  pointer-events: none;
+  user-select: none;
+}
+
+.shiny-text--glow::after {
+  content: attr(data-text);
+  background-image: var(--shiny-glow-bg, none);
+  opacity: var(--shiny-glow-opacity, 0);
+}

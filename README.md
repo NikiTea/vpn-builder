@@ -4,19 +4,19 @@
 
 Мастер для Windows, macOS и Linux помогает развернуть BPB Worker Panel в вашем аккаунте Cloudflare Pages, настроить Gcore CDN и получить QR-код для телефона. Арендовать VPS не нужно. Понадобятся аккаунты Cloudflare и Gcore. Доступность и лимиты тарифов зависят от провайдеров.
 
-**Новое в [1.2.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.2.2)** — экран **«Мой VPN»**. Здесь видны состояние подключения и QR-код подписки. Нажмите **«Проверить подключение»**, чтобы увидеть, доступна ли подписка и какие узлы Gcore отвечают. Если локальный прокси запущен, приложение отдельно проверит запрос через него.
+**Новое в [1.3.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.1)** — зашифрованный DoH DNS через туннель, строгий TLS 1.3 и выбор uTLS-отпечатка, обход DPI (`TLS Fragment`), режим **TUN + Kill Switch** (`strict_route`), раздельное туннелирование, блокировка рекламы, **Leak Test**, **тест скорости**, **сканер Clean IP**, системный трей, портативные зашифрованные бэкапы (`.vpnbak`) и автопроверка обновлений.
 
-Подписка и узлы проверяются напрямую. Встроенный клиент использует системный HTTP/SOCKS-прокси. Приложения, игнорирующие настройки прокси, могут подключаться напрямую.
+По умолчанию используется системный HTTP/SOCKS-прокси (без прав администратора). При включении опционального режима **TUN** весь трафик ОС идёт через туннель (требуются права администратора / `root`).
 
-| Система | Скачать 1.2.2 |
+| Система | Скачать 1.3.1 |
 | --- | --- |
-| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-Setup-1.2.2.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-Portable-1.2.2.exe) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.2.2/VPN-Builder-1.2.2-arm64.tar.gz) |
+| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-Setup-1.3.1.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-Portable-1.3.1.exe) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.3.1/VPN-Builder-1.3.1-arm64.tar.gz) |
 
 [**Проверить скачанный файл**](https://nikitea.github.io/vpn-builder/verify/) · [Как прошёл первый запуск?](https://github.com/NikiTea/vpn-builder/discussions/1)
 
@@ -53,40 +53,40 @@ scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/
 Доступны сборки для архитектуры **x64** (обычные ПК/ноутбуки) и **arm64** (ARM-ноутбуки, Raspberry Pi, серверы):
 
 - **Универсальный формат для любого дистрибутива (AppImage):**
-  - `VPN-Builder-1.2.2-x86_64.AppImage` / `VPN-Builder-1.2.2-arm64.AppImage`
+  - `VPN-Builder-1.3.1-x86_64.AppImage` / `VPN-Builder-1.3.1-arm64.AppImage`
   ```bash
-  chmod +x VPN-Builder-1.2.2-x86_64.AppImage
-  ./VPN-Builder-1.2.2-x86_64.AppImage
+  chmod +x VPN-Builder-1.3.1-x86_64.AppImage
+  ./VPN-Builder-1.3.1-x86_64.AppImage
   ```
   > Если AppImage не запускается в вашей системе, выберите пакет для своего дистрибутива из таблицы выше.
 
 - **Debian / Ubuntu / Linux Mint / Pop!_OS / Kali (`.deb`):**
-  - `VPN-Builder-1.2.2-amd64.deb` / `VPN-Builder-1.2.2-arm64.deb`
+  - `VPN-Builder-1.3.1-amd64.deb` / `VPN-Builder-1.3.1-arm64.deb`
   ```bash
-  sudo apt install ./VPN-Builder-1.2.2-amd64.deb
+  sudo apt install ./VPN-Builder-1.3.1-amd64.deb
   ```
 
 - **Fedora / RHEL / CentOS / Rocky / AlmaLinux / openSUSE (`.rpm`):**
-  - `VPN-Builder-1.2.2-x86_64.rpm` / `VPN-Builder-1.2.2-aarch64.rpm`
+  - `VPN-Builder-1.3.1-x86_64.rpm` / `VPN-Builder-1.3.1-aarch64.rpm`
   ```bash
   # Fedora / RHEL / Rocky
-  sudo dnf install ./VPN-Builder-1.2.2-x86_64.rpm
+  sudo dnf install ./VPN-Builder-1.3.1-x86_64.rpm
 
   # openSUSE
-  sudo zypper install ./VPN-Builder-1.2.2-x86_64.rpm
+  sudo zypper install ./VPN-Builder-1.3.1-x86_64.rpm
   ```
 
 - **Arch Linux / Manjaro / EndeavourOS / CachyOS (`.pacman`):**
-  - `VPN-Builder-1.2.2-x64.pacman` / `VPN-Builder-1.2.2-aarch64.pacman`
+  - `VPN-Builder-1.3.1-x64.pacman` / `VPN-Builder-1.3.1-aarch64.pacman`
   ```bash
-  sudo pacman -U VPN-Builder-1.2.2-x64.pacman
+  sudo pacman -U VPN-Builder-1.3.1-x64.pacman
   ```
 
 - **Любой другой дистрибутив (Gentoo, NixOS, Void, Slackware и др. — `.tar.gz`):**
-  - `VPN-Builder-1.2.2-x64.tar.gz` / `VPN-Builder-1.2.2-arm64.tar.gz`
+  - `VPN-Builder-1.3.1-x64.tar.gz` / `VPN-Builder-1.3.1-arm64.tar.gz`
   ```bash
-  tar -xzf VPN-Builder-1.2.2-x64.tar.gz
-  cd VPN-Builder-1.2.2-x64
+  tar -xzf VPN-Builder-1.3.1-x64.tar.gz
+  cd VPN-Builder-1.3.1-x64
   ./vpn-builder
   ```
 
@@ -132,6 +132,12 @@ npm run dist:linux
   - **macOS:** `~/Library/Application Support/vpn-builder-app`
   - **Linux:** `~/.config/vpn-builder-app`
 
+
+## Что нового в 1.3.1
+
+- **Безопасность и шифрование:** зашифрованный DoH DNS (`Cloudflare` / `Quad9` / `AdGuard`) через туннель, строгий TLS 1.3, выбор `uTLS`-отпечатка, обход DPI (`TLS Fragment`), запуск `sing-box` через `stdin`, портативные зашифрованные бэкапы `.vpnbak`, ротация ключей профиля, миграция на асинхронный `safeStorage` и расширенное маскирование логов.
+- **Маршрутизация и диагностика:** опциональный режим **TUN + Kill Switch** (`strict_route`), раздельное туннелирование (RU-сайты напрямую + свои исключения), блокировка рекламы, **Leak Test**, **тест скорости** и **сканер Clean IP** (до 30 кандидатов с SSRF-защитой).
+- **Приложение и трей:** сворачивание в трей с индикатором статуса, автозапуск (`--hidden`) и проверка обновлений на GitHub Releases. Полный список изменений — в [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ## Что нового в 1.2.2
 

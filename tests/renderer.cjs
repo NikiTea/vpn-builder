@@ -74,16 +74,19 @@ async function checkRenderer() {
   if (!hasText('Запустите VPN для проверки')) throw new Error('Proxy test not marked as skipped');
   await click('Настройки и IP');
   await waitFor(() => hasText('43 мс'));
-  const backup = button('Восстановить из копии');
-  backup.closest('details').querySelector('summary').click();
+  await click('Резервная копия и обновления');
+  await waitFor(() => button('Восстановить из копии'));
   const restore = window.vpnApi.restoreState;
   window.vpnApi.restoreState = async () => ({ ok: false, error: 'Ошибка копии' });
   await click('Восстановить из копии');
   await waitFor(() => hasText('Ошибка копии'));
+  await click('Подключение и Gcore IP');
   if (!hasText('43 мс')) throw new Error('Failed restore cleared latency');
+  await click('Резервная копия и обновления');
   window.vpnApi.restoreState = restore;
   await click('Восстановить из копии');
   await waitFor(() => hasText('Конфигурация восстановлена'));
+  await click('Подключение и Gcore IP');
   if (hasText('43 мс')) throw new Error('Old latency remained after restore');
   await click('К подключению');
   await waitFor(() => hasText('restored.example.org'));
@@ -137,8 +140,9 @@ async function checkRenderer() {
   await waitFor(() => rows().length === 2 && !last.disabled);
   if (!hasText('192.0.2.255') || hasText('без ведущих нулей')) throw new Error('IP correction failed');
   window.vpnApi.restoreState = () => restore([]);
-  button('Восстановить из копии').closest('details').querySelector('summary').click();
+  await click('Резервная копия и обновления');
   await click('Восстановить из копии');
+  await click('Подключение и Gcore IP');
   await waitFor(() => rows().length === 0 && hasText('Добавьте IP-адрес Gcore'));
   await click('К подключению');
   await waitFor(() => button('Запустить мой VPN')?.disabled && button('Запустить Telegram SOCKS5')?.disabled);
@@ -201,7 +205,7 @@ fs.writeFileSync(phone, [
 ].join('\n'));
 for (const width of [390, 780, 1280]) {
   const html = execFileSync(browser, [
-    '--headless', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+    '--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
     '--window-size=' + Math.max(width, 780) + ',900', '--user-data-dir=' + path.join(dir, 'profile'),
     '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
   ], { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });

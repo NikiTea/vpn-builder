@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { Toaster, toast } from 'sonner';
+import { ArrowLeft, SlidersHorizontal, Wand2 } from 'lucide-react';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
 import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
@@ -7,6 +10,18 @@ import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
 import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
 import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription } from './MyVpn';
+import { VpnSettings } from './VpnSettings';
+import { ConsoleDrawer } from './ConsoleDrawer';
+import ElectricLogo, { VPN_LOGO_SVG } from './components/ElectricLogo';
+import GradientWaves from './components/GradientWaves';
+import {
+  MOTION_DISCLOSURE,
+  MOTION_ENTER,
+  MOTION_SPRING_NAV,
+  MOTION_TAB,
+} from './lib/motionTokens';
+import { explainError, stripAnsi } from './lib/errorHints';
+import ShinyText from './components/ShinyText';
 import { checkDirectVpn, type DirectVpnChecks, type ProxyCheck } from './vpnDiagnostics';
 import type {
   AppLogEvent,
@@ -393,6 +408,7 @@ export default function App() {
     }
     window.clearTimeout(copyTimer.current);
     setCopiedKey(key);
+    toast.success('Скопировано в буфер обмена');
     copyTimer.current = window.setTimeout(() => setCopiedKey(null), 1800);
   };
 
@@ -400,7 +416,9 @@ export default function App() {
     try {
       const res = await window.vpnApi.openUrl(url, useProxy);
       if (!res.ok && res.error) {
-        setBanner({ type: 'warn', text: res.error });
+        toast.warning(res.error);
+      } else if (res.warning) {
+        toast.warning(res.warning);
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -492,7 +510,10 @@ export default function App() {
       const updated = await window.vpnApi.updateSecuritySettings(patch);
       setState(updated);
       if (status?.myVpnRunning || status?.tgProxyRunning) {
+        toast.info('Настройки сохранены. Перезапустите VPN для применения.');
         setBanner({ type: 'info', text: 'Настройки шифрования сохранены. Перезапустите VPN / Telegram-прокси для применения.' });
+      } else {
+        toast.success('Настройки сохранены');
       }
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
@@ -534,6 +555,7 @@ export default function App() {
       if (res.canceled) return;
       if (res.ok) {
         setPortablePass('');
+        toast.success('Портативная копия (.vpnbak) сохранена');
         setBanner({ type: 'ok', text: 'Портативная зашифрованная копия (.vpnbak) сохранена.' });
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка экспорта .vpnbak' });
@@ -564,6 +586,7 @@ export default function App() {
       setTgLan(!!res.state.tgProxyLan);
       setPortablePass('');
       setConfirmRotate(false);
+      toast.success('Портативная копия импортирована');
       setBanner({ type: 'ok', text: 'Портативная копия импортирована. Проверьте Cloudflare OAuth отдельно.' });
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
@@ -577,6 +600,7 @@ export default function App() {
     try {
       const r = await window.vpnApi.backupState();
       if (!r.canceled) {
+        if (r.ok) toast.success('Резервная копия сохранена');
         setBanner(r.ok ? { type: 'ok', text: 'Резервная копия сохранена.' } : { type: 'err', text: r.error || 'Ошибка резервного копирования' });
       }
     } catch (error) {
@@ -601,6 +625,7 @@ export default function App() {
       setGcoreInput(restored.pendingGcoreDomain || restored.gcoreDomain || '');
       setTgLan(!!restored.tgProxyLan);
       setConfirmRotate(false);
+      toast.success('Конфигурация восстановлена');
       setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' });
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
@@ -776,12 +801,16 @@ export default function App() {
     if (await saveNodes(nextNodes)) {
       setNewIp('');
       setNewIpName('');
+      toast.success(`Узел ${ip} добавлен`);
     }
   };
 
   const handleRemoveIp = async (index: number) => {
     if (busy || !state || state.nodes.length <= 1) return;
-    await saveNodes(state.nodes.filter((_, i) => i !== index));
+    const removedIp = state.nodes[index]?.[0];
+    if (await saveNodes(state.nodes.filter((_, i) => i !== index)) && removedIp) {
+      toast.info(`Узел ${removedIp} удалён`);
+    }
   };
 
   const handleRedeployWithIps = async () => {
@@ -791,6 +820,7 @@ export default function App() {
     try {
       const res = await deploy();
       if (res.ok) {
+        toast.success('Воркер обновлён со свежим списком IP');
         setBanner({ type: 'ok', text: 'Воркер обновлён! Обновите подписку в вашем VPN-клиенте.' });
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка передеплоя' });
@@ -959,6 +989,7 @@ export default function App() {
       ]);
       const updated = await window.vpnApi.updateState({ nodes: nextNodes });
       setState(updated);
+      toast.success(`Применено узлов: ${nextNodes.length}`);
       setBanner({ type: 'ok', text: `Применено узлов: ${nextNodes.length}. Обновите воркер или перезапустите VPN.` });
     } catch (error) {
       setBanner({ type: 'err', text: error instanceof Error ? error.message : String(error) });
@@ -999,6 +1030,7 @@ export default function App() {
   const desktopOnly = () => setBanner({ type: 'info', text: 'Откройте VPN Builder на компьютере, чтобы выполнить это действие.' });
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="app-shell" onClickCapture={event => {
       const button = (event.target as Element).closest('button');
       if (!window.vpnApi && button?.closest('[data-desktop]')) {
@@ -1006,22 +1038,26 @@ export default function App() {
         desktopOnly();
       }
     }}>
-      <header className="topbar">
-        <div className="brand">
-          <svg width="32" height="36" viewBox="0 0 32 36" fill="none" aria-hidden="true">
-            <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#739fff"/>
-            <path d="m8 11 8 13 8-13" stroke="#101a30" strokeWidth="4" strokeLinejoin="round"/>
-          </svg>
-          VPN Builder
-        </div>
-        <div className="row">
-          {step !== 4 && <span className={`badge ${status?.bootstrapRunning ? 'ok' : ''}`}><span className="dot" />
-            {status?.bootstrapRunning ? 'Прокси включён' : 'Прокси выключен'}
-          </span>}
-          <button className="sm" disabled={pending || proxyPending || !state} onClick={() => profileDialog.current?.showModal()}>Мои VPN</button>
-          {step !== 4 && <button className="square" aria-label="Настройки браузера и прокси" title="Настройки браузера и прокси" onClick={() => proxyDialog.current?.showModal()}><Icon name="settings" /></button>}
-        </div>
-      </header>
+      <div className="app-bg-waves" aria-hidden="true">
+        <GradientWaves
+          horizonColor="#3b82f6"
+          waveColor="#7dd3fc"
+          crestColor="#f0f9ff"
+          backgroundColor="#09090b"
+          speed={0.38}
+          amplitude={2.4}
+          relief={1}
+          lightAngle={120}
+          sheen={0.38}
+          opacity={0.86}
+          brightness={1.25}
+          quality="medium"
+          mouseInteraction
+          parallaxStrength={0.12}
+          mouseStrength={0.25}
+          swellOnClick={false}
+        />
+      </div>
       <dialog ref={profileDialog} aria-label="Мои VPN" onCancel={event => { if (busy) event.preventDefault(); }} onClick={event => { if (!busy && event.target === profileDialog.current) profileDialog.current?.close(); }}>
         <div className="card">
           <div className="row"><h2>Мои VPN</h2><button disabled={busy} aria-label="Закрыть" onClick={() => profileDialog.current?.close()}><Icon name="close" /></button></div>
@@ -1078,12 +1114,29 @@ export default function App() {
             {item.id > 1 && <span className={`line ${item.id <= step && completed[item.id - 1] ? 'done' : ''}`} />}
             <button className={`step ${item.id === step ? 'active' : completed[item.id] ? 'done' : ''}`}
               aria-current={step === item.id ? 'step' : undefined} disabled={pending} onClick={() => navigate(item.id)}>
+              {item.id === step && (
+                <motion.i
+                  layoutId="wizard-step-active"
+                  className="step-active-bg"
+                  transition={MOTION_SPRING_NAV}
+                  aria-hidden="true"
+                />
+              )}
               <span>{item.id !== step && completed[item.id] ? <Icon name="check" /> : item.id}</span>{item.title}
             </button>
           </React.Fragment>)}
         </nav>}
+        <AnimatePresence initial={false}>
         {updateInfo?.updateAvailable && !updateDismissed && (
-          <div role="status" className={`update-banner ${updateInfo.severity}`}>
+          <motion.div
+            key="update-banner"
+            role="status"
+            className={`update-banner ${updateInfo.severity}`}
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={MOTION_ENTER}
+          >
             <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
               <div className="row-wrap" style={{ gap: 8 }}>
                 <span className={`severity-badge ${updateInfo.severity}`}>
@@ -1119,14 +1172,66 @@ export default function App() {
                 </button>
               )}
             </div>
-          </div>
+          </motion.div>
         )}
-        {banner && <div role="status" className={`alert ${banner.type}`}>{pending && <span className="spinner"/>}{banner.text}</div>}
-        <section key={step} className="stage">
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {banner && (() => {
+            const cleanBanner = stripAnsi(banner.text);
+            const hint = banner.type === 'err' || banner.type === 'warn' ? explainError(cleanBanner) : null;
+            return (
+              <motion.div
+                key={`${banner.type}-${banner.text}`}
+                role="status"
+                className={`alert ${banner.type}`}
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={MOTION_ENTER}
+              >
+                {pending && <span className="spinner"/>}
+                <div className="alert-body">
+                  <div>{cleanBanner}</div>
+                  {hint && <div className="alert-hint">{hint}</div>}
+                </div>
+              </motion.div>
+            );
+          })()}
+        </AnimatePresence>
+        <motion.section
+          key={step}
+          className="stage"
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={MOTION_TAB}
+        >
         {step === 1 && <div className="panel">
           <div className="hero">
-            <div className="eyebrow">Шаг 1 из 4</div>
-            <h1>Аккаунт Cloudflare</h1>
+            <div className="wizard-card-top">
+              <div className="eyebrow">Шаг 1 из 4</div>
+              <button
+                className={`ds-icon-btn wizard-proxy-btn ${status?.bootstrapRunning ? 'is-active' : ''}`}
+                aria-label="Настройки браузера и прокси"
+                title={status?.bootstrapRunning ? 'Настройки браузера и прокси (прокси включён)' : 'Настройки браузера и прокси'}
+                onClick={() => proxyDialog.current?.showModal()}
+              >
+                <Icon name="settings" />
+              </button>
+            </div>
+            <h1>
+              <ShinyText
+                text="Аккаунт Cloudflare"
+                color="#c8cfd8"
+                shineColor="#ffffff"
+                speed={2.8}
+                delay={1.4}
+                shineWidth={42}
+                softness={0.8}
+                glow={0.22}
+                direction="right"
+                trigger="loop"
+              />
+            </h1>
             <p>Подключите Cloudflare, чтобы разместить ваш VPN на бесплатном тарифе.</p>
             <CloudArt />
           </div>
@@ -1141,7 +1246,7 @@ export default function App() {
           </div>
           <div className="action-row">
             <span className="tile"><Icon name="user" /></span>
-            <div><h2>Нет аккаунта Cloudflare?</h2><p>Создайте его за 30 секунд в основном браузере (подходит вход через Google / GitHub).</p></div>
+            <div><h2>Нет аккаунта Cloudflare?</h2><p>Создайте его за 30 секунд в основном браузере (подойдёт вход через Google / GitHub или почта Proton Mail — <span className="mono">proton.me</span>).</p></div>
             <button data-desktop="" onClick={() => {
               void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')
                 .then((res) => {
@@ -1159,6 +1264,7 @@ export default function App() {
           <summary><Icon name="help" />Помощь со входом</summary>
           <div className="inside" data-desktop="">
             <p>Если основной браузер не открывает Cloudflare или проверка капчи не проходит, попробуйте изолированный {browserName} с прокси.</p>
+            <p className="hint">Для регистрации без номера телефона подойдёт <strong>Proton Mail (proton.me)</strong> — одноразовые почты вроде temp-mail Cloudflare не подтверждает. Если при регистрации видите <em>«You are unable to sign up at this time»</em> (особенно после других попыток), просто смените сервер VPN или IP и попробуйте снова.</p>
             <div className="row-wrap">
               <button onClick={() => void openPage('https://dash.cloudflare.com/sign-up', true)}>Регистрация с прокси</button>
               <button onClick={() => void openPage('https://dash.cloudflare.com/login', true)}>Войти через прокси</button>
@@ -1168,7 +1274,17 @@ export default function App() {
           </div>
         </details>}
         {step === 2 && <div className="card">
-          <div className="eyebrow">Шаг 2 из 4</div>
+          <div className="wizard-card-top">
+            <div className="eyebrow">Шаг 2 из 4</div>
+            <button
+              className={`ds-icon-btn wizard-proxy-btn ${status?.bootstrapRunning ? 'is-active' : ''}`}
+              aria-label="Настройки браузера и прокси"
+              title={status?.bootstrapRunning ? 'Настройки браузера и прокси (прокси включён)' : 'Настройки браузера и прокси'}
+              onClick={() => proxyDialog.current?.showModal()}
+            >
+              <Icon name="settings" />
+            </button>
+          </div>
           <h1>Установка BPB</h1>
           <p>VPN Builder создаст проект Cloudflare Pages, хранилище KV и личные ключи, а затем установит BPB Worker.</p>
           {state?.projectName && <div className="kv-row">Проект <span className="mono">{state.projectName}</span></div>}
@@ -1181,14 +1297,31 @@ export default function App() {
           </div>
         </div>}
         {step === 3 && <div className="card">
-          <div className="eyebrow">Шаг 3 из 4</div>
+          <div className="wizard-card-top">
+            <div className="eyebrow">Шаг 3 из 4</div>
+            <button
+              className={`ds-icon-btn wizard-proxy-btn ${status?.bootstrapRunning ? 'is-active' : ''}`}
+              aria-label="Настройки браузера и прокси"
+              title={status?.bootstrapRunning ? 'Настройки браузера и прокси (прокси включён)' : 'Настройки браузера и прокси'}
+              onClick={() => proxyDialog.current?.showModal()}
+            >
+              <Icon name="settings" />
+            </button>
+          </div>
           <h1>Настройка Gcore CDN</h1>
           <p>Быстрый способ: войдите в Gcore (удобнее через Google/GitHub), активируйте бесплатный CDN («Сеть → CDN → Начните бесплатно») и вставьте API-токен — VPN Builder сам настроит HTTPS, WebSockets и заголовок Host.</p>
           <div className="row-wrap" data-desktop="">
-            <button onClick={() => void openPage('https://portal.gcore.com/accounts/profile/api-tokens', true)}>Открыть API-токены Gcore <Icon name="external" /></button>
+            <button onClick={() => void openPage('https://portal.gcore.com/accounts/settings/api-tokens', true)}>Открыть API-токены Gcore <Icon name="external" /></button>
             <button onClick={() => void openPage('https://portal.gcore.com/cdn/resources', true)}>Открыть CDN в Gcore <Icon name="external" /></button>
-            {state?.mainDomain && <button onClick={() => void copy('origin-pages', state.mainDomain!)}>{copiedKey === 'origin-pages' ? 'Скопировано' : `Копировать источник: ${state.mainDomain}`}</button>}
           </div>
+          {state?.mainDomain && (
+            <div className="kv-row">
+              <span>Источник: <span className="mono">{state.mainDomain}</span></span>
+              <button className="sm copy-fixed-btn" onClick={() => void copy('origin-pages', state.mainDomain!)}>
+                {copiedKey === 'origin-pages' ? 'Скопировано' : 'Копировать'}
+              </button>
+            </div>
+          )}
           <label className="field">API-токен Gcore (для автонастройки — не сохраняется)
             <input type="password" placeholder="Вставьте API token из Gcore…" value={gcoreToken} disabled={busy} onChange={event => setGcoreToken(event.target.value)} />
           </label>
@@ -1213,19 +1346,89 @@ export default function App() {
         {step === 4 && (
           <>
             <header className="vpn-dashboard-heading">
-              <div>
-                <h1>Мой VPN</h1>
-                {activeProfileLabel && <p className="muted">{activeProfileLabel}</p>}
+              <div className="vpn-heading-brand">
+                <div className="vpn-heading-logo">
+                  <ElectricLogo
+                    src={VPN_LOGO_SVG}
+                    color="#dbeafe"
+                    glowColor="#3b82f6"
+                    scale={0.54}
+                    strands={4}
+                    thickness={1.5}
+                    bend={0.55}
+                    crackle={1.4}
+                    arcs={1}
+                    speed={2.4}
+                    interactive
+                  />
+                </div>
+                <div className="vpn-heading-identity">
+                  <h1>
+                    <ShinyText
+                      text="Мой VPN"
+                      color="#cbd5e1"
+                      shineColor="#ffffff"
+                      speed={2.6}
+                      delay={1.6}
+                      shineWidth={46}
+                      softness={0.82}
+                      glow={0.32}
+                      direction="right"
+                      trigger="loop"
+                    />
+                  </h1>
+                  <div className="vpn-heading-meta">
+                    {activeProfileLabel && <span className="vpn-heading-email">{activeProfileLabel}</span>}
+                    <span
+                      className={`status-chip ${
+                        status?.reconnecting || status?.proxyProtectionActive
+                          ? 'status-chip-warn'
+                          : status?.myVpnRunning
+                            ? 'status-chip-ok'
+                            : 'status-chip-idle'
+                      }`}
+                    >
+                      <span className={`status-chip-dot ${status?.myVpnRunning || status?.reconnecting ? 'status-dot-pulse' : ''}`} />
+                      {status?.reconnecting
+                        ? 'Переподключение'
+                        : status?.proxyProtectionActive
+                          ? 'Прокси удерживается'
+                          : status?.myVpnRunning && status?.tunActive
+                            ? 'TUN активен'
+                            : status?.myVpnRunning
+                              ? 'Подключён'
+                              : 'Отключён'}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="row-wrap">
-                <button disabled={busy} onClick={() => navigate(state?.mainDomain ? 3 : oauthLoggedIn ? 2 : 1)}>К мастеру</button>
-                <button disabled={busy} onClick={() => setFinalTab(finalTab === 'main' ? 'settings' : 'main')}>
+              <div className="vpn-heading-actions">
+                <button
+                  className="ds-btn ds-btn-ghost"
+                  disabled={busy}
+                  onClick={() => navigate(state?.mainDomain ? 3 : oauthLoggedIn ? 2 : 1)}
+                >
+                  <Wand2 size={14} />
+                  К мастеру
+                </button>
+                <button
+                  className={`ds-btn ${finalTab === 'settings' ? 'ds-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => setFinalTab(finalTab === 'main' ? 'settings' : 'main')}
+                >
+                  {finalTab === 'main' ? <SlidersHorizontal size={14} /> : <ArrowLeft size={14} />}
                   {finalTab === 'main' ? 'Настройки и IP' : 'К подключению'}
                 </button>
               </div>
             </header>
             {finalTab === 'main' ? (
-              <>
+              <motion.div
+                key="final-main"
+                className="stage"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={MOTION_TAB}
+              >
                 <div className="vpn-overview" data-desktop="">
                   <VpnConnection ready={vpnReady} noNodes={noNodes} status={status} busy={busy}
                     toggling={busy && action === 'vpn'} traffic={traffic} onToggle={() => void handleToggleMyVpn()} />
@@ -1295,8 +1498,17 @@ export default function App() {
                   <details><summary>Параметры SOCKS5</summary>
                     <div className="inside mono">{tgHost}:{tgPort} | {state?.tgProxyUser || '—'} / {state?.tgProxyPass || '—'}</div>
                   </details>
+                  <AnimatePresence initial={false}>
                   {status?.tgProxyRunning && tgLan && (
-                    status.tgProxyLanIp && tgQrDataUrl ? (
+                    <motion.div
+                      key="tg-qr-block"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={MOTION_DISCLOSURE}
+                      style={{ overflow: 'hidden' }}
+                    >
+                    {status.tgProxyLanIp && tgQrDataUrl ? (
                       <div className="row" style={{ alignItems: 'center', gap: 14 }}>
                         <div className="qr-wrap">
                           <img src={tgQrDataUrl} alt="QR код Telegram SOCKS5" width={130} height={130} />
@@ -1309,411 +1521,118 @@ export default function App() {
                       <div className="alert warn">
                         Локальный IPv4-адрес сети (LAN) не обнаружен — QR-код для телефона скрыт, чтобы не ссылаться на 127.0.0.1. Проверьте подключение к Wi-Fi или локальной сети.
                       </div>
-                    ) : null
+                    ) : null}
+                    </motion.div>
                   )}
+                  </AnimatePresence>
                   </div>
                 </details>
-              </>
+              </motion.div>
             ) : (
-              <div className="grid-2" data-desktop="">
-                <details className="access">
-                  <summary>Данные и доступы</summary><div className="inside">
-                  {state && (
-                    <>
-                      {[
-                        ['Панель BPB', panelUrl],
-                        ['Логин панели', state.accEmail || '—'],
-                        ['VLESS UUID', state.vlUUID],
-                        ['Trojan пароль', state.trPass],
-                        ['Pages домен', state.mainDomain || '—'],
-                        ['Gcore домен', state.gcoreDomain || '—'],
-                        ['Secure Path', state.securePath],
-                      ].map(([label, val]) => (
-                        <div key={label} className="kv-row">
-                          <div>
-                            <div className="muted" style={{ fontSize: 11 }}>{label}</div>
-                            <div className="mono">{val || '—'}</div>
-                          </div>
-                          <button className="sm" disabled={!val || val === '—'} onClick={() => void copy(label, val)}>
-                            {copiedKey === label ? 'Скопировано' : 'Копировать'}
-                          </button>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </div></details>
-
-                <div className="card">
-                  <details><summary>Безопасность</summary><div className="inside">
-                  <label className="row"><input type="checkbox" checked={state?.autoReconnect !== false} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting || !!status?.proxyProtectionActive} onChange={async e => { try { setState(await window.vpnApi.updateState({ autoReconnect: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Автопереподключение при падении процесса</label>
-                  <label className="row"><input type="checkbox" checked={!!state?.protectSystemProxy} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting || !!status?.proxyProtectionActive} onChange={async e => { try { setState(await window.vpnApi.updateState({ protectSystemProxy: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Не отключать системный прокси при сбое</label>
-                  <p className="muted">Ограниченная защита: не является системным Kill Switch. Прямые соединения и DNS могут обходить прокси.</p>
-                  </div></details>
-                  <details><summary>Защита и шифрование</summary><div className="inside">
-                    <label className="field">
-                      <span>DoH DNS</span>
-                      <select
-                        aria-label="DoH DNS"
-                        value={state?.dnsUpstream || 'cloudflare'}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ dnsUpstream: e.target.value as 'cloudflare' | 'quad9' | 'adguard' })}
-                      >
-                        <option value="cloudflare">Cloudflare (1.1.1.1)</option>
-                        <option value="quad9">Quad9 (9.9.9.9)</option>
-                        <option value="adguard">AdGuard (94.140.14.14 — с фильтрацией)</option>
-                      </select>
-                    </label>
-                    <label className="row" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={state?.strictTls13 !== false}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ strictTls13: e.target.checked })}
-                      />
-                      Строгий TLS 1.3
-                    </label>
-                    <label className="field">
-                      <span>Отпечаток uTLS</span>
-                      <select
-                        aria-label="Отпечаток uTLS"
-                        value={state?.utlsFingerprint || 'chrome'}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ utlsFingerprint: e.target.value as 'chrome' | 'firefox' | 'safari' | 'randomized' })}
-                      >
-                        <option value="chrome">Chrome</option>
-                        <option value="firefox">Firefox</option>
-                        <option value="safari">Safari</option>
-                        <option value="randomized">Random</option>
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>Обход DPI (TLS Fragment)</span>
-                      <select
-                        aria-label="TLS Fragment"
-                        value={state?.tlsFragment || 'off'}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ tlsFragment: e.target.value as 'off' | 'fragment' | 'record' })}
-                      >
-                        <option value="off">Выключен</option>
-                        <option value="record">Record Fragment (рекомендуется)</option>
-                        <option value="fragment">TCP Fragment (при жёстком DPI)</option>
-                      </select>
-                    </label>
-                    <label className="row" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(state?.adBlock)}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ adBlock: e.target.checked })}
-                      />
-                      Блокировать рекламу и трекеры (rule_set)
-                    </label>
-                    <hr />
-                    {!confirmRotate ? (
-                      <div className="row-wrap">
-                        <button className="danger sm" disabled={stateLocked} onClick={() => setConfirmRotate(true)}>
-                          Ротировать ключи
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="alert warn" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                        <span>Новые UUID, пароль Trojan, путь подписки и учётные данные Telegram SOCKS5 потребуют передеплоя BPB Worker и обновления подписки на всех устройствах.</span>
-                        <div className="row-wrap">
-                          <button className="danger sm" disabled={stateLocked} onClick={() => void handleRotateKeys()}>
-                            Подтвердить ротацию
-                          </button>
-                          <button className="sm" disabled={busy} onClick={() => setConfirmRotate(false)}>
-                            Отмена
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    <hr />
-                    <label className="field">
-                      <span>Портативная копия (.vpnbak)</span>
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        aria-label="Пароль для портативной копии"
-                        placeholder="Пароль шифрования (мин. 8 символов)"
-                        value={portablePass}
-                        disabled={busy}
-                        onChange={e => setPortablePass(e.target.value)}
-                      />
-                    </label>
-                    <div className="row-wrap">
-                      <button className="sm" disabled={busy || portablePass.length < 8} onClick={() => void handleExportPortable()}>
-                        Экспорт .vpnbak
-                      </button>
-                      <button
-                        className="sm"
-                        disabled={stateLocked || portablePass.length < 8}
-                        onClick={() => void handleImportPortable()}
-                      >
-                        Импорт .vpnbak
-                      </button>
-                    </div>
-                    <p className="muted" style={{ fontSize: 12 }}>
-                      Бесплатный режим скрывает трафик от провайдера и DPI, предотвращает утечки DNS (DoH через туннель) и шифрует локальные секреты. При этом Gcore CDN и Cloudflare терминируют TLS на своей стороне и технически видят метаданные подключений.
-                    </p>
-                  </div></details>
-                  <details><summary>Маршрутизация (Split Tunneling)</summary><div className="inside">
-                    <label className="field">
-                      <span>Режим подключения</span>
-                      <select
-                        aria-label="Режим подключения"
-                        value={state?.connectionMode || 'proxy'}
-                        disabled={stateLocked}
-                        onChange={e => void handleSecuritySetting({ connectionMode: e.target.value as 'proxy' | 'tun' })}
-                      >
-                        <option value="proxy">Системный прокси (без прав администратора)</option>
-                        <option value="tun">TUN + Kill Switch (весь трафик ОС, нужны права администратора)</option>
-                      </select>
-                    </label>
-                    {state?.connectionMode === 'tun' && (
-                      <p className="warn" style={{ fontSize: 12 }}>
-                        Режим TUN использует strict_route (Kill Switch) и требует запуска приложения от имени администратора. Системный прокси ОС в этом режиме не включается.
-                      </p>
-                    )}
-                    <label className="field">
-                      <span>Режим маршрутизации</span>
-                      <select
-                        aria-label="Режим маршрутизации"
-                        value={state?.splitMode || 'all'}
-                        disabled={busy}
-                        onChange={e => void handleSecuritySetting({ splitMode: e.target.value as 'all' | 'foreign' })}
-                      >
-                        <option value="all">Весь трафик через VPN</option>
-                        <option value="foreign">Только зарубежный (.ru, банки, Госуслуги — напрямую)</option>
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>Свои домены-исключения (напрямую, до 200)</span>
-                      <textarea
-                        aria-label="Домены-исключения"
-                        placeholder="example.ru&#10;mybank.com"
-                        value={directDomainsText}
-                        disabled={busy}
-                        onChange={e => setDirectDomainsText(e.target.value)}
-                      />
-                    </label>
-                    <div className="row-wrap">
-                      <button
-                        className="sm"
-                        disabled={busy}
-                        onClick={async () => {
-                          const list = directDomainsText
-                            .split(/[\s,;]+/)
-                            .map((s) => s.trim())
-                            .filter(Boolean);
-                          await handleSecuritySetting({ directDomains: list });
-                        }}
-                      >
-                        Сохранить исключения
-                      </button>
-                    </div>
-                  </div></details>
-                  <details><summary>Приложение и обновления</summary><div className="inside">
-                    <label className="row" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={state?.minimizeToTray !== false}
-                        disabled={busy}
-                        onChange={async e => {
-                          try {
-                            setState(await window.vpnApi.updateState({ minimizeToTray: e.target.checked }));
-                          } catch (error) {
-                            setBanner({ type: 'err', text: String(error) });
-                          }
-                        }}
-                      />
-                      Сворачивать в системный трей при закрытии окна
-                    </label>
-                    <label className="row" style={{ cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(state?.autoStart)}
-                        disabled={busy}
-                        onChange={async e => {
-                          try {
-                            setState(await window.vpnApi.updateState({ autoStart: e.target.checked }));
-                          } catch (error) {
-                            setBanner({ type: 'err', text: String(error) });
-                          }
-                        }}
-                      />
-                      Запускать вместе с системой (свёрнутым в трей)
-                    </label>
-                    <div className="row-wrap">
-                      <button className="sm" disabled={checkingUpdate || busy} aria-busy={checkingUpdate} onClick={() => void handleCheckUpdates()}>
-                        {checkingUpdate ? 'Проверяем…' : 'Проверить обновления'}
-                      </button>
-                      {updateInfo?.ok && (
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          {updateInfo.updateAvailable
-                            ? `Доступна v${updateInfo.latestVersion}`
-                            : `Актуальная версия v${updateInfo.currentVersion}`}
-                        </span>
-                      )}
-                    </div>
-                  </div></details>
-                  <details><summary>Резервная копия</summary><div className="inside">
-                  <p className="muted">Зашифрованная копия конфигурации для того же пользователя ОС. OAuth-токены не включаются.</p>
-                  <button disabled={busy} onClick={() => void handleBackup()}>Сохранить резервную копию</button>
-                  <button disabled={stateLocked} onClick={() => void handleRestore()}>Восстановить из копии</button>
-                  </div></details>
-                  <h2>Gcore IP-адреса и пинг</h2>
-                  <div className="row-wrap">
-                    <button className="sm primary" aria-busy={busy && action === 'test'} disabled={busy || !state?.gcoreDomain} onClick={() => void handleRunDiagnostics(false)}>
-                      Проверить задержку (TLS)
-                    </button>
-                    <button className="sm" aria-busy={busy && action === 'update'} disabled={busy || !oauthLoggedIn} onClick={() => void handleRedeployWithIps()}>
-                      Обновить воркер с этими IP
-                    </button>
-                  </div>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>IP</th>
-                        <th>Название</th>
-                        <th>Статус</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {state?.nodes.map(([ip, name], index) => {
-                        const t = nodeTests[ip];
-                        return (
-                          <tr key={`${ip}-${index}`}>
-                            <td className="mono">{ip}</td>
-                            <td>{name}</td>
-                            <td>
-                              {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error || 'Ошибка'}</span>}
-                            </td>
-                            <td>
-                              <button className="sm" disabled={busy || state.nodes.length === 1} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(index)}>×</button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                  {noNodes && <p className="muted">Добавьте IP-адрес Gcore для запуска VPN и Telegram-прокси.</p>}
-                  {state?.nodes.length === 1 && <p className="muted">Чтобы заменить последний IP-адрес, сначала добавьте новый.</p>}
-                  <div className="row">
-                    <input
-                      type="text"
-                      aria-label="Новый Gcore IPv4" placeholder="Новый Gcore IPv4"
-                      value={newIp}
-                      aria-invalid={ipError}
-                      aria-describedby={ipError ? 'ip-error' : undefined}
-                      onChange={(e) => { setNewIp(e.target.value); setIpError(false); }}
-                    />
-                    <input
-                      type="text"
-                      aria-label="Имя узла" placeholder="Имя узла (опц.)"
-                      value={newIpName}
-                      onChange={(e) => setNewIpName(e.target.value)}
-                    />
-                    <button className="sm" disabled={busy || !newIp.trim()} onClick={() => void handleAddIp()}>Добавить</button>
-                  </div>
-                  {ipError && <p className="err" role="alert" id="ip-error">Введите IPv4 из четырёх чисел от 0 до 255 без ведущих нулей, например 92.223.84.84.</p>}
-                  <details>
-                    <summary>Сканер Clean IP (до 30 адресов)</summary>
-                    <div className="inside">
-                      <p className="muted" style={{ fontSize: 12 }}>
-                        Проверяет TLS-рукопожатие (порт 443, SNI вашего Gcore-домена) для встроенных и дополнительных IPv4. Приватные адреса автоматически отбрасываются.
-                      </p>
-                      <textarea
-                        aria-label="Дополнительные IPv4 для сканирования"
-                        placeholder="Дополнительные IPv4 через пробел или новую строку (опц.)"
-                        value={scanCustomIps}
-                        disabled={scanningIps || busy}
-                        onChange={(e) => setScanCustomIps(e.target.value)}
-                      />
-                      <div className="row-wrap">
-                        <button className="sm primary" disabled={scanningIps || busy || !state?.gcoreDomain} aria-busy={scanningIps} onClick={() => void handleScanCleanIps()}>
-                          {scanningIps ? 'Сканируем…' : 'Сканировать Clean IP'}
-                        </button>
-                        {scanResults.some((r) => r.ok) && (
-                          <>
-                            <button className="sm" disabled={busy} onClick={() => void applyScannedNodes(scanResults.filter((r) => r.ok).slice(0, 3))}>
-                              Авто топ-3
-                            </button>
-                            <button
-                              className="sm"
-                              disabled={busy || selectedScanIps.size === 0}
-                              onClick={() => void applyScannedNodes(scanResults.filter((r) => r.ok && selectedScanIps.has(r.ip)))}
-                            >
-                              Применить выбранные ({selectedScanIps.size})
-                            </button>
-                          </>
-                        )}
-                      </div>
-                      {scanSkipped > 0 && (
-                        <p className="muted" style={{ fontSize: 12 }}>Пропущено приватных/зарезервированных адресов: {scanSkipped}</p>
-                      )}
-                      {scanResults.length > 0 && (
-                        <table className="table">
-                          <thead>
-                            <tr>
-                              <th style={{ width: 28 }}></th>
-                              <th>IP</th>
-                              <th>Метка</th>
-                              <th>Задержка</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {scanResults.map((r) => (
-                              <tr key={r.ip}>
-                                <td>
-                                  <input
-                                    type="checkbox"
-                                    disabled={!r.ok || busy}
-                                    checked={selectedScanIps.has(r.ip)}
-                                    onChange={(e) => {
-                                      setSelectedScanIps((prev) => {
-                                        const next = new Set(prev);
-                                        if (e.target.checked) next.add(r.ip);
-                                        else next.delete(r.ip);
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                </td>
-                                <td className="mono">{r.ip}</td>
-                                <td>{r.name}</td>
-                                <td>{r.ok ? <span className="ok">{r.latencyMs} мс</span> : <span className="err">{r.error || 'Ошибка'}</span>}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
-                  </details>
-                </div>
-              </div>
+              <motion.div
+                key="final-settings"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={MOTION_TAB}
+              >
+              <VpnSettings
+                state={state}
+                status={status}
+                panelUrl={panelUrl}
+                oauthLoggedIn={oauthLoggedIn}
+                busy={busy}
+                action={action}
+                stateLocked={stateLocked}
+                noNodes={noNodes}
+                nodeTests={nodeTests}
+                copiedKey={copiedKey}
+                newIp={newIp}
+                ipError={ipError}
+                newIpName={newIpName}
+                confirmRotate={confirmRotate}
+                portablePass={portablePass}
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                scanCustomIps={scanCustomIps}
+                scanningIps={scanningIps}
+                scanResults={scanResults}
+                selectedScanIps={selectedScanIps}
+                scanSkipped={scanSkipped}
+                directDomainsText={directDomainsText}
+                onCopy={(key, val) => void copy(key, val)}
+                onUpdateStateField={(patch) => {
+                  void window.vpnApi
+                    .updateState(patch)
+                    .then((next) => {
+                      setState(next);
+                      toast.success('Настройка сохранена');
+                    })
+                    .catch((error) => {
+                      setBanner({ type: 'err', text: String(error) });
+                    });
+                }}
+                onSecuritySetting={(patch) => void handleSecuritySetting(patch)}
+                onSetConfirmRotate={setConfirmRotate}
+                onRotateKeys={() => void handleRotateKeys()}
+                onSetPortablePass={setPortablePass}
+                onExportPortable={() => void handleExportPortable()}
+                onImportPortable={() => void handleImportPortable()}
+                onBackup={() => void handleBackup()}
+                onRestore={() => void handleRestore()}
+                onCheckUpdates={() => void handleCheckUpdates()}
+                onSetDirectDomainsText={setDirectDomainsText}
+                onRunNodePing={() => void handleRunDiagnostics(false)}
+                onRedeployWithIps={() => void handleRedeployWithIps()}
+                onSetNewIp={(val) => {
+                  setNewIp(val);
+                  setIpError(false);
+                }}
+                onSetNewIpName={setNewIpName}
+                onAddIp={() => void handleAddIp()}
+                onRemoveIp={(index) => void handleRemoveIp(index)}
+                onSetScanCustomIps={setScanCustomIps}
+                onScanCleanIps={() => void handleScanCleanIps()}
+                onApplyScannedNodes={(items) => void applyScannedNodes(items)}
+                onToggleScanIp={(ip, checked) => {
+                  setSelectedScanIps((prev) => {
+                    const next = new Set(prev);
+                    if (checked) next.add(ip);
+                    else next.delete(ip);
+                    return next;
+                  });
+                }}
+              />
+              </motion.div>
             )}
           </>
         )}
 
-        </section>
-        <details className="logs">
-          <summary><Icon name="log" />Лог работы</summary>
-          <div className="log-box">
-            {logs.length === 0 ? (
-              <div className="muted">Логи операций появятся здесь...</div>
-            ) : (
-              logs.map((l, idx) => (
-                <div key={idx} className={`log-line ${l.level}`}>
-                  [{l.time}] [{l.source}] {l.message}
-                </div>
-              ))
-            )}
-          </div>
-        </details>
+        </motion.section>
+        <ConsoleDrawer logs={logs} />
+        <footer className="app-footer-bar">
+          <button
+            className="ds-btn ds-btn-ghost"
+            disabled={pending || proxyPending || !state}
+            onClick={() => profileDialog.current?.showModal()}
+          >
+            Мои VPN
+          </button>
+        </footer>
         </>}
       </main>
+      <Toaster
+        theme="dark"
+        position="bottom-right"
+        toastOptions={{
+          style: {
+            background: '#111114',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            color: '#f4f4f5',
+            borderRadius: '8px',
+          },
+        }}
+      />
     </div>
+    </MotionConfig>
   );
 }

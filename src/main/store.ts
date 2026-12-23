@@ -6,11 +6,11 @@ import type { BuilderState, ProfileSummary } from '../shared/types';
 import { decryptPortableBackup, encryptPortableBackup } from './cryptoBackup';
 
 export const DEFAULT_GCORE_NODES: Array<[string, string]> = [
-  ['92.223.84.84', '1. Gcore NL (92.223)'],
-  ['185.158.211.186', '2. Gcore PL (185.158)'],
-  ['212.47.156.36', '3. Gcore FI (212.47)'],
-  ['130.193.165.50', '4. Gcore BG (130.193)'],
-  ['185.48.136.150', '5. Gcore PL (185.48)'],
+  ['185.158.211.186', '1. Gcore PL (185.158)'],
+  ['185.48.136.150', '2. Gcore PL (185.48)'],
+  ['130.193.165.50', '3. Gcore BG (130.193)'],
+  ['92.223.84.253', '4. Gcore NL (92.223)'],
+  ['212.47.156.36', '5. Gcore FI (212.47)'],
 ];
 
 function randomChars(charset: string, length: number): string {

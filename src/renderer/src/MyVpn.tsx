@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import type {
   LeakTestReport,
   ProxyStatus,
@@ -8,6 +9,8 @@ import type {
   TrafficStats,
 } from '../../shared/types';
 import type { DirectVpnChecks, ProxyCheck } from './vpnDiagnostics';
+import { MOTION_DISCLOSURE, MOTION_ENTER, MOTION_SPRING_PRESS, MOTION_SWAP } from './lib/motionTokens';
+import { DsSelect } from './components/DsSelect';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
@@ -46,11 +49,24 @@ export function VpnConnection({ ready, noNodes, status, busy, toggling, traffic,
           ? { tone: 'ok', label: 'Локальный прокси подключён' }
           : { tone: '', label: 'VPN выключен' };
 
+  const isPulsing = Boolean(myVpnRunning || reconnecting || toggling);
+  const buttonStateKey = reconnecting ? 'reconnecting' : canStop ? 'stop' : 'start';
+  const buttonLabel = reconnecting ? 'Отменить переподключение' : canStop ? 'Отключить VPN' : 'Запустить мой VPN';
+
   return (
     <section className="card vpn-connection" aria-labelledby="vpn-connection-title">
       <h2 id="vpn-connection-title">Подключение на этом компьютере</h2>
       <div role="status">
-        <span className={`badge ${connection.tone}`}><span className="dot" />{connection.label}</span>
+        <motion.span
+          key={connection.label}
+          className={`badge ${connection.tone}`}
+          initial={MOTION_SWAP.initial}
+          animate={MOTION_SWAP.animate}
+          transition={MOTION_SWAP.transition}
+        >
+          <span className={`dot ${isPulsing ? 'status-dot-pulse' : ''}`} />
+          {connection.label}
+        </motion.span>
       </div>
       {proxyProtectionActive ? (
         <p className="warn">Отключите VPN, чтобы восстановить прежние настройки системного прокси.</p>
@@ -65,20 +81,45 @@ export function VpnConnection({ ready, noNodes, status, busy, toggling, traffic,
             : 'Подключение через системный прокси или TUN.'}
         </p>
       )}
-      {myVpnRunning && traffic && (
-        <div className="traffic-strip mono" aria-label="Трафик сессии">
-          <span>↓ {formatRate(traffic.downBps)}</span>
-          <span>↑ {formatRate(traffic.upBps)}</span>
-          <span className="muted">Сессия: ↓ {formatBytes(traffic.totalDown)} / ↑ {formatBytes(traffic.totalUp)}</span>
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {myVpnRunning && traffic && (
+          <motion.div
+            key="traffic-strip"
+            className="traffic-strip mono"
+            aria-label="Трафик сессии"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={MOTION_DISCLOSURE}
+            style={{ overflow: 'hidden' }}
+          >
+            <span>↓ {formatRate(traffic.downBps)}</span>
+            <span>↑ {formatRate(traffic.upBps)}</span>
+            <span className="muted">Сессия: ↓ {formatBytes(traffic.totalDown)} / ↑ {formatBytes(traffic.totalUp)}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {!ready && <p className="warn">Завершите настройку Cloudflare и Gcore в мастере.</p>}
       {ready && noNodes && <p className="warn">Для запуска добавьте IP-адрес Gcore в разделе «Настройки и IP».</p>}
       <div className="row-wrap">
-        <button className={canStop ? 'danger' : 'primary'} aria-busy={toggling}
-          disabled={busy || !status || (!canStop && (!ready || noNodes))} onClick={onToggle}>
-          {reconnecting ? 'Отменить переподключение' : canStop ? 'Отключить VPN' : 'Запустить мой VPN'}
-        </button>
+        <motion.button
+          className={canStop ? 'danger' : 'primary'}
+          aria-busy={toggling}
+          disabled={busy || !status || (!canStop && (!ready || noNodes))}
+          onClick={onToggle}
+          whileTap={busy ? undefined : { scale: 0.97 }}
+          transition={MOTION_SPRING_PRESS}
+        >
+          <motion.span
+            key={buttonStateKey}
+            initial={MOTION_SWAP.initial}
+            animate={MOTION_SWAP.animate}
+            transition={MOTION_SWAP.transition}
+            style={{ display: 'inline-flex', alignItems: 'center' }}
+          >
+            {buttonLabel}
+          </motion.span>
+        </motion.button>
       </div>
     </section>
   );
@@ -199,20 +240,38 @@ export function VpnLeakTest({ proxyRunning, busy, checking, report, onRun }: Lea
           {checking ? 'Проверяем…' : 'Проверить утечки'}
         </button>
       </div>
-      {!report ? (
-        <p className="muted">Сравнивает внешний IPv4 напрямую и через VPN, проверяет прямой IPv6, DNS через туннель и TLS 1.3.</p>
-      ) : (
-        <dl className="vpn-checks leak-checks">
-          {report.items.map((item) => (
-            <div key={item.id}>
-              <dt>{item.label}</dt>
-              <dd className={item.status === 'ok' ? 'ok' : item.status === 'warn' ? 'warn' : 'err'}>
-                {item.detail}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      <AnimatePresence mode="wait" initial={false}>
+        {!report ? (
+          <motion.p
+            key="leak-empty"
+            className="muted"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={MOTION_ENTER}
+          >
+            Сравнивает внешний IPv4 напрямую и через VPN, проверяет прямой IPv6, DNS через туннель и TLS 1.3.
+          </motion.p>
+        ) : (
+          <motion.dl
+            key="leak-report"
+            className="vpn-checks leak-checks"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={MOTION_ENTER}
+          >
+            {report.items.map((item) => (
+              <div key={item.id}>
+                <dt>{item.label}</dt>
+                <dd className={item.status === 'ok' ? 'ok' : item.status === 'warn' ? 'warn' : 'err'}>
+                  {item.detail}
+                </dd>
+              </div>
+            ))}
+          </motion.dl>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
@@ -251,38 +310,73 @@ export function VpnSpeedTest({
         )}
       </div>
       <div className="row-wrap">
-        <label className="inline-field">
+        <div className="inline-field">
           <span className="muted">Объём</span>
-          <select aria-label="Объём теста скорости" value={sizeMb} disabled={running} onChange={e => onSizeChange(Number(e.target.value) as SpeedTestSizeMb)}>
-            <option value={1}>1 МБ</option>
-            <option value={5}>5 МБ</option>
-            <option value={10}>10 МБ</option>
-            <option value={25}>25 МБ</option>
-          </select>
-        </label>
-        <label className="inline-field">
+          <DsSelect
+            compact
+            ariaLabel="Объём теста скорости"
+            value={String(sizeMb)}
+            disabled={running}
+            onValueChange={(v) => onSizeChange(Number(v) as SpeedTestSizeMb)}
+            options={[
+              { value: '1', label: '1 МБ' },
+              { value: '5', label: '5 МБ' },
+              { value: '10', label: '10 МБ' },
+              { value: '25', label: '25 МБ' },
+            ]}
+          />
+        </div>
+        <div className="inline-field">
           <span className="muted">Направление</span>
-          <select aria-label="Направление теста скорости" value={direction} disabled={running} onChange={e => onDirectionChange(e.target.value as SpeedTestDirection)}>
-            <option value="both">Туда и обратно</option>
-            <option value="download">Только download</option>
-            <option value="upload">Только upload</option>
-          </select>
-        </label>
+          <DsSelect
+            compact
+            ariaLabel="Направление теста скорости"
+            value={direction}
+            disabled={running}
+            onValueChange={(v) => onDirectionChange(v as SpeedTestDirection)}
+            options={[
+              { value: 'both', label: 'Туда и обратно' },
+              { value: 'download', label: 'Только download' },
+              { value: 'upload', label: 'Только upload' },
+            ]}
+          />
+        </div>
       </div>
-      {running && <p className="muted">Выполняется тест скорости ({sizeMb} МБ) через туннель…</p>}
-      {!running && result && (
-        result.canceled ? (
-          <p className="muted">Тест скорости отменён.</p>
-        ) : result.ok ? (
-          <dl className="vpn-checks">
-            <div><dt>Пинг (медиана)</dt><dd className="ok">{result.pingMs != null ? `${result.pingMs} мс` : '—'}</dd></div>
-            <div><dt>Download</dt><dd className="ok">{result.downloadMbps != null ? `${result.downloadMbps} Мбит/с` : '—'}</dd></div>
-            <div><dt>Upload</dt><dd className="ok">{result.uploadMbps != null ? `${result.uploadMbps} Мбит/с` : '—'}</dd></div>
-          </dl>
-        ) : (
-          <p className="err">{result.error || 'Не удалось выполнить тест скорости.'}</p>
-        )
-      )}
+      <AnimatePresence mode="wait" initial={false}>
+        {running ? (
+          <motion.div
+            key="speed-running"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={MOTION_ENTER}
+            className="shimmer-status"
+          >
+            <p className="muted">Выполняется тест скорости ({sizeMb} МБ) через туннель…</p>
+            <div className="shimmer-bar" aria-hidden="true" />
+          </motion.div>
+        ) : result ? (
+          <motion.div
+            key="speed-result"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={MOTION_ENTER}
+          >
+            {result.canceled ? (
+              <p className="muted">Тест скорости отменён.</p>
+            ) : result.ok ? (
+              <dl className="vpn-checks">
+                <div><dt>Пинг (медиана)</dt><dd className="ok">{result.pingMs != null ? `${result.pingMs} мс` : '—'}</dd></div>
+                <div><dt>Download</dt><dd className="ok">{result.downloadMbps != null ? `${result.downloadMbps} Мбит/с` : '—'}</dd></div>
+                <div><dt>Upload</dt><dd className="ok">{result.uploadMbps != null ? `${result.uploadMbps} Мбит/с` : '—'}</dd></div>
+              </dl>
+            ) : (
+              <p className="err">{result.error || 'Не удалось выполнить тест скорости.'}</p>
+            )}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </section>
   );
 }

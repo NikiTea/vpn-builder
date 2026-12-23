@@ -279,10 +279,70 @@ function extractRawApiMessage(resp: HttpJsonResponse<unknown>): string {
 }
 
 function extractApiError(resp: HttpJsonResponse<unknown>): string {
+  const rawMsg = extractRawApiMessage(resp);
   if (resp.status === 401 || resp.status === 403) {
-    return 'Неверный API-токен Gcore или недостаточно прав (нужны права на CDN).';
+    if (/not activated|subscription|plan|trial|verify|email/i.test(rawMsg)) {
+      return `CDN ещё не активирован или email не подтверждён (${rawMsg}). Откройте «Network → CDN → Start for free» и подтвердите почту в Gcore.`;
+    }
+    return rawMsg && rawMsg !== `HTTP ${resp.status}`
+      ? `Доступ запрещён Gcore (${resp.status}): ${rawMsg}`
+      : 'Неверный API-токен Gcore или недостаточно прав (нужны права на CDN).';
   }
-  return extractRawApiMessage(resp);
+  return rawMsg;
+}
+
+interface GcoreWaapDomain {
+  id?: number;
+  name?: string;
+  status?: string;
+}
+
+async function tryDisableWaap(
+  cleanToken: string,
+  domain: string,
+  bootstrapPort: number | null,
+  onLog?: GcoreLogFn
+): Promise<void> {
+  try {
+    const listResp = await gcoreApi<GcoreWaapDomain[] | { results?: GcoreWaapDomain[] }>(
+      cleanToken,
+      'GET',
+      '/waap/v1/domains',
+      bootstrapPort
+    );
+    if (!listResp.ok) {
+      if (listResp.status === 404 || listResp.status === 403) return;
+      onLog?.(`Не удалось проверить WAAP (HTTP ${listResp.status}) — при ошибке 503 отключите WAAP вручную.`, 'warn');
+      return;
+    }
+    const items = Array.isArray(listResp.data)
+      ? listResp.data
+      : Array.isArray(listResp.data?.results)
+        ? listResp.data.results
+        : [];
+    const target = items.find(
+      (d) => typeof d.name === 'string' && d.name.toLowerCase() === domain.toLowerCase()
+    );
+    if (!target || typeof target.id !== 'number') return;
+    if (target.status === 'disabled') {
+      onLog?.(`WAAP для ${domain} уже отключён.`, 'info');
+      return;
+    }
+    const patchResp = await gcoreApi(
+      cleanToken,
+      'PATCH',
+      `/waap/v1/domains/${target.id}`,
+      bootstrapPort,
+      { status: 'disabled' }
+    );
+    if (patchResp.ok) {
+      onLog?.(`WAAP для ${domain} отключён автоматически.`, 'info');
+    } else {
+      onLog?.(`Не удалось отключить WAAP автоматически (HTTP ${patchResp.status}) — отключите его в Gcore вручную.`, 'warn');
+    }
+  } catch {
+    onLog?.('Не удалось проверить/отключить WAAP автоматически — при ошибке 503 выключите его вручную.', 'warn');
+  }
 }
 
 export async function autoSetupGcoreCdn(
@@ -366,6 +426,7 @@ export async function autoSetupGcoreCdn(
       if (!patchResp.ok) {
         return { ok: false, error: `Не удалось обновить опции ресурса: ${extractApiError(patchResp)}` };
       }
+      await tryDisableWaap(cleanToken, existingMatch.cname, bootstrapPort, onLog);
       return { ok: true, gcoreDomain: existingMatch.cname };
     }
 
@@ -378,8 +439,8 @@ export async function autoSetupGcoreCdn(
       bootstrapPort,
       {
         name: `vpn-origin-${suffix}`,
-        useNext: true,
-        origins: [{ source: cleanOrigin, enabled: true, backup: false }],
+        use_next: true,
+        sources: [{ source: cleanOrigin, enabled: true, backup: false }],
       }
     );
 
@@ -410,6 +471,7 @@ export async function autoSetupGcoreCdn(
     }
 
     const finalCname = createResp.data?.cname || cname;
+    await tryDisableWaap(cleanToken, finalCname, bootstrapPort, onLog);
     onLog?.(`Gcore CDN настроен автоматически: ${finalCname}`, 'info');
     return { ok: true, gcoreDomain: finalCname };
   } catch (err) {

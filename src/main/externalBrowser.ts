@@ -464,16 +464,8 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       }
     });
 
-    server.on('error', (err) => {
-      if (myGen === routerGeneration) {
-        pendingRouterServer = null;
-        routerStartPromise = null;
-        rejectPendingStart = null;
-      }
-      settleReject(err);
-    });
-
-    server.listen(0, '127.0.0.1', () => {
+    let triedFallbackPort = false;
+    const onListening = () => {
       if (myGen !== routerGeneration) {
         try {
           server.closeAllConnections?.();
@@ -501,7 +493,24 @@ export function ensureWizardBrowserProxy(): Promise<number> {
         }
         settleReject(new Error('Не удалось получить локальный порт маршрутизатора браузера'));
       }
+    };
+
+    server.once('listening', onListening);
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (!triedFallbackPort && (err.code === 'EADDRINUSE' || err.code === 'EACCES') && myGen === routerGeneration) {
+        triedFallbackPort = true;
+        server.listen(0, '127.0.0.1');
+        return;
+      }
+      if (myGen === routerGeneration) {
+        pendingRouterServer = null;
+        routerStartPromise = null;
+        rejectPendingStart = null;
+      }
+      settleReject(err);
     });
+
+    server.listen(18976, '127.0.0.1');
   });
 
   return routerStartPromise;
