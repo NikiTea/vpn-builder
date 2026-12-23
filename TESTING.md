@@ -1,4 +1,12 @@
-# Validation report (1.2.0 candidate)
+# Validation report
+
+## 1.2.2 checks on Windows (2026-12-21 UTC)
+
+- On [the published tag](https://github.com/NikiTea/vpn-builder/tree/v1.2.2), `npm run typecheck`, `npm run build`, all 36 tests in `npm test` and `npm run test:ui` passed. Chrome checked the dashboard, diagnostics and profile state changes with mock APIs at widths of 390, 780 and 1280 pixels.
+- The [release workflow](https://github.com/NikiTea/vpn-builder/actions/runs/50899611426) succeeded. The distribution links and the Scoop Portable entry were checked against GitHub release metadata.
+- These checks did not install the packaged applications or use live Cloudflare or Gcore accounts. Simulated response times in screenshots are examples. They do not measure service performance.
+
+## Historical validation of the 1.2.0 candidate
 
 - 11/11 Node regression tests passed in the available sandbox using the globally installed TypeScript transpiler in place of `esbuild.transformSync`. The test file itself is configured to use the project's normal esbuild dependency. The test mocks simulate Electron and OS proxy commands; they do not prove that the real OS or keyring works.
 - 14 TypeScript/TSX implementation files transpiled without syntax diagnostics using the globally installed TypeScript compiler. This is not a full semantic typecheck.
