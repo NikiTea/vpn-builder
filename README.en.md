@@ -34,7 +34,7 @@ scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/
 
 ## First run
 
-[![My VPN dashboard in 1.2.2 with sample data](https://nikitea.github.io/vpn-builder/step-4.png)](https://nikitea.github.io/vpn-builder/step-4.png)
+[![My VPN dashboard in 1.3.1 with sample data](https://nikitea.github.io/vpn-builder/step-4.png)](https://nikitea.github.io/vpn-builder/step-4.png)
 
 *The sample above uses a demo QR code and simulated results. Never share your own subscription link or QR code.*
 
