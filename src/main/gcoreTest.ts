@@ -18,9 +18,51 @@ function parseIpv4Parts(ip: string): [number, number, number, number] | null {
   return [parts[0], parts[1], parts[2], parts[3]];
 }
 
+function parseIpv6Words(ip: string): number[] | null {
+  if (!ip || net.isIP(ip) !== 6) return null;
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+
+  const parseSegment = (segment: string): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(':');
+    const words: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = parseIpv4Parts(tok);
+        if (!v4) return null;
+        words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+        words.push(parseInt(tok, 16));
+      }
+    }
+    return words;
+  };
+
+  if (halves.length === 1) {
+    const words = parseSegment(halves[0]);
+    return words && words.length === 8 ? words : null;
+  }
+
+  const left = parseSegment(halves[0]);
+  const right = parseSegment(halves[1]);
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function wordsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 export function isPrivateOrReservedIp(rawIp: string): boolean {
+  if (typeof rawIp !== 'string') return true;
   const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  const ipWithoutZone = ip.includes('%') ? ip.slice(0, ip.indexOf('%')) : ip;
+  const ipWithoutZone = ip.includes(':') && ip.includes('%') ? ip.slice(0, ip.indexOf('%')) : ip;
   const ver = net.isIP(ipWithoutZone);
   if (ver === 0) return true;
 
@@ -40,38 +82,42 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
     return false;
   }
 
-  // IPv6 checks (including IPv4-mapped ::ffff:a.b.c.d and hex form ::ffff:7f00:1)
-  if (ipWithoutZone === '::' || ipWithoutZone === '::1') return true;
-  if (ipWithoutZone.startsWith('::ffff:')) {
-    const mapped = ipWithoutZone.slice('::ffff:'.length);
-    if (net.isIP(mapped) === 4) {
-      return isPrivateOrReservedIp(mapped);
-    }
-    const hexMatch = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      return isPrivateOrReservedIp(v4);
-    }
-    return true;
-  }
+  // Canonical IPv6 checks on all eight 16-bit words (blocks expanded/non-canonical SSRF bypasses)
+  const w = parseIpv6Words(ipWithoutZone);
+  if (!w) return true;
 
-  // Expand first 16-bit hextet to detect fc00::/7 (ULA), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast), 100::/64 (discard)
-  const firstGroup = ipWithoutZone.split(':')[0];
-  if (!firstGroup) {
-    // Starts with :: (e.g. ::1 handled above, ::ffff: handled above, ::a.b.c.d IPv4-compatible)
-    const rest = ipWithoutZone.slice(2);
-    if (net.isIP(rest) === 4) return isPrivateOrReservedIp(rest);
+  const firstFiveZero = w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0;
+  // ::/128 (unspecified), ::1/128 (loopback), ::/96 (IPv4-compatible)
+  if (firstFiveZero && w[5] === 0) {
+    if (w[6] === 0 && (w[7] === 0 || w[7] === 1)) return true;
+    return isPrivateOrReservedIp(wordsToIpv4(w[6], w[7]));
+  }
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (firstFiveZero && w[5] === 0xffff) {
+    return isPrivateOrReservedIp(wordsToIpv4(w[6], w[7]));
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated, RFC 2765)
+  if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) {
+    return isPrivateOrReservedIp(wordsToIpv4(w[6], w[7]));
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
+  if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
     return true;
   }
-  const firstVal = parseInt(firstGroup, 16);
-  if (!Number.isFinite(firstVal)) return true;
-  if ((firstVal & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-  if ((firstVal & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((firstVal & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
-  if ((firstVal & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-  if (firstVal === 0x0100) return true; // 100::/64 discard prefix
+  // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
+  if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0x0001) return true;
+  // 100::/64 (discard prefix, RFC 6666)
+  if (w[0] === 0x0100 && w[1] === 0 && w[2] === 0 && w[3] === 0) return true;
+  // 2001:db8::/32 (documentation prefix, RFC 3849)
+  if (w[0] === 0x2001 && w[1] === 0x0db8) return true;
+  // 2002::/16 (6to4 embedding IPv4 in words 1..2)
+  if (w[0] === 0x2002) {
+    return isPrivateOrReservedIp(wordsToIpv4(w[1], w[2]));
+  }
+  if ((w[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((w[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((w[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+  if ((w[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
@@ -159,7 +205,12 @@ export function probeGcoreIp(
     );
 
     socket.on('error', (err) => {
+      socket.destroy();
       finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: err.message });
+    });
+
+    socket.on('close', () => {
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Соединение закрыто' });
     });
 
     socket.on('timeout', () => {
@@ -176,6 +227,20 @@ export async function probeGcoreNodes(
   return Promise.all(nodes.map(([ip, name]) => probeGcoreIp(ip, name, sniHost)));
 }
 
+class NonRetryableSubError extends Error {}
+
+function isRetryableSubError(err: unknown): boolean {
+  if (err instanceof NonRetryableSubError) return false;
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (
+    typeof code === 'string' &&
+    /^(?:CERT_|ERR_TLS_CERT_|UNABLE_TO_VERIFY_|SELF_SIGNED_|DEPTH_ZERO_SELF_SIGNED_|ERR_SSL_)/.test(code)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function fetchPinnedHttps(
   resolvedIp: string,
   family: 4 | 6,
@@ -185,66 +250,99 @@ function fetchPinnedHttps(
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let req: ReturnType<typeof https.request> | null = null;
+    let totalTimer: NodeJS.Timeout | null = null;
+    const clearTotalTimer = () => {
+      if (totalTimer) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
+    };
     const settleResolve = (val: { status: number; body: string }) => {
       if (settled) return;
       settled = true;
+      clearTotalTimer();
       resolve(val);
     };
     const settleReject = (err: unknown) => {
       if (settled) return;
       settled = true;
+      clearTotalTimer();
+      if (req && !req.destroyed) req.destroy();
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
-    const req = https.request(
-      {
-        host: resolvedIp,
-        family,
-        port: 443,
-        path: requestPath,
-        method: 'GET',
-        servername: host,
-        rejectUnauthorized: true,
-        checkServerIdentity: (_h, cert) => tls.checkServerIdentity(host, cert),
-        agent: false,
-        headers: {
-          Host: host,
-          'Cache-Control': 'no-store',
-          Connection: 'close',
+    try {
+      req = https.request(
+        {
+          host: resolvedIp,
+          family,
+          port: 443,
+          path: requestPath,
+          method: 'GET',
+          servername: host,
+          rejectUnauthorized: true,
+          checkServerIdentity: (_h, cert) => tls.checkServerIdentity(host, cert),
+          agent: false,
+          headers: {
+            Host: host,
+            'Cache-Control': 'no-store',
+            Connection: 'close',
+          },
         },
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        if (status >= 300 && status < 400) {
-          res.resume();
-          req.destroy();
-          settleReject(new Error(`Перенаправление (HTTP ${status}) запрещено при проверке подписки`));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let totalBytes = 0;
-        res.on('data', (chunk: Buffer) => {
-          totalBytes += chunk.length;
-          if (totalBytes > MAX_SUB_BODY_BYTES) {
-            res.destroy();
-            req.destroy();
-            settleReject(new Error('Ответ сервера подписки превышает допустимый размер'));
+        (res) => {
+          const status = res.statusCode || 0;
+          if (status >= 300 && status < 400) {
+            res.resume();
+            req?.destroy();
+            settleReject(
+              new NonRetryableSubError(`Перенаправление (HTTP ${status}) запрещено при проверке подписки`)
+            );
             return;
           }
-          chunks.push(chunk);
-        });
-        res.on('error', settleReject);
-        res.on('end', () => {
-          settleResolve({
-            status,
-            body: Buffer.concat(chunks).toString('utf8'),
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          res.on('data', (chunk: Buffer) => {
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_SUB_BODY_BYTES) {
+              res.destroy();
+              req?.destroy();
+              settleReject(
+                new NonRetryableSubError('Ответ сервера подписки превышает допустимый размер')
+              );
+              return;
+            }
+            chunks.push(chunk);
           });
-        });
+          res.on('error', settleReject);
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              settleReject(new Error('Соединение прервано до получения ответа'));
+            }
+          });
+          res.on('end', () => {
+            settleResolve({
+              status,
+              body: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+        }
+      );
+    } catch (err) {
+      settleReject(err);
+      return;
+    }
+
+    totalTimer = setTimeout(() => {
+      if (req && !req.destroyed) {
+        req.destroy(new Error('Таймаут проверки подписки'));
+      } else {
+        settleReject(new Error('Таймаут проверки подписки'));
       }
-    );
+    }, timeoutMs);
 
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error('Таймаут проверки подписки'));
+      req?.destroy(new Error('Таймаут проверки подписки'));
     });
     req.on('error', settleReject);
     req.end();
@@ -279,15 +377,54 @@ export async function testDirectSubscription(
       }
     }
 
-    const chosen = records[0];
-    const family: 4 | 6 = chosen.family === 6 ? 6 : 4;
-    const { status, body } = await fetchPinnedHttps(
-      chosen.address,
-      family,
-      host,
-      `/${encodeURIComponent(securePath)}/gcore`,
-      8000
-    );
+    // Deduplicate verified records and prefer IPv4 first so dual-stack domains work on IPv4-only networks
+    const seen = new Set<string>();
+    const verified = records
+      .map((rec) => ({
+        address: rec.address.trim(),
+        family: (rec.family === 6 || net.isIP(rec.address.trim()) === 6 ? 6 : 4) as 4 | 6,
+      }))
+      .filter((rec) => {
+        const key = rec.address.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    const ordered = [
+      ...verified.filter((rec) => rec.family === 4),
+      ...verified.filter((rec) => rec.family === 6),
+    ];
+
+    const requestPath = `/${encodeURIComponent(securePath)}/gcore`;
+    const totalDeadline = start + 12_000;
+    let fetched: { status: number; body: string } | null = null;
+    let lastErr: unknown;
+    for (let i = 0; i < ordered.length; i++) {
+      const remainingMs = totalDeadline - Date.now();
+      if (i > 0 && remainingMs <= 0) break;
+      const attemptTimeoutMs = i === 0 ? 8000 : Math.min(8000, Math.max(1000, remainingMs));
+      const candidate = ordered[i];
+      try {
+        fetched = await fetchPinnedHttps(
+          candidate.address,
+          candidate.family,
+          host,
+          requestPath,
+          attemptTimeoutMs
+        );
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableSubError(err)) {
+          throw err;
+        }
+      }
+    }
+    if (!fetched) {
+      throw lastErr instanceof Error ? lastErr : new Error('Не удалось подключиться к домену Gcore');
+    }
+
+    const { status, body } = fetched;
     const latencyMs = Date.now() - start;
     if (status < 200 || status >= 300) {
       return { ok: false, status, latencyMs, error: `HTTP ${status}` };
@@ -312,7 +449,12 @@ export async function testDirectSubscription(
 
     let validLines = extractValidLines(trimmed);
     if (validLines.length === 0 && /^[A-Za-z0-9+/=\s_-]+$/.test(trimmed)) {
-      const decoded = Buffer.from(trimmed.replace(/\s+/g, ''), 'base64').toString('utf8');
+      const normalizedB64 = trimmed
+        .replace(/\s+/g, '')
+        .replace(/-/g, '+')
+        .replace(/_/g, '/');
+      const padLen = (4 - (normalizedB64.length % 4)) % 4;
+      const decoded = Buffer.from(normalizedB64 + '='.repeat(padLen), 'base64').toString('utf8');
       validLines = extractValidLines(decoded);
     }
 

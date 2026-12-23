@@ -41,13 +41,14 @@ async function main() {
       console.log('Saved raw-worker.js from GitHub release');
       return;
     }
+    console.warn('Warning: downloaded worker.js does not contain expected marker export{Bo as default}; trying worker.zip...');
   } catch (err) {
     console.log('Direct worker.js download failed, trying worker.zip...', err.message);
   }
 
+  const tmpDir = path.join(ROOT, 'resources', '_tmp_worker');
   try {
     const zipBuf = await downloadBuffer(BPB_ZIP_URL, process.env.BPB_ZIP_SHA256 || digest('worker.zip'));
-    const tmpDir = path.join(ROOT, 'resources', '_tmp_worker');
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
     const zipPath = path.join(tmpDir, 'worker.zip');
@@ -62,16 +63,21 @@ async function main() {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });
     }
     const candidate = path.join(tmpDir, 'worker.js');
-    if (fs.existsSync(candidate) && fs.readFileSync(candidate, 'utf8').includes('export{Bo as default};')) {
-      fs.copyFileSync(candidate, OUT_PATH);
-      markCache(OUT_PATH, BPB_TAG);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-      console.log('Saved raw-worker.js from worker.zip');
-      return;
+    if (fs.existsSync(candidate)) {
+      if (fs.readFileSync(candidate, 'utf8').includes('export{Bo as default};')) {
+        fs.copyFileSync(candidate, OUT_PATH);
+        markCache(OUT_PATH, BPB_TAG);
+        console.log('Saved raw-worker.js from worker.zip');
+        return;
+      }
+      console.warn('Warning: worker.js from worker.zip does not contain expected marker export{Bo as default};');
+    } else {
+      console.warn('Warning: worker.js was not found in worker.zip');
     }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   } catch (err) {
     console.log('worker.zip download failed:', err.message);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
   throw new Error('Could not obtain BPB v5.1.1 worker.js');

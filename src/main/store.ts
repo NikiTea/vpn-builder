@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
 import type { BuilderState, ProfileSummary } from '../shared/types';
+import { decryptPortableBackup, encryptPortableBackup } from './cryptoBackup';
 
 export const DEFAULT_GCORE_NODES: Array<[string, string]> = [
   ['92.223.84.84', '1. Gcore NL (92.223)'],
@@ -27,9 +28,25 @@ function profileIndexPath(): string { return path.join(app.getPath('userData'), 
 function readProfileIndex(): ProfileIndex {
   const file = profileIndexPath();
   if (!fs.existsSync(file)) return { activeId: LEGACY_PROFILE, ids: [LEGACY_PROFILE] };
-  const data = JSON.parse(fs.readFileSync(file, 'utf8')) as ProfileIndex;
-  if (!Array.isArray(data.ids) || !data.ids.every(validProfileId) || !data.ids.includes(LEGACY_PROFILE) || new Set(data.ids).size !== data.ids.length || !data.ids.includes(data.activeId)) throw new Error('Повреждён список VPN-профилей. Файл сохранён без изменений.');
-  return data;
+  let data: unknown;
+  try {
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    throw new Error('Повреждён список VPN-профилей. Файл сохранён без изменений.');
+  }
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    !Array.isArray((data as ProfileIndex).ids) ||
+    !(data as ProfileIndex).ids.every(validProfileId) ||
+    !(data as ProfileIndex).ids.includes(LEGACY_PROFILE) ||
+    new Set((data as ProfileIndex).ids).size !== (data as ProfileIndex).ids.length ||
+    !(data as ProfileIndex).ids.includes((data as ProfileIndex).activeId)
+  ) {
+    throw new Error('Повреждён список VPN-профилей. Файл сохранён без изменений.');
+  }
+  return data as ProfileIndex;
 }
 function writeProfileIndex(index: ProfileIndex): void {
   const file = profileIndexPath();
@@ -45,30 +62,41 @@ export function getUserDataDir(id = getActiveProfileId()): string {
 }
 export function getCfAuthDir(): string { return path.join(getUserDataDir(), 'cf-auth'); }
 export function getStatePath(id = getActiveProfileId()): string { return path.join(getUserDataDir(id), 'state.json'); }
-export function listProfiles(): ProfileSummary[] {
+export async function listProfiles(): Promise<ProfileSummary[]> {
   const index = readProfileIndex();
-  return index.ids.map((id, i) => {
+  const out: ProfileSummary[] = [];
+  for (let i = 0; i < index.ids.length; i++) {
+    const id = index.ids[i];
     try {
-      const state = decodeState(readDiskState(getStatePath(id))) as Partial<BuilderState> | null;
-      return { id, label: state?.accEmail || `VPN ${i + 1}`, projectName: state?.projectName, ready: Boolean(state?.mainDomain && state?.gcoreDomain && !state?.pendingGcoreDomain) };
-    } catch { return { id, label: `VPN ${i + 1} (недоступен)`, ready: false }; }
-  });
+      const decoded = await decodeState(readDiskState(getStatePath(id)));
+      const state = decoded.data as Partial<BuilderState> | null;
+      out.push({
+        id,
+        label: state?.accEmail || `VPN ${i + 1}`,
+        projectName: state?.projectName,
+        ready: Boolean(state?.mainDomain && state?.gcoreDomain && !state?.pendingGcoreDomain),
+      });
+    } catch {
+      out.push({ id, label: `VPN ${i + 1} (недоступен)`, ready: false });
+    }
+  }
+  return out;
 }
-export function activateProfile(id: string): void {
+export async function activateProfile(id: string): Promise<void> {
   const index = readProfileIndex();
   if (!index.ids.includes(id)) throw new Error('Профиль не найден.');
   // Validate target before changing the active pointer; never overwrite missing data.
   const file = getStatePath(id);
   if (!fs.existsSync(file)) throw new Error('Конфигурация профиля не найдена.');
-  const target = decodeState(readDiskState(file));
+  const { data: target } = await decodeState(readDiskState(file));
   if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Конфигурация профиля недоступна.');
   writeProfileIndex({ ...index, activeId: id });
 }
-export function createProfile(): string {
+export async function createProfile(): Promise<string> {
   const index = readProfileIndex();
-  loadState(); // Preserve / migrate the original profile before switching.
+  await loadState(); // Preserve / migrate the original profile before switching.
   const id = crypto.randomUUID();
-  saveState(createInitialState(), id);
+  await saveState(createInitialState(), id);
   writeProfileIndex({ activeId: id, ids: [...index.ids, id] });
   return id;
 }
@@ -92,6 +120,16 @@ export function createInitialState(): BuilderState {
     tgProxyLan: false,
     tgProxyUser: `tg${randomChars('abcdefghijklmnopqrstuvwxyz0123456789', 6)}`,
     tgProxyPass: randomChars('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', 14),
+    dnsUpstream: 'cloudflare',
+    strictTls13: true,
+    utlsFingerprint: 'chrome',
+    tlsFragment: 'off',
+    adBlock: false,
+    splitMode: 'all',
+    directDomains: [],
+    connectionMode: 'proxy',
+    minimizeToTray: true,
+    autoStart: false,
   };
 }
 
@@ -122,52 +160,245 @@ function readDiskState(filePath: string): unknown {
 function isEncryptedState(value: unknown): value is { encrypted: true; data: string } {
   return !!value && typeof value === 'object' && 'encrypted' in value && value.encrypted === true;
 }
-export function canEncryptState(): boolean {
-  return Boolean(safeStorage?.isEncryptionAvailable() &&
-    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'));
+export async function canEncryptState(): Promise<boolean> {
+  if (typeof safeStorage?.isAsyncEncryptionAvailable !== 'function') return false;
+  const available = await safeStorage.isAsyncEncryptionAvailable();
+  if (!available) return false;
+  if (process.platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+    return safeStorage.getSelectedStorageBackend() !== 'basic_text';
+  }
+  return true;
 }
-function decodeState(value: unknown): unknown {
-  if (!isEncryptedState(value)) return value;
+async function decodeState(value: unknown): Promise<{ data: unknown; shouldReEncrypt: boolean }> {
+  if (!isEncryptedState(value)) return { data: value, shouldReEncrypt: false };
   try {
-    if (!canEncryptState()) throw new Error('keyring unavailable');
-    return JSON.parse(safeStorage.decryptString(Buffer.from(value.data, 'base64')));
+    if (!(await canEncryptState())) throw new Error('keyring unavailable');
+    const decrypted = await safeStorage.decryptStringAsync(Buffer.from(value.data, 'base64'));
+    return {
+      data: JSON.parse(decrypted.result),
+      shouldReEncrypt: Boolean(decrypted.shouldReEncrypt),
+    };
   } catch {
     throw new StateDecryptionError('Не удалось расшифровать state.json. Проверьте системное хранилище ключей; исходный файл сохранён.');
   }
 }
-export function loadState(): BuilderState {
+const OPTIONAL_STRING_FIELDS = [
+  'kvNamespaceId',
+  'mainDomain',
+  'customDomain',
+  'zoneId',
+  'gcoreDomain',
+  'pendingGcoreDomain',
+  'accEmail',
+  'accId',
+] as const;
+
+const ALLOWED_STATE_KEYS = new Set<string>([
+  'projectName',
+  'vlUUID',
+  'trPass',
+  'securePath',
+  'nodes',
+  'autoReconnect',
+  'protectSystemProxy',
+  'tgProxyPort',
+  'tgProxyLan',
+  'tgProxyUser',
+  'tgProxyPass',
+  'dnsUpstream',
+  'strictTls13',
+  'utlsFingerprint',
+  'tlsFragment',
+  'adBlock',
+  'splitMode',
+  'directDomains',
+  'connectionMode',
+  'lastUpdateCheck',
+  'minimizeToTray',
+  'autoStart',
+  'nameServers',
+  ...OPTIONAL_STRING_FIELDS,
+]);
+
+const VALID_DNS_UPSTREAMS = new Set(['cloudflare', 'quad9', 'adguard']);
+const VALID_UTLS_FINGERPRINTS = new Set(['chrome', 'firefox', 'safari', 'randomized']);
+const VALID_TLS_FRAGMENTS = new Set(['off', 'fragment', 'record']);
+const VALID_SPLIT_MODES = new Set(['all', 'foreign']);
+const VALID_CONNECTION_MODES = new Set(['proxy', 'tun']);
+const DIRECT_DOMAIN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+export function normalizeDirectDomains(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/^\.+|\.+$/g, '').replace(/^\*\./, '');
+    if (!cleaned || cleaned.length > 253 || !DIRECT_DOMAIN_RE.test(cleaned)) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+function isValidNodeList(value: unknown): value is Array<[string, string]> {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) => Array.isArray(item) && item.length === 2 && typeof item[0] === 'string' && typeof item[1] === 'string'
+    )
+  );
+}
+
+function normalizeBuilderState(
+  raw: Record<string, unknown>,
+  initial: BuilderState = createInitialState()
+): { state: BuilderState; migrated: boolean } {
+  let migrated = Object.keys(raw).some((key) => !ALLOWED_STATE_KEYS.has(key));
+
+  const pickRequiredString = (key: 'projectName' | 'vlUUID' | 'trPass' | 'securePath' | 'tgProxyUser' | 'tgProxyPass'): string => {
+    const val = hasOwn(raw, key) ? raw[key] : undefined;
+    if (isNonEmptyString(val)) return val;
+    migrated = true;
+    return initial[key]!;
+  };
+
+  const pickBoolean = (
+    key: 'autoReconnect' | 'protectSystemProxy' | 'tgProxyLan' | 'strictTls13' | 'adBlock' | 'minimizeToTray' | 'autoStart'
+  ): boolean => {
+    const val = hasOwn(raw, key) ? raw[key] : undefined;
+    if (typeof val === 'boolean') return val;
+    migrated = true;
+    return initial[key]!;
+  };
+
+  const rawNodes = hasOwn(raw, 'nodes') ? raw.nodes : undefined;
+  const hasValidNodes = isValidNodeList(rawNodes);
+  if (!hasValidNodes) migrated = true;
+
+  const rawPort = hasOwn(raw, 'tgProxyPort') ? raw.tgProxyPort : undefined;
+  const validPort = isValidPort(rawPort);
+  if (!validPort) migrated = true;
+
+  const rawDns = hasOwn(raw, 'dnsUpstream') ? raw.dnsUpstream : undefined;
+  const validDns = typeof rawDns === 'string' && VALID_DNS_UPSTREAMS.has(rawDns);
+  if (!validDns) migrated = true;
+
+  const rawUtls = hasOwn(raw, 'utlsFingerprint') ? raw.utlsFingerprint : undefined;
+  const validUtls = typeof rawUtls === 'string' && VALID_UTLS_FINGERPRINTS.has(rawUtls);
+  if (!validUtls) migrated = true;
+
+  const rawFragment = hasOwn(raw, 'tlsFragment') ? raw.tlsFragment : undefined;
+  const validFragment = typeof rawFragment === 'string' && VALID_TLS_FRAGMENTS.has(rawFragment);
+  if (!validFragment) migrated = true;
+
+  const rawSplit = hasOwn(raw, 'splitMode') ? raw.splitMode : undefined;
+  const validSplit = typeof rawSplit === 'string' && VALID_SPLIT_MODES.has(rawSplit);
+  if (!validSplit) migrated = true;
+
+  const rawConnMode = hasOwn(raw, 'connectionMode') ? raw.connectionMode : undefined;
+  const validConnMode = typeof rawConnMode === 'string' && VALID_CONNECTION_MODES.has(rawConnMode);
+  if (!validConnMode) migrated = true;
+
+  const rawDirect = hasOwn(raw, 'directDomains') ? raw.directDomains : undefined;
+  const normalizedDirect = normalizeDirectDomains(rawDirect);
+  if (!Array.isArray(rawDirect) || normalizedDirect.length !== rawDirect.length) migrated = true;
+
+  const state: BuilderState = {
+    projectName: pickRequiredString('projectName'),
+    vlUUID: pickRequiredString('vlUUID'),
+    trPass: pickRequiredString('trPass'),
+    securePath: pickRequiredString('securePath'),
+    nodes: hasValidNodes ? rawNodes.map(([ip, name]) => [ip, name] as [string, string]) : initial.nodes,
+    autoReconnect: pickBoolean('autoReconnect'),
+    protectSystemProxy: pickBoolean('protectSystemProxy'),
+    tgProxyPort: validPort ? rawPort : initial.tgProxyPort,
+    tgProxyLan: pickBoolean('tgProxyLan'),
+    tgProxyUser: pickRequiredString('tgProxyUser'),
+    tgProxyPass: pickRequiredString('tgProxyPass'),
+    dnsUpstream: validDns ? (rawDns as BuilderState['dnsUpstream']) : initial.dnsUpstream,
+    strictTls13: pickBoolean('strictTls13'),
+    utlsFingerprint: validUtls ? (rawUtls as BuilderState['utlsFingerprint']) : initial.utlsFingerprint,
+    tlsFragment: validFragment ? (rawFragment as BuilderState['tlsFragment']) : initial.tlsFragment,
+    adBlock: pickBoolean('adBlock'),
+    splitMode: validSplit ? (rawSplit as BuilderState['splitMode']) : initial.splitMode,
+    directDomains: Array.isArray(rawDirect) ? normalizedDirect : initial.directDomains,
+    connectionMode: validConnMode ? (rawConnMode as BuilderState['connectionMode']) : initial.connectionMode,
+    minimizeToTray: pickBoolean('minimizeToTray'),
+    autoStart: pickBoolean('autoStart'),
+  };
+
+  if (hasOwn(raw, 'lastUpdateCheck') && raw.lastUpdateCheck !== undefined) {
+    const val = raw.lastUpdateCheck;
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      state.lastUpdateCheck = Math.floor(val);
+    } else {
+      migrated = true;
+    }
+  }
+
+  for (const key of OPTIONAL_STRING_FIELDS) {
+    if (!hasOwn(raw, key) || raw[key] === undefined) continue;
+    const val = raw[key];
+    if (typeof val === 'string') {
+      state[key] = val;
+    } else {
+      migrated = true;
+    }
+  }
+
+  if (hasOwn(raw, 'nameServers') && raw.nameServers !== undefined) {
+    const val = raw.nameServers;
+    if (Array.isArray(val) && val.every((item) => typeof item === 'string')) {
+      state.nameServers = val.slice();
+    } else {
+      migrated = true;
+    }
+  }
+
+  return { state, migrated };
+}
+
+function hasRequiredBackupFields(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  return (
+    isNonEmptyString(hasOwn(raw, 'projectName') ? raw.projectName : undefined) &&
+    isNonEmptyString(hasOwn(raw, 'vlUUID') ? raw.vlUUID : undefined) &&
+    isNonEmptyString(hasOwn(raw, 'trPass') ? raw.trPass : undefined) &&
+    isNonEmptyString(hasOwn(raw, 'securePath') ? raw.securePath : undefined) &&
+    isValidNodeList(hasOwn(raw, 'nodes') ? raw.nodes : undefined)
+  );
+}
+
+export async function loadState(): Promise<BuilderState> {
   const filePath = getStatePath();
   if (fs.existsSync(filePath)) {
     try {
       const disk = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
-      const raw = decodeState(disk);
+      const { data: raw, shouldReEncrypt } = await decodeState(disk);
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         if (isEncryptedState(disk)) throw new StateDecryptionError('Повреждена защищённая конфигурация; исходный файл сохранён.');
         throw new Error('Invalid state root object');
       }
-      const parsed = raw as Partial<BuilderState>;
-      const initial = createInitialState();
-      const hasValidNodes =
-        Array.isArray(parsed.nodes) &&
-        parsed.nodes.every(
-          (item) => Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string'
-        );
-      const merged: BuilderState = {
-        ...initial,
-        ...parsed,
-        nodes: hasValidNodes ? parsed.nodes! : initial.nodes,
-      };
-      const needsMigration =
-        !hasValidNodes ||
-        !parsed.projectName ||
-        !parsed.vlUUID ||
-        !parsed.trPass ||
-        !parsed.securePath ||
-        !parsed.tgProxyUser ||
-        !parsed.tgProxyPass ||
-        parsed.tgProxyPort === undefined;
-      if (needsMigration || (canEncryptState() && !isEncryptedState(disk))) {
-        try { saveState(merged); } catch { throw new StateDecryptionError('Не удалось сохранить миграцию конфигурации. Исходный файл сохранён.'); }
+      const { state: merged, migrated } = normalizeBuilderState(raw as Record<string, unknown>);
+      const canEncrypt = await canEncryptState();
+      if (migrated || shouldReEncrypt || (canEncrypt && !isEncryptedState(disk))) {
+        try { await saveState(merged); } catch { throw new StateDecryptionError('Не удалось сохранить миграцию конфигурации. Исходный файл сохранён.'); }
       }
       return merged;
     } catch (error) {
@@ -176,38 +407,86 @@ export function loadState(): BuilderState {
     }
   }
   const fresh = createInitialState();
-  saveState(fresh);
+  await saveState(fresh);
   return fresh;
 }
 
-export function saveState(state: BuilderState, id = getActiveProfileId()): void {
+export async function saveState(state: BuilderState, id = getActiveProfileId()): Promise<void> {
   const filePath = getStatePath(id);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
-  const payload = canEncryptState() ? { encrypted: true, data: safeStorage.encryptString(JSON.stringify(state)).toString('base64') } : state;
-  if (!canEncryptState() && fs.existsSync(filePath) && isEncryptedState(readDiskState(filePath))) {
+  const canEncrypt = await canEncryptState();
+  const payload = canEncrypt
+    ? { encrypted: true, data: (await safeStorage.encryptStringAsync(JSON.stringify(state))).toString('base64') }
+    : state;
+  if (!canEncrypt && fs.existsSync(filePath) && isEncryptedState(readDiskState(filePath))) {
     throw new StateDecryptionError('Защищённое хранилище недоступно; запись отменена.');
   }
   fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, filePath);
 }
 
-export function updateState(patch: Partial<BuilderState>): BuilderState {
-  const current = loadState();
+export async function updateState(patch: Partial<BuilderState>): Promise<BuilderState> {
+  const current = await loadState();
   const next: BuilderState = { ...current, ...patch };
-  saveState(next);
+  await saveState(next);
   return next;
 }
 
+export async function rotateProfileSecrets(): Promise<BuilderState> {
+  return updateState({
+    vlUUID: crypto.randomUUID(),
+    trPass: randomChars(
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@$&*_-+;:,.' ,
+      24
+    ),
+    securePath: randomChars(
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_',
+      20
+    ),
+    tgProxyUser: `tg${randomChars('abcdefghijklmnopqrstuvwxyz0123456789', 6)}`,
+    tgProxyPass: randomChars('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', 14),
+  });
+}
+
+export async function exportPortableBackup(passphrase: string): Promise<string> {
+  const state = await loadState();
+  return encryptPortableBackup(state, passphrase);
+}
+
+export async function importPortableBackup(rawJson: string, passphrase: string): Promise<BuilderState> {
+  const decrypted = decryptPortableBackup(rawJson, passphrase);
+  if (!hasRequiredBackupFields(decrypted)) {
+    throw new Error('Резервная копия повреждена: некорректная структура профиля.');
+  }
+  const { state: restored } = normalizeBuilderState(decrypted);
+  const current = await loadState();
+  if (current.accId && restored.accId !== current.accId) {
+    throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
+  }
+  await saveState(restored);
+  return restored;
+}
+
 // Same-account backup restore; validate before replacing the current file.
-export function restoreStateBackup(file: string): BuilderState {
-  if (fs.statSync(file).size > 1024 * 1024) throw new Error('Слишком большой файл резервной копии.');
-  const disk: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+export async function restoreStateBackup(file: string): Promise<BuilderState> {
+  const stat = fs.statSync(file);
+  if (typeof stat.isFile === 'function' && !stat.isFile()) {
+    throw new Error('Выбранный путь не является файлом резервной копии.');
+  }
+  if (stat.size > 1024 * 1024) throw new Error('Слишком большой файл резервной копии.');
+  let disk: unknown;
+  try {
+    disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    throw new Error('Некорректный формат файла резервной копии (ожидается JSON).');
+  }
   if (!isEncryptedState(disk)) throw new Error('Ожидается зашифрованная резервная копия VPN Builder.');
-  const restored = decodeState(disk) as BuilderState;
-  if (!restored || typeof restored.projectName !== 'string' || typeof restored.vlUUID !== 'string' || typeof restored.trPass !== 'string' || typeof restored.securePath !== 'string' || !Array.isArray(restored.nodes) || !restored.nodes.every(n => Array.isArray(n) && typeof n[0] === 'string' && typeof n[1] === 'string')) throw new Error('Некорректная резервная копия.');
-  const current = loadState();
+  const { data: rawRestored } = await decodeState(disk);
+  if (!hasRequiredBackupFields(rawRestored)) throw new Error('Некорректная резервная копия.');
+  const { state: restored } = normalizeBuilderState(rawRestored);
+  const current = await loadState();
   if (current.accId && restored.accId !== current.accId) throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
-  saveState(restored);
+  await saveState(restored);
   return restored;
 }

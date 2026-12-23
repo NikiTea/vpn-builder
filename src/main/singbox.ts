@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { app } from 'electron';
-import type { BuilderState } from '../shared/types';
+import type { BuilderState, DnsUpstream, TlsFragmentMode, UtlsFingerprint } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
 
 function runtimeBootstrapConfig(): BootstrapConfig {
@@ -25,6 +26,12 @@ export type UnexpectedExitCallback = (
   signal: NodeJS.Signals | null
 ) => void;
 
+class StartCancelledError extends Error {
+  constructor(name: SingboxInstanceName) {
+    super(`Запуск sing-box (${name}) отменён`);
+  }
+}
+
 export function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -33,6 +40,10 @@ export function getFreePort(): Promise<number> {
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
+      if (!port) {
+        srv.close(() => reject(new Error('Не удалось получить свободный порт')));
+        return;
+      }
       srv.close(() => resolve(port));
     });
   });
@@ -41,15 +52,22 @@ export function getFreePort(): Promise<number> {
 async function waitForListener(port: number, running: () => boolean): Promise<void> {
   const deadline = Date.now() + 4000;
   while (Date.now() < deadline && running()) {
-    const ready = await new Promise<boolean>(resolve => {
+    const ready = await new Promise<boolean>((resolve) => {
+      let done = false;
       const socket = net.createConnection({ host: '127.0.0.1', port });
-      const finish = (ok: boolean) => { socket.destroy(); resolve(ok); };
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        socket.destroy();
+        resolve(ok);
+      };
       socket.once('connect', () => finish(true));
       socket.once('error', () => finish(false));
       socket.setTimeout(300, () => finish(false));
     });
     if (ready && running()) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
+    if (!running()) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error('Локальный порт sing-box не начал принимать соединения.');
 }
@@ -72,6 +90,53 @@ export function getSingboxBinaryPath(): string {
   return path.join(app.getAppPath(), 'resources', 'bin', subDir, binName);
 }
 
+export const RU_DIRECT_DOMAIN_SUFFIXES: string[] = [
+  'ru',
+  'xn--p1ai',
+  'su',
+  'gosuslugi.ru',
+  'sberbank.ru',
+  'tbank.ru',
+  'vtb.ru',
+  'alfabank.ru',
+  'gazprombank.ru',
+  'raiffeisen.ru',
+  'nalog.gov.ru',
+  'mos.ru',
+  'emias.info',
+  'yandex.ru',
+  'vk.com',
+  'mail.ru',
+  'ozon.ru',
+  'wildberries.ru',
+  'avito.ru',
+];
+
+const ADS_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs';
+const GEOIP_RU_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs';
+
+function buildDnsConfig(detour: string, upstream?: DnsUpstream): Record<string, unknown> {
+  const server =
+    upstream === 'quad9'
+      ? '9.9.9.9'
+      : upstream === 'adguard'
+        ? '94.140.14.14'
+        : '1.1.1.1';
+  return {
+    servers: [
+      {
+        type: 'https',
+        tag: 'remote',
+        server,
+        path: '/dns-query',
+        detour,
+      },
+      { type: 'local', tag: 'local' },
+    ],
+    final: 'remote',
+  };
+}
+
 function buildVlessOutbound(
   tag: string,
   server: string,
@@ -79,23 +144,34 @@ function buildVlessOutbound(
   uuid: string,
   sni: string,
   host: string,
-  wsPath: string
+  wsPath: string,
+  opts?: { strictTls13?: boolean; utlsFingerprint?: UtlsFingerprint; tlsFragment?: TlsFragmentMode }
 ): Record<string, unknown> {
+  const tls: Record<string, unknown> = {
+    enabled: true,
+    server_name: sni,
+    alpn: ['http/1.1'],
+    utls: {
+      enabled: true,
+      fingerprint: opts?.utlsFingerprint || 'chrome',
+    },
+  };
+  if (opts?.strictTls13 !== false) {
+    tls.min_version = '1.3';
+  }
+  if (opts?.tlsFragment === 'fragment') {
+    tls.fragment = true;
+    tls.fragment_fallback_delay = '500ms';
+  } else if (opts?.tlsFragment === 'record') {
+    tls.record_fragment = true;
+  }
   return {
     type: 'vless',
     tag,
     server,
     server_port: port,
     uuid,
-    tls: {
-      enabled: true,
-      server_name: sni,
-      alpn: ['http/1.1'],
-      utls: {
-        enabled: true,
-        fingerprint: 'chrome',
-      },
-    },
+    tls,
     transport: {
       type: 'ws',
       path: wsPath,
@@ -110,13 +186,12 @@ function buildVlessOutbound(
 
 export function buildBootstrapSingboxConfig(
   listenPort: number,
-  cfg: BootstrapConfig
+  cfg: BootstrapConfig,
+  opts?: { dnsUpstream?: DnsUpstream; strictTls13?: boolean; utlsFingerprint?: UtlsFingerprint }
 ): Record<string, unknown> {
   return {
     log: { level: 'warn', timestamp: false },
-    dns: {
-      servers: [{ type: 'local', tag: 'local' }],
-    },
+    dns: buildDnsConfig('bootstrap-proxy', opts?.dnsUpstream),
     inbounds: [
       {
         type: 'mixed',
@@ -133,7 +208,8 @@ export function buildBootstrapSingboxConfig(
         cfg.uuid,
         cfg.sni,
         cfg.host,
-        cfg.path
+        cfg.path,
+        opts
       ),
       { type: 'direct', tag: 'direct' },
     ],
@@ -148,19 +224,39 @@ export function buildBootstrapSingboxConfig(
   };
 }
 
+function extractValidNodeIps(nodes: BuilderState['nodes']): string[] {
+  const validIps = (Array.isArray(nodes) ? nodes : [])
+    .map((entry) => (Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0].trim() : ''))
+    .filter((ip) => ip.length > 0 && !/[\s\r\n\0]/.test(ip));
+  if (validIps.length === 0) {
+    throw new Error('Список Gcore IP пуст');
+  }
+  return validIps;
+}
+
+export interface ClashApiConfig {
+  port: number;
+  secret: string;
+}
+
 export function buildPersonalSingboxConfig(
   listenPort: number,
-  state: BuilderState
+  state: BuilderState,
+  clashApi?: ClashApiConfig,
+  opts?: { disableRemoteRuleSets?: boolean }
 ): Record<string, unknown> {
   const gcoreHost = state.gcoreDomain?.trim() || '';
   if (!gcoreHost) {
     throw new Error('Gcore-домен не задан в настройках');
   }
-  if (!state.nodes || state.nodes.length === 0) {
-    throw new Error('Список Gcore IP пуст');
-  }
+  const nodeIps = extractValidNodeIps(state.nodes);
 
-  const vlessOutbounds = state.nodes.map(([ip], idx) =>
+  const tlsOpts = {
+    strictTls13: state.strictTls13,
+    utlsFingerprint: state.utlsFingerprint,
+    tlsFragment: state.tlsFragment,
+  };
+  const vlessOutbounds = nodeIps.map((ip, idx) =>
     buildVlessOutbound(
       `node-${idx + 1}`,
       ip,
@@ -168,24 +264,110 @@ export function buildPersonalSingboxConfig(
       state.vlUUID,
       gcoreHost,
       gcoreHost,
-      '/vl/gcore'
+      '/vl/gcore',
+      tlsOpts
     )
   );
   const tags = vlessOutbounds.map((o) => String(o.tag));
 
-  return {
-    log: { level: 'warn', timestamp: false },
-    dns: {
-      servers: [{ type: 'local', tag: 'local' }],
+  const useRemoteRuleSets = !opts?.disableRemoteRuleSets;
+  const adBlockEnabled = Boolean(state.adBlock);
+  const splitForeign = state.splitMode === 'foreign';
+  const tunEnabled = state.connectionMode === 'tun';
+  const customDirectDomains = Array.isArray(state.directDomains)
+    ? state.directDomains.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).map((d) => d.trim().toLowerCase())
+    : [];
+
+  const ruleSets: Array<Record<string, unknown>> = [];
+  if (useRemoteRuleSets && adBlockEnabled) {
+    ruleSets.push({
+      type: 'remote',
+      tag: 'geosite-ads',
+      format: 'binary',
+      url: ADS_RULESET_URL,
+      http_client: 'proxy-http',
+      update_interval: '24h',
+    });
+  }
+  if (useRemoteRuleSets && splitForeign) {
+    ruleSets.push({
+      type: 'remote',
+      tag: 'geoip-ru',
+      format: 'binary',
+      url: GEOIP_RU_RULESET_URL,
+      http_client: 'proxy-http',
+      update_interval: '24h',
+    });
+  }
+
+  // Strict rule order: sniff -> hijack-dns -> (tun: sing-box direct) -> reject (ads) -> private/direct -> ru/direct -> final auto
+  const rules: Array<Record<string, unknown>> = [
+    { action: 'sniff' },
+    { protocol: 'dns', action: 'hijack-dns' },
+  ];
+  if (tunEnabled) {
+    rules.push({ process_name: ['sing-box.exe', 'sing-box'], action: 'route', outbound: 'direct' });
+  }
+  if (useRemoteRuleSets && adBlockEnabled) {
+    rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
+  }
+  rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+  const directSuffixes = Array.from(
+    new Set([
+      ...(splitForeign ? RU_DIRECT_DOMAIN_SUFFIXES : []),
+      ...customDirectDomains,
+    ])
+  );
+  if (directSuffixes.length > 0) {
+    rules.push({ domain_suffix: directSuffixes, action: 'route', outbound: 'direct' });
+  }
+  if (useRemoteRuleSets && splitForeign) {
+    rules.push({ rule_set: ['geoip-ru'], action: 'route', outbound: 'direct' });
+  }
+
+  const route: Record<string, unknown> = {
+    default_domain_resolver: 'local',
+    rules,
+    final: 'auto',
+  };
+  if (tunEnabled) {
+    route.auto_detect_interface = true;
+  }
+  if (ruleSets.length > 0) {
+    route.default_http_client = 'proxy-http';
+    route.rule_set = ruleSets;
+  }
+
+  const inbounds: Array<Record<string, unknown>> = [
+    {
+      type: 'mixed',
+      tag: 'mixed-in',
+      listen: '127.0.0.1',
+      listen_port: listenPort,
     },
-    inbounds: [
-      {
-        type: 'mixed',
-        tag: 'mixed-in',
-        listen: '127.0.0.1',
-        listen_port: listenPort,
-      },
-    ],
+  ];
+  if (tunEnabled) {
+    const excludeAddrs = nodeIps
+      .map((ip) => ip.replace(/^\[|\]$/g, ''))
+      .map((bare) => (net.isIP(bare) === 4 ? `${bare}/32` : net.isIP(bare) === 6 ? `${bare}/128` : null))
+      .filter((cidr): cidr is string => Boolean(cidr));
+    const tunInbound: Record<string, unknown> = {
+      type: 'tun',
+      tag: 'tun-in',
+      address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+      auto_route: true,
+      strict_route: true,
+    };
+    if (excludeAddrs.length > 0) {
+      tunInbound.route_exclude_address = Array.from(new Set(excludeAddrs));
+    }
+    inbounds.push(tunInbound);
+  }
+
+  const config: Record<string, unknown> = {
+    log: { level: 'warn', timestamp: false },
+    dns: buildDnsConfig('auto', state.dnsUpstream),
+    inbounds,
     outbounds: [
       {
         type: 'urltest',
@@ -198,15 +380,20 @@ export function buildPersonalSingboxConfig(
       ...vlessOutbounds,
       { type: 'direct', tag: 'direct' },
     ],
-    route: {
-      default_domain_resolver: 'local',
-      rules: [
-        { action: 'sniff' },
-        { ip_is_private: true, action: 'route', outbound: 'direct' },
-      ],
-      final: 'auto',
-    },
+    route,
   };
+  if (ruleSets.length > 0) {
+    config.http_clients = [{ tag: 'proxy-http', detour: 'auto' }];
+  }
+  if (clashApi && Number.isInteger(clashApi.port) && clashApi.port > 0 && clashApi.port <= 65535 && clashApi.secret) {
+    config.experimental = {
+      clash_api: {
+        external_controller: `127.0.0.1:${clashApi.port}`,
+        secret: clashApi.secret,
+      },
+    };
+  }
+  return config;
 }
 
 export function buildTelegramSocksConfig(
@@ -218,11 +405,14 @@ export function buildTelegramSocksConfig(
   if (!gcoreHost) {
     throw new Error('Gcore-домен не задан в настройках');
   }
-  if (!state.nodes || state.nodes.length === 0) {
-    throw new Error('Список Gcore IP пуст');
-  }
+  const nodeIps = extractValidNodeIps(state.nodes);
 
-  const vlessOutbounds = state.nodes.map(([ip], idx) =>
+  const tlsOpts = {
+    strictTls13: state.strictTls13,
+    utlsFingerprint: state.utlsFingerprint,
+    tlsFragment: state.tlsFragment,
+  };
+  const vlessOutbounds = nodeIps.map((ip, idx) =>
     buildVlessOutbound(
       `node-${idx + 1}`,
       ip,
@@ -230,12 +420,13 @@ export function buildTelegramSocksConfig(
       state.vlUUID,
       gcoreHost,
       gcoreHost,
-      '/vl/gcore'
+      '/vl/gcore',
+      tlsOpts
     )
   );
   const tags = vlessOutbounds.map((o) => String(o.tag));
 
-  if (lanEnabled && (!state.tgProxyUser || !state.tgProxyPass)) {
+  if (lanEnabled && (!state.tgProxyUser?.trim() || !state.tgProxyPass?.trim())) {
     throw new Error('Для доступа из локальной сети обязательны логин и пароль.');
   }
   const inbound: Record<string, unknown> = {
@@ -255,9 +446,7 @@ export function buildTelegramSocksConfig(
 
   return {
     log: { level: 'warn', timestamp: false },
-    dns: {
-      servers: [{ type: 'local', tag: 'local' }],
-    },
+    dns: buildDnsConfig('auto', state.dnsUpstream),
     inbounds: [inbound],
     outbounds: [
       {
@@ -284,7 +473,7 @@ export function buildTelegramSocksConfig(
 
 class SingboxProcess {
   private proc: ChildProcess | null = null;
-  private configPath: string | null = null;
+  private generation = 0;
   private readonly stoppedChildren = new WeakSet<ChildProcess>();
   public port: number | null = null;
 
@@ -298,119 +487,7 @@ class SingboxProcess {
     return this.proc !== null && !this.proc.killed && this.proc.exitCode === null && this.proc.signalCode === null;
   }
 
-  async start(config: Record<string, unknown>, port: number): Promise<number> {
-    await this.stop();
-    const binPath = getSingboxBinaryPath();
-    if (!fs.existsSync(binPath)) {
-      throw new Error(
-        `Не найден бинарник sing-box: ${binPath}. Выполните "node scripts/fetch-singbox.mjs".`
-      );
-    }
-
-    const cfgDir = path.join(app.getPath('userData'), 'singbox');
-    fs.mkdirSync(cfgDir, { recursive: true });
-    this.configPath = path.join(cfgDir, `${this.name}.json`);
-    fs.writeFileSync(this.configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-
-    let child: ChildProcess;
-    try {
-      child = spawn(binPath, ['run', '-c', this.configPath], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      if (this.configPath) {
-        try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ }
-        this.configPath = null;
-      }
-      throw err;
-    }
-    this.proc = child;
-    this.port = port;
-
-    let lastStderr = '';
-    child.stdout?.on('error', () => {});
-    child.stderr?.on('error', () => {});
-    child.stdout?.on('data', (d: Buffer) => {
-      const txt = d.toString('utf8').trim();
-      if (txt) this.onLog(`[${this.name}] ${txt}`, 'info');
-    });
-    child.stderr?.on('data', (d: Buffer) => {
-      const txt = d.toString('utf8').trim();
-      if (txt) {
-        lastStderr = txt;
-        this.onLog(`[${this.name}] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
-      }
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      }, 650);
-
-      child.once('error', (err) => {
-        clearTimeout(timer);
-        if (this.proc === child) {
-          this.proc = null;
-          this.port = null;
-          if (this.configPath) { try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ } this.configPath = null; }
-        }
-        if (!settled) {
-          settled = true;
-          reject(err);
-        } else if (!this.stoppedChildren.has(child)) {
-          this.onLog(`[${this.name}] ошибка процесса: ${err.message}`, 'error');
-          this.onUnexpectedExit?.(this.name, null, null);
-        }
-      });
-
-      child.once('exit', (code, signal) => {
-        clearTimeout(timer);
-        if (this.proc === child) {
-          this.proc = null;
-          this.port = null;
-          if (this.configPath) { try { fs.rmSync(this.configPath, { force: true }); } catch { /* best effort */ } this.configPath = null; }
-        }
-        if (!settled) {
-          settled = true;
-          const detail = lastStderr ? `: ${lastStderr.split(/\r?\n/).pop()}` : '';
-          reject(new Error(`sing-box (${this.name}) завершился сразу с кодом ${code ?? signal ?? 'unknown'}${detail}`));
-        } else if (!this.stoppedChildren.has(child)) {
-          this.onLog(
-            `[${this.name}] неожиданно завершился (код ${code ?? signal ?? 'unknown'})`,
-            'error'
-          );
-          this.onUnexpectedExit?.(this.name, code, signal);
-        } else {
-          this.onLog(`[${this.name}] остановлен (код ${code ?? signal ?? 0})`, 'info');
-        }
-      });
-    });
-
-    try { await waitForListener(port, () => this.proc === child && this.isRunning); }
-    catch (error) { await this.stop(); throw error; }
-    const inbounds = Array.isArray(config.inbounds) ? config.inbounds : [];
-    const firstInbound = inbounds[0] as Record<string, unknown> | undefined;
-    const bindHost = firstInbound?.listen === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
-    this.onLog(`[${this.name}] запущен на ${bindHost}:${port}`, 'info');
-    return port;
-  }
-
-  async stop(): Promise<void> {
-    const child = this.proc;
-    const configPath = this.configPath;
-    this.configPath = null;
-    if (configPath) { try { fs.rmSync(configPath, { force: true }); } catch { /* best effort */ } }
-    if (!child) {
-      this.port = null;
-      return;
-    }
-    this.proc = null;
-    this.port = null;
+  private async terminateChild(child: ChildProcess): Promise<void> {
     this.stoppedChildren.add(child);
     if (child.exitCode !== null || child.signalCode !== null) {
       return;
@@ -422,6 +499,7 @@ class SingboxProcess {
         if (!done) {
           done = true;
           if (killTimer) clearTimeout(killTimer);
+          child.removeListener('exit', finish);
           resolve();
         }
       };
@@ -444,12 +522,211 @@ class SingboxProcess {
       }, 1500);
     });
   }
+
+  async start(config: Record<string, unknown>, port: number): Promise<number> {
+    const myGen = ++this.generation;
+    const prevChild = this.proc;
+    this.proc = null;
+    this.port = null;
+    if (prevChild) {
+      await this.terminateChild(prevChild);
+    }
+    if (myGen !== this.generation) {
+      throw new StartCancelledError(this.name);
+    }
+
+    const binPath = getSingboxBinaryPath();
+    if (!fs.existsSync(binPath)) {
+      throw new Error(
+        `Не найден бинарник sing-box: ${binPath}. Выполните "node scripts/fetch-singbox.mjs".`
+      );
+    }
+
+    const configJson = JSON.stringify(config);
+    const child = spawn(binPath, ['run', '-c', 'stdin'], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let lastStderr = '';
+    let started = false;
+    let exitReported = false;
+    const startState: { failure: Error | null } = { failure: null };
+
+    const reportUnexpectedExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (exitReported || !started || this.stoppedChildren.has(child)) return;
+      exitReported = true;
+      this.onUnexpectedExit?.(this.name, code, signal);
+    };
+
+    const formatStderrDetail = () => {
+      const line = lastStderr.split(/\r?\n/).filter(Boolean).pop();
+      return line ? `: ${line}` : '';
+    };
+
+    child.stdin?.on('error', () => {});
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+    child.stdout?.on('data', (d: Buffer) => {
+      const txt = d.toString('utf8').trim();
+      if (txt) this.onLog(`[${this.name}] ${txt}`, 'info');
+    });
+    child.stderr?.on('data', (d: Buffer) => {
+      const txt = d.toString('utf8').trim();
+      if (txt) {
+        lastStderr = txt;
+        this.onLog(`[${this.name}] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
+      }
+    });
+
+    if (myGen !== this.generation) {
+      child.on('error', () => {});
+      await this.terminateChild(child);
+      throw new StartCancelledError(this.name);
+    }
+
+    this.proc = child;
+    this.port = port;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      }, 650);
+
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        if (!started && !startState.failure) {
+          startState.failure = err;
+        }
+        if (this.proc === child) {
+          this.proc = null;
+          this.port = null;
+        }
+        if (!settled) {
+          settled = true;
+          reject(
+            myGen !== this.generation || this.stoppedChildren.has(child)
+              ? new StartCancelledError(this.name)
+              : err
+          );
+        } else if (started && !this.stoppedChildren.has(child)) {
+          this.onLog(`[${this.name}] ошибка процесса: ${err.message}`, 'error');
+          reportUnexpectedExit(null, null);
+        }
+      });
+
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        const exitErr = new Error(
+          `sing-box (${this.name}) завершился сразу с кодом ${code ?? signal ?? 'unknown'}${formatStderrDetail()}`
+        );
+        if (!started && !startState.failure) {
+          startState.failure = exitErr;
+        }
+        if (this.proc === child) {
+          this.proc = null;
+          this.port = null;
+        }
+        if (!settled) {
+          settled = true;
+          reject(
+            myGen !== this.generation || this.stoppedChildren.has(child)
+              ? new StartCancelledError(this.name)
+              : exitErr
+          );
+        } else if (started && !this.stoppedChildren.has(child)) {
+          this.onLog(
+            `[${this.name}] неожиданно завершился (код ${code ?? signal ?? 'unknown'})`,
+            'error'
+          );
+          reportUnexpectedExit(code, signal);
+        } else if (this.stoppedChildren.has(child)) {
+          this.onLog(`[${this.name}] остановлен (код ${code ?? signal ?? 0})`, 'info');
+        }
+      });
+
+      try {
+        if (child.stdin && !child.stdin.destroyed) {
+          child.stdin.write(configJson, 'utf8');
+          child.stdin.end();
+        }
+      } catch {
+        // handled by child error/exit listeners
+      }
+    });
+
+    if (myGen !== this.generation) {
+      if (this.proc === child) {
+        this.proc = null;
+        this.port = null;
+      }
+      await this.terminateChild(child);
+      throw new StartCancelledError(this.name);
+    }
+
+    try {
+      await waitForListener(port, () => myGen === this.generation && this.proc === child && this.isRunning);
+    } catch (error) {
+      if (this.proc === child) {
+        this.proc = null;
+        this.port = null;
+      }
+      await this.terminateChild(child);
+      if (myGen !== this.generation) {
+        throw new StartCancelledError(this.name);
+      }
+      if (startState.failure) {
+        throw startState.failure;
+      }
+      const detail = formatStderrDetail();
+      if (detail && error instanceof Error) {
+        throw new Error(`${error.message}${detail}`);
+      }
+      throw error;
+    }
+
+    if (myGen !== this.generation || this.proc !== child || !this.isRunning) {
+      if (this.proc === child) {
+        this.proc = null;
+        this.port = null;
+      }
+      await this.terminateChild(child);
+      if (myGen !== this.generation) {
+        throw new StartCancelledError(this.name);
+      }
+      throw startState.failure ?? new Error(`sing-box (${this.name}) завершился во время запуска${formatStderrDetail()}`);
+    }
+
+    started = true;
+    const inbounds = Array.isArray(config.inbounds) ? config.inbounds : [];
+    const firstInbound = inbounds[0] as Record<string, unknown> | undefined;
+    const bindHost = firstInbound?.listen === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
+    this.onLog(`[${this.name}] запущен на ${bindHost}:${port}`, 'info');
+    return port;
+  }
+
+  async stop(): Promise<void> {
+    this.generation++;
+    const child = this.proc;
+    this.proc = null;
+    this.port = null;
+    if (!child) {
+      return;
+    }
+    await this.terminateChild(child);
+  }
 }
 
 export class SingboxManager {
   public readonly bootstrap: SingboxProcess;
   public readonly personal: SingboxProcess;
   public readonly telegram: SingboxProcess;
+  public personalClashPort: number | null = null;
+  public personalClashSecret: string | null = null;
 
   constructor(
     private readonly onLog: LogCallback,
@@ -477,6 +754,7 @@ export class SingboxManager {
       try {
         return await this.bootstrap.start(cfg, port);
       } catch (err) {
+        if (err instanceof StartCancelledError) throw err;
         lastErr = err;
       }
     }
@@ -488,31 +766,78 @@ export class SingboxManager {
   }
 
   async startPersonal(state: BuilderState, preferredPort?: number): Promise<number> {
+    const hasValidPreferred =
+      typeof preferredPort === 'number' &&
+      Number.isInteger(preferredPort) &&
+      preferredPort > 0 &&
+      preferredPort <= 65535;
+    const usesRemoteRules = Boolean(state.adBlock || state.splitMode === 'foreign');
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const port = preferredPort ?? await getFreePort();
-      const cfg = buildPersonalSingboxConfig(port, state);
+      const port = attempt === 0 && hasValidPreferred ? preferredPort! : await getFreePort();
+      const clashPort = await getFreePort();
+      const clashSecret = crypto.randomBytes(32).toString('hex');
+      const cfg = buildPersonalSingboxConfig(port, state, { port: clashPort, secret: clashSecret });
       try {
-        return await this.personal.start(cfg, port);
+        const startedPort = await this.personal.start(cfg, port);
+        this.personalClashPort = clashPort;
+        this.personalClashSecret = clashSecret;
+        return startedPort;
       } catch (err) {
+        this.personalClashPort = null;
+        this.personalClashSecret = null;
+        if (err instanceof StartCancelledError) throw err;
         lastErr = err;
+        if (attempt === 1 && usesRemoteRules) {
+          this.onLog(
+            '[personal] Не удалось загрузить удалённые списки правил (rule_set) — запускаем без них (AdGuard DoH сохраняется, если выбран).',
+            'warn'
+          );
+          const fallbackPort = await getFreePort();
+          const fallbackClashPort = await getFreePort();
+          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
+          const fallbackCfg = buildPersonalSingboxConfig(
+            fallbackPort,
+            state,
+            { port: fallbackClashPort, secret: fallbackClashSecret },
+            { disableRemoteRuleSets: true }
+          );
+          try {
+            const startedPort = await this.personal.start(fallbackCfg, fallbackPort);
+            this.personalClashPort = fallbackClashPort;
+            this.personalClashSecret = fallbackClashSecret;
+            return startedPort;
+          } catch (fbErr) {
+            this.personalClashPort = null;
+            this.personalClashSecret = null;
+            if (fbErr instanceof StartCancelledError) throw fbErr;
+            lastErr = fbErr;
+          }
+        }
       }
     }
     throw lastErr;
   }
 
   async stopPersonal(): Promise<void> {
+    this.personalClashPort = null;
+    this.personalClashSecret = null;
     await this.personal.stop();
   }
 
   async startTelegramProxy(state: BuilderState, lanEnabled: boolean): Promise<number> {
-    const preferredPort = state.tgProxyPort && state.tgProxyPort >= 1024 && state.tgProxyPort <= 65535
-      ? state.tgProxyPort
-      : 10808;
+    const preferredPort =
+      state.tgProxyPort &&
+      Number.isInteger(state.tgProxyPort) &&
+      state.tgProxyPort >= 1024 &&
+      state.tgProxyPort <= 65535
+        ? state.tgProxyPort
+        : 10808;
     const cfg = buildTelegramSocksConfig(preferredPort, state, lanEnabled);
     try {
       return await this.telegram.start(cfg, preferredPort);
-    } catch {
+    } catch (err) {
+      if (err instanceof StartCancelledError) throw err;
       const fallbackPort = await getFreePort();
       const fallbackCfg = buildTelegramSocksConfig(fallbackPort, state, lanEnabled);
       return this.telegram.start(fallbackCfg, fallbackPort);

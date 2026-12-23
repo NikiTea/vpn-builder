@@ -9,27 +9,27 @@ const BIN_ROOT = path.join(ROOT, 'resources', 'bin');
 
 const TARGETS = {
   'win-x64': {
-    assetRe: /sing-box-[^-]+-windows-amd64\.zip$/,
+    assetRe: /^sing-box-[^-]+-windows-amd64\.zip$/,
     binName: 'sing-box.exe',
     archive: 'zip',
   },
   'mac-arm64': {
-    assetRe: /sing-box-[^-]+-darwin-arm64\.tar\.gz$/,
+    assetRe: /^sing-box-[^-]+-darwin-arm64\.tar\.gz$/,
     binName: 'sing-box',
     archive: 'tar.gz',
   },
   'mac-x64': {
-    assetRe: /sing-box-[^-]+-darwin-amd64\.tar\.gz$/,
+    assetRe: /^sing-box-[^-]+-darwin-amd64\.tar\.gz$/,
     binName: 'sing-box',
     archive: 'tar.gz',
   },
   'linux-x64': {
-    assetRe: /sing-box-[^-]+-linux-amd64\.tar\.gz$/,
+    assetRe: /^sing-box-[^-]+-linux-amd64\.tar\.gz$/,
     binName: 'sing-box',
     archive: 'tar.gz',
   },
   'linux-arm64': {
-    assetRe: /sing-box-[^-]+-linux-arm64\.tar\.gz$/,
+    assetRe: /^sing-box-[^-]+-linux-arm64\.tar\.gz$/,
     binName: 'sing-box',
     archive: 'tar.gz',
   },
@@ -42,7 +42,7 @@ function currentTargets() {
   }
   const targetArg = args.find((a) => a.startsWith('--target='));
   if (targetArg) {
-    return targetArg.replace('--target=', '').split(',').filter(Boolean);
+    return targetArg.slice('--target='.length).split(',').map((t) => t.trim()).filter(Boolean);
   }
   if (process.platform === 'win32') return ['win-x64'];
   if (process.platform === 'darwin') return ['mac-arm64', 'mac-x64'];
@@ -84,7 +84,7 @@ async function main() {
     return;
   }
 
-  if (wanted.some(t => !TARGETS[t])) throw new Error('Unknown sing-box target');
+  if (wanted.some((t) => !Object.prototype.hasOwnProperty.call(TARGETS, t))) throw new Error('Unknown sing-box target');
   const missing = wanted.filter((t) => {
     const spec = TARGETS[t];
     return spec && !validCache(path.join(BIN_ROOT, t, spec.binName), SINGBOX_TAG);
@@ -108,40 +108,46 @@ async function main() {
 
     const outDir = path.join(BIN_ROOT, target);
     const tmpDir = path.join(BIN_ROOT, `_tmp_${target}`);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.mkdirSync(tmpDir, { recursive: true });
-    fs.mkdirSync(outDir, { recursive: true });
-
-    const archivePath = path.join(tmpDir, asset.name);
-    console.log(`Downloading ${asset.name}...`);
-    await downloadFile(asset.browser_download_url, archivePath, asset.digest);
-
-    if (spec.archive === 'zip') {
-      if (process.platform === 'win32') {
-        execFileSync(
-          'powershell',
-          ['-NoProfile', '-Command', 'Expand-Archive -Force -LiteralPath $env:VPN_ZIP_PATH -DestinationPath $env:VPN_ZIP_DEST'],
-          { stdio: 'inherit', env: { ...process.env, VPN_ZIP_PATH: archivePath, VPN_ZIP_DEST: tmpDir } }
-        );
-      } else {
-        execFileSync('unzip', ['-q', archivePath, '-d', tmpDir], { stdio: 'inherit' });
-      }
-    } else {
-      execFileSync('tar', ['-xzf', archivePath, '-C', tmpDir], { stdio: 'inherit' });
-    }
-
-    const foundBin = findFileRecursive(tmpDir, spec.binName);
-    if (!foundBin) {
-      throw new Error(`Extracted archive did not contain ${spec.binName}`);
-    }
     const destBin = path.join(outDir, spec.binName);
-    fs.copyFileSync(foundBin, destBin);
-    if (process.platform !== 'win32') {
-      fs.chmodSync(destBin, 0o755);
-    }
-    markCache(destBin, SINGBOX_TAG);
+    const stagedBin = `${destBin}.tmp`;
     fs.rmSync(tmpDir, { recursive: true, force: true });
-    console.log(`Ready: ${destBin}`);
+    try {
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.mkdirSync(outDir, { recursive: true });
+
+      const archivePath = path.join(tmpDir, path.basename(asset.name));
+      console.log(`Downloading ${asset.name}...`);
+      await downloadFile(asset.browser_download_url, archivePath, asset.digest);
+
+      if (spec.archive === 'zip') {
+        if (process.platform === 'win32') {
+          execFileSync(
+            'powershell',
+            ['-NoProfile', '-Command', 'Expand-Archive -Force -LiteralPath $env:VPN_ZIP_PATH -DestinationPath $env:VPN_ZIP_DEST'],
+            { stdio: 'inherit', env: { ...process.env, VPN_ZIP_PATH: archivePath, VPN_ZIP_DEST: tmpDir } }
+          );
+        } else {
+          execFileSync('unzip', ['-q', archivePath, '-d', tmpDir], { stdio: 'inherit' });
+        }
+      } else {
+        execFileSync('tar', ['-xzf', archivePath, '-C', tmpDir], { stdio: 'inherit' });
+      }
+
+      const foundBin = findFileRecursive(tmpDir, spec.binName);
+      if (!foundBin) {
+        throw new Error(`Extracted archive did not contain ${spec.binName}`);
+      }
+      fs.copyFileSync(foundBin, stagedBin);
+      if (process.platform !== 'win32') {
+        fs.chmodSync(stagedBin, 0o755);
+      }
+      fs.renameSync(stagedBin, destBin);
+      markCache(destBin, SINGBOX_TAG);
+      console.log(`Ready: ${destBin}`);
+    } finally {
+      fs.rmSync(stagedBin, { force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 }
 

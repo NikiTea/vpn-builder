@@ -55,6 +55,8 @@ interface PersistedProxyBackup {
 }
 
 const WIN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+const CMD_TIMEOUT_MS = 15_000;
+const NOTIFY_TIMEOUT_MS = 10_000;
 
 function getBackupMarkerPath(): string {
   return path.join(app.getPath('userData'), 'sysproxy-backup.json');
@@ -159,7 +161,11 @@ export class SystemProxyManager {
     this.linuxBackup = null;
   }
 
-  private persistBackup(): void {
+  private persistBackup(previous?: {
+    winBackup: WinProxyBackup | null;
+    macBackups: MacServiceBackup[] | null;
+    linuxBackup: LinuxProxyBackup | null;
+  }): void {
     const payload: PersistedProxyBackup = {
       platform: process.platform,
       winBackup: this.winBackup ?? undefined,
@@ -172,8 +178,14 @@ export class SystemProxyManager {
       fs.writeFileSync(file + '.tmp', JSON.stringify(payload, null, 2), 'utf8');
       fs.renameSync(file + '.tmp', file);
     } catch (error) {
-      // No system settings have been changed yet.
-      this.forgetBackup();
+      if (previous) {
+        this.winBackup = previous.winBackup;
+        this.macBackups = previous.macBackups;
+        this.linuxBackup = previous.linuxBackup;
+      } else {
+        // No system settings have been changed yet.
+        this.forgetBackup();
+      }
       throw error;
     }
   }
@@ -217,6 +229,9 @@ export class SystemProxyManager {
   }
 
   private async apply(port: number): Promise<void> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('Недопустимый порт системного прокси.');
+    }
     if (!this.enabled && fs.existsSync(getBackupMarkerPath())) await this.recoverIfDirty();
     try {
       if (process.platform === 'win32') {
@@ -252,19 +267,27 @@ export class SystemProxyManager {
     }
     // Keep both copies until the entire restore succeeds, including after a restart.
     const file = getBackupMarkerPath();
-    if (fs.existsSync(file)) fs.unlinkSync(file);
+    try {
+      fs.unlinkSync(file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
     this.enabled = false;
     this.forgetBackup();
   }
 
   private async readWindowsProxy(): Promise<WinProxyBackup> {
     // Query the key once so an absent value is distinguishable from a failed read.
-    const { stdout } = await execFileAsync('reg', ['query', WIN_REG_KEY], { windowsHide: true });
+    const { stdout } = await execFileAsync('reg', ['query', WIN_REG_KEY], {
+      windowsHide: true,
+      timeout: CMD_TIMEOUT_MS,
+    });
     const enabled = stdout.match(/^\s*ProxyEnable[ \t]+REG_DWORD[ \t]+(\S+)/im);
     const server = stdout.match(/^\s*ProxyServer[ \t]+REG_SZ[ \t]*(.*)$/im);
+    const parsed = enabled ? Number(enabled[1]) : 0;
     return {
-      proxyEnable: enabled ? Number(enabled[1]) : 0,
-      proxyServer: server?.[1].trim() ?? '',
+      proxyEnable: Number.isFinite(parsed) ? parsed : 0,
+      proxyServer: server?.[1]?.trim() ?? '',
     };
   }
 
@@ -274,18 +297,23 @@ export class SystemProxyManager {
       this.winBackup = { ...(await this.readWindowsProxy()), appliedServer };
       this.persistBackup();
     } else if (this.winBackup.appliedServer !== appliedServer) {
+      const previous = {
+        winBackup: this.winBackup,
+        macBackups: this.macBackups,
+        linuxBackup: this.linuxBackup,
+      };
       this.winBackup = { ...this.winBackup, appliedServer };
-      this.persistBackup();
+      this.persistBackup(previous);
     }
     await execFileAsync(
       'reg',
       ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', appliedServer, '/f'],
-      { windowsHide: true }
+      { windowsHide: true, timeout: CMD_TIMEOUT_MS }
     );
     await execFileAsync(
       'reg',
       ['add', WIN_REG_KEY, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '1', '/f'],
-      { windowsHide: true }
+      { windowsHide: true, timeout: CMD_TIMEOUT_MS }
     );
     // Notify WinINET about settings change so browsers pick it up immediately
     await this.refreshWinInet();
@@ -307,20 +335,23 @@ export class SystemProxyManager {
         return;
       }
     }
-    const targetEnable = String(backup.proxyEnable);
+    const targetEnable = backup.proxyEnable ? '1' : '0';
     await execFileAsync(
       'reg',
       ['add', WIN_REG_KEY, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', targetEnable, '/f'],
-      { windowsHide: true }
+      { windowsHide: true, timeout: CMD_TIMEOUT_MS }
     );
     if (backup.proxyServer) {
       await execFileAsync(
         'reg',
         ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', backup.proxyServer, '/f'],
-        { windowsHide: true }
+        { windowsHide: true, timeout: CMD_TIMEOUT_MS }
       );
     } else if ((await this.readWindowsProxy()).proxyServer) {
-      await execFileAsync('reg', ['delete', WIN_REG_KEY, '/v', 'ProxyServer', '/f'], { windowsHide: true });
+      await execFileAsync('reg', ['delete', WIN_REG_KEY, '/v', 'ProxyServer', '/f'], {
+        windowsHide: true,
+        timeout: CMD_TIMEOUT_MS,
+      });
     }
     await this.refreshWinInet();
   }
@@ -339,14 +370,19 @@ public class WinInet {
 [WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `;
     try {
-      await execFileAsync('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+      await execFileAsync('powershell', ['-NoProfile', '-Command', ps], {
+        windowsHide: true,
+        timeout: NOTIFY_TIMEOUT_MS,
+      });
     } catch {
       // Non-fatal
     }
   }
 
   private async listMacServices(): Promise<string[]> {
-    const { stdout } = await execFileAsync('networksetup', ['-listallnetworkservices']);
+    const { stdout } = await execFileAsync('networksetup', ['-listallnetworkservices'], {
+      timeout: CMD_TIMEOUT_MS,
+    });
     return stdout
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -354,7 +390,9 @@ public class WinInet {
   }
 
   private async parseMacProxyInfo(flag: string, service: string) {
-    const { stdout } = await execFileAsync('networksetup', [flag, service]);
+    const { stdout } = await execFileAsync('networksetup', [flag, service], {
+      timeout: CMD_TIMEOUT_MS,
+    });
     const getField = (key: string) => {
       const m = stdout.match(new RegExp(`^${key}:[ \\t]*(.*)$`, 'mi'));
       return m ? m[1].trim() : '';
@@ -394,7 +432,9 @@ public class WinInet {
     const p = String(port);
     for (const service of services) {
       for (const kind of ['webproxy', 'securewebproxy', 'socksfirewallproxy']) {
-        await execFileAsync('networksetup', ['-set' + kind, service, '127.0.0.1', p]);
+        await execFileAsync('networksetup', ['-set' + kind, service, '127.0.0.1', p], {
+          timeout: CMD_TIMEOUT_MS,
+        });
         const actual = await this.parseMacProxyInfo('-get' + kind, service);
         if (!actual.enabled || actual.server !== '127.0.0.1' || actual.port !== p) {
           throw new Error(`macOS не применила настройки прокси для службы «${service}» (${kind}).`);
@@ -407,7 +447,7 @@ public class WinInet {
     const errors: unknown[] = [];
     const restore = async (...args: string[]) => {
       try {
-        await execFileAsync('networksetup', args);
+        await execFileAsync('networksetup', args, { timeout: CMD_TIMEOUT_MS });
       } catch (error) {
         errors.push(error);
       }
@@ -428,7 +468,7 @@ public class WinInet {
 
   private async hasCommand(cmd: string): Promise<boolean> {
     try {
-      await execFileAsync('which', [cmd]);
+      await execFileAsync('which', [cmd], { timeout: CMD_TIMEOUT_MS });
       return true;
     } catch {
       return false;
@@ -437,7 +477,9 @@ public class WinInet {
 
   private async gsettingsGet(schema: string, key: string): Promise<string> {
     try {
-      const { stdout } = await execFileAsync('gsettings', ['get', schema, key]);
+      const { stdout } = await execFileAsync('gsettings', ['get', schema, key], {
+        timeout: CMD_TIMEOUT_MS,
+      });
       return stdout.trim();
     } catch {
       return '';
@@ -488,26 +530,37 @@ public class WinInet {
       this.persistBackup();
     }
     const p = String(port);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', 'manual']);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', '127.0.0.1']);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', p]);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', '127.0.0.1']);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', p]);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', '127.0.0.1']);
-    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', p]);
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', 'manual'], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', '127.0.0.1'], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', p], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', '127.0.0.1'], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', p], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', '127.0.0.1'], {
+      timeout: CMD_TIMEOUT_MS,
+    });
+    await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', p], {
+      timeout: CMD_TIMEOUT_MS,
+    });
   }
 
   private async enableLinuxKde(port: number, writeCmd: string, readCmd: string): Promise<void> {
     const readKey = async (key: string): Promise<string> => {
       try {
-        const { stdout } = await execFileAsync(readCmd, [
-          '--file',
-          'kioslaverc',
-          '--group',
-          'Proxy Settings',
-          '--key',
-          key,
-        ]);
+        const { stdout } = await execFileAsync(
+          readCmd,
+          ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key],
+          { timeout: CMD_TIMEOUT_MS }
+        );
         return stdout.trim();
       } catch {
         return '';
@@ -525,17 +578,25 @@ public class WinInet {
       this.persistBackup();
     }
     const setKey = (key: string, val: string) =>
-      execFileAsync(writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]);
+      execFileAsync(
+        writeCmd,
+        ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val],
+        { timeout: CMD_TIMEOUT_MS }
+      );
     await setKey('ProxyType', '1');
     await setKey('httpProxy', `http://127.0.0.1 ${port}`);
     await setKey('httpsProxy', `http://127.0.0.1 ${port}`);
     await setKey('socksProxy', `socks://127.0.0.1 ${port}`);
-    await execFileAsync('dbus-send', [
-      '--type=signal',
-      '/KIO/Scheduler',
-      'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
-      'string:',
-    ]).catch(() => {});
+    await execFileAsync(
+      'dbus-send',
+      [
+        '--type=signal',
+        '/KIO/Scheduler',
+        'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+        'string:',
+      ],
+      { timeout: NOTIFY_TIMEOUT_MS }
+    ).catch(() => {});
   }
 
   private async disableLinux(): Promise<void> {
@@ -544,27 +605,63 @@ public class WinInet {
 
     if (backup.backend === 'gnome') {
       const stripQuotes = (v: string) => v.replace(/^'|'$/g, '');
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy', 'mode', stripQuotes(backup.mode) || 'none']);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'host', stripQuotes(backup.httpHost)]);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.http', 'port', backup.httpPort || '0']);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'host', stripQuotes(backup.httpsHost)]);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.https', 'port', backup.httpsPort || '0']);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'host', stripQuotes(backup.socksHost)]);
-      await execFileAsync('gsettings', ['set', 'org.gnome.system.proxy.socks', 'port', backup.socksPort || '0']);
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy', 'mode', stripQuotes(backup.mode) || 'none'],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.http', 'host', stripQuotes(backup.httpHost)],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.http', 'port', backup.httpPort || '0'],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.https', 'host', stripQuotes(backup.httpsHost)],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.https', 'port', backup.httpsPort || '0'],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.socks', 'host', stripQuotes(backup.socksHost)],
+        { timeout: CMD_TIMEOUT_MS }
+      );
+      await execFileAsync(
+        'gsettings',
+        ['set', 'org.gnome.system.proxy.socks', 'port', backup.socksPort || '0'],
+        { timeout: CMD_TIMEOUT_MS }
+      );
       return;
     }
 
     const setKey = (key: string, val: string) =>
-      execFileAsync(backup.writeCmd, ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val]);
+      execFileAsync(
+        backup.writeCmd,
+        ['--file', 'kioslaverc', '--group', 'Proxy Settings', '--key', key, val],
+        { timeout: CMD_TIMEOUT_MS }
+      );
     await setKey('ProxyType', backup.proxyType || '0');
     await setKey('httpProxy', backup.httpProxy);
     await setKey('httpsProxy', backup.httpsProxy);
     await setKey('socksProxy', backup.socksProxy);
-    await execFileAsync('dbus-send', [
-      '--type=signal',
-      '/KIO/Scheduler',
-      'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
-      'string:',
-    ]).catch(() => {});
+    await execFileAsync(
+      'dbus-send',
+      [
+        '--type=signal',
+        '/KIO/Scheduler',
+        'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+        'string:',
+      ],
+      { timeout: NOTIFY_TIMEOUT_MS }
+    ).catch(() => {});
   }
 }

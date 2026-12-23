@@ -448,6 +448,14 @@ function createMainHarness({ bootstrapDelayMs = 0, personalFail = false } = {}) 
         },
       },
       './systemProxy': { SystemProxyManager },
+      './tray': { TrayController: class { init() {} update() {} destroy() {} } },
+      './updates': { UPDATE_CHECK_INTERVAL_MS: 21600000, checkForUpdates: async () => ({ ok: true, currentVersion: '1.2.2', updateAvailable: false, severity: 'normal', checkedAt: 0 }) },
+      './netTests': {
+        TrafficMonitor: class { start() {} stop() {} getStats() { return { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: false }; } },
+        runLeakTest: async () => ({ ok: true, checkedAt: 0, items: [] }),
+        runSpeedTest: async () => ({ ok: true, sizeMb: 5, direction: 'both' }),
+        scanCleanIps: async () => ({ ok: true, results: [], skippedPrivate: 0 }),
+      },
     },
   });
 
@@ -564,19 +572,20 @@ test('Stress: quit during bootstrap startup stops bootstrap and leaves zero runn
   assert.ok(h.getState().quitCalls >= 1);
 });
 
-test('Corrupted state.json creates backup and recovers cleanly without crashing', () => {
+test('Corrupted state.json creates backup and recovers cleanly without crashing', async () => {
   const memFs = createMemoryFs();
   memFs.files.set('state.json', '{broken-json');
   const store = loadTsModule('src/main/store.ts', {
     mocks: {
       'node:fs': memFs.fsMock,
+      './cryptoBackup': loadTsModule('src/main/cryptoBackup.ts'),
       electron: {
         app: { getPath: () => '.' },
-        safeStorage: { isEncryptionAvailable: () => false },
+        safeStorage: { isEncryptionAvailable: () => false, isAsyncEncryptionAvailable: async () => false },
       },
     },
   });
-  const recovered = store.loadState();
+  const recovered = await store.loadState();
   assert.ok(recovered.projectName.startsWith('weather-notes-'));
   const backupPath = store.consumeCorruptStateBackup();
   assert.ok(backupPath && backupPath.includes('state.corrupt.'));

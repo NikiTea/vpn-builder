@@ -5,7 +5,13 @@ import type {
   GcoreNodeTestResult,
   ProxyStatus,
   ProfileSummary,
+  CleanIpScanResult,
+  LeakTestReport,
+  SpeedTestOptions,
+  SpeedTestResult,
   SubTestResult,
+  TrafficStats,
+  UpdateInfo,
 } from '../shared/types';
 
 export interface InitResponse {
@@ -58,6 +64,26 @@ const api = {
   diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => ipcRenderer.invoke('myvpn:diagnose'),
   restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
   backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
+  updateSecuritySettings: (patch: {
+    dnsUpstream?: 'cloudflare' | 'quad9' | 'adguard';
+    strictTls13?: boolean;
+    utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
+    tlsFragment?: 'off' | 'fragment' | 'record';
+    adBlock?: boolean;
+    splitMode?: 'all' | 'foreign';
+    directDomains?: string[];
+    connectionMode?: 'proxy' | 'tun';
+  }): Promise<BuilderState> => ipcRenderer.invoke('security:update-settings', patch),
+  rotateProfileKeys: (): Promise<{ ok: boolean; state?: BuilderState; error?: string }> =>
+    ipcRenderer.invoke('security:rotate-keys'),
+  exportPortableBackup: (
+    passphrase: string
+  ): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }> =>
+    ipcRenderer.invoke('security:export-portable-backup', passphrase),
+  importPortableBackup: (
+    passphrase: string
+  ): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> =>
+    ipcRenderer.invoke('security:import-portable-backup', passphrase),
   startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('myvpn:start'),
   stopMyVpn: (): Promise<ProxyStatus> => ipcRenderer.invoke('myvpn:stop'),
@@ -68,7 +94,24 @@ const api = {
   stopTgProxy: (): Promise<ProxyStatus> => ipcRenderer.invoke('tgproxy:stop'),
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('app:readClipboard'),
+  checkUpdates: (): Promise<UpdateInfo> => ipcRenderer.invoke('updates:check'),
+  runLeakTest: (): Promise<LeakTestReport> => ipcRenderer.invoke('net:leak-test'),
+  runSpeedTest: (options: SpeedTestOptions): Promise<SpeedTestResult> => ipcRenderer.invoke('net:speed-test', options),
+  cancelSpeedTest: (): Promise<boolean> => ipcRenderer.invoke('net:speed-test-cancel'),
+  scanCleanIps: (customIps?: string[]): Promise<CleanIpScanResult> => ipcRenderer.invoke('net:scan-clean-ips', customIps),
+  getTraffic: (): Promise<TrafficStats> => ipcRenderer.invoke('net:get-traffic'),
 
+  onTraffic: (cb: (stats: TrafficStats) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, stats: TrafficStats) => cb(stats);
+    ipcRenderer.on('net:traffic', handler);
+    return () => ipcRenderer.removeListener('net:traffic', handler);
+  },
+
+  onUpdateAvailable: (cb: (info: UpdateInfo) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info: UpdateInfo) => cb(info);
+    ipcRenderer.on('updates:available', handler);
+    return () => ipcRenderer.removeListener('updates:available', handler);
+  },
   onLog: (cb: (ev: AppLogEvent) => void): (() => void) => {
     const handler = (_e: Electron.IpcRendererEvent, ev: AppLogEvent) => cb(ev);
     ipcRenderer.on('app:log', handler);

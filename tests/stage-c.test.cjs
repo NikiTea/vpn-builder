@@ -1,0 +1,169 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const vm = require('node:vm');
+const { transformSync } = require('esbuild');
+
+function loadTsModule(relPath, { mocks = {} } = {}) {
+  const fullPath = path.join(__dirname, '..', relPath);
+  const source = fs.readFileSync(fullPath, 'utf8');
+  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
+  const mod = { exports: {} };
+  const defaults = {
+    'node:crypto': require('node:crypto'),
+    'node:fs': fs,
+    'node:net': net,
+    'node:path': path,
+    'node:child_process': require('node:child_process'),
+  };
+  vm.runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    __dirname: path.dirname(fullPath),
+    __filename: fullPath,
+    require(id) {
+      if (id in mocks) return mocks[id];
+      if (id in defaults) return defaults[id];
+      throw new Error(`Missing mock for ${id} in ${relPath}`);
+    },
+    process,
+    Buffer,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    console,
+  });
+  return mod.exports;
+}
+
+function loadSingbox() {
+  return loadTsModule('src/main/singbox.ts', {
+    mocks: {
+      electron: { app: { isPackaged: false, getPath: () => '.', getAppPath: () => '.' } },
+      './bootstrap.generated': { BOOTSTRAP_CONFIG: { enabled: false } },
+    },
+  });
+}
+
+function checkWithSingbox(cfg, label) {
+  const binPath = path.join(__dirname, '..', 'resources', 'bin', 'win-x64', 'sing-box.exe');
+  if (process.env.CI && !fs.existsSync(binPath)) return;
+  const res = spawnSync(binPath, ['check', '-c', 'stdin'], {
+    input: JSON.stringify(cfg),
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(res.status, 0, `sing-box check failed for ${label}: ${res.stderr}`);
+}
+
+test('real sing-box.exe validates full 3x2x2 matrix of tlsFragment x adBlock x splitMode', () => {
+  const sb = loadSingbox();
+  const fragments = ['off', 'fragment', 'record'];
+  const adBlocks = [false, true];
+  const splitModes = ['all', 'foreign'];
+
+  for (const tlsFragment of fragments) {
+    for (const adBlock of adBlocks) {
+      for (const splitMode of splitModes) {
+        const cfg = sb.buildPersonalSingboxConfig(
+          18200,
+          {
+            projectName: 'matrix-test',
+            vlUUID: '11111111-2222-4333-8444-555555555555',
+            trPass: 'pass',
+            securePath: 'path1234',
+            gcoreDomain: 'cdn.example.org',
+            nodes: [['92.223.84.84', 'NL']],
+            dnsUpstream: adBlock ? 'adguard' : 'cloudflare',
+            strictTls13: true,
+            utlsFingerprint: 'chrome',
+            tlsFragment,
+            adBlock,
+            splitMode,
+            directDomains: ['example.ru', 'custom.local.org'],
+          },
+          { port: 19200, secret: 'b'.repeat(64) }
+        );
+
+        const label = `fragment=${tlsFragment},adBlock=${adBlock},split=${splitMode}`;
+        checkWithSingbox(cfg, label);
+
+        // Verify rule ordering: sniff -> hijack-dns -> reject (if ads) -> private -> domains -> geoip-ru -> final
+        const rules = cfg.route.rules;
+        assert.equal(rules[0].action, 'sniff');
+        assert.equal(rules[1].action, 'hijack-dns');
+        let idx = 2;
+        if (adBlock) {
+          assert.equal(rules[idx].action, 'reject');
+          assert.deepEqual(Array.from(rules[idx].rule_set), ['geosite-ads']);
+          idx++;
+        }
+        assert.equal(rules[idx].ip_is_private, true);
+        assert.equal(rules[idx].outbound, 'direct');
+        idx++;
+        assert.ok(rules[idx].domain_suffix.includes('custom.local.org'));
+        if (splitMode === 'foreign') {
+          assert.ok(rules[idx].domain_suffix.includes('ru'));
+          assert.ok(rules[idx].domain_suffix.includes('gosuslugi.ru'));
+          idx++;
+          assert.deepEqual(Array.from(rules[idx].rule_set), ['geoip-ru']);
+        }
+        assert.equal(cfg.route.final, 'auto');
+
+        // Verify AdGuard DNS and TLS fragment flags
+        if (adBlock) {
+          assert.equal(cfg.dns.servers[0].server, '94.140.14.14');
+        }
+        const vlessTls = cfg.outbounds.find((o) => o.type === 'vless').tls;
+        if (tlsFragment === 'fragment') {
+          assert.equal(vlessTls.fragment, true);
+          assert.equal(vlessTls.fragment_fallback_delay, '500ms');
+        } else if (tlsFragment === 'record') {
+          assert.equal(vlessTls.record_fragment, true);
+        } else {
+          assert.equal(vlessTls.fragment, undefined);
+          assert.equal(vlessTls.record_fragment, undefined);
+        }
+
+        // Verify sing-box 1.14 http_clients used (no deprecated download_detour)
+        if (adBlock || splitMode === 'foreign') {
+          assert.equal(cfg.route.default_http_client, 'proxy-http');
+          assert.equal(cfg.http_clients[0].detour, 'auto');
+          for (const rs of cfg.route.rule_set) {
+            assert.equal(rs.http_client, 'proxy-http');
+            assert.equal('download_detour' in rs, false);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('disableRemoteRuleSets fallback produces valid config without rule_set or http_clients', () => {
+  const sb = loadSingbox();
+  const cfg = sb.buildPersonalSingboxConfig(
+    18201,
+    {
+      projectName: 'fallback-test',
+      vlUUID: '11111111-2222-4333-8444-555555555555',
+      trPass: 'pass',
+      securePath: 'path1234',
+      gcoreDomain: 'cdn.example.org',
+      nodes: [['92.223.84.84', 'NL']],
+      dnsUpstream: 'adguard',
+      adBlock: true,
+      splitMode: 'foreign',
+      directDomains: ['example.ru'],
+    },
+    undefined,
+    { disableRemoteRuleSets: true }
+  );
+  assert.equal(cfg.route.rule_set, undefined);
+  assert.equal(cfg.http_clients, undefined);
+  assert.equal(cfg.dns.servers[0].server, '94.140.14.14');
+  checkWithSingbox(cfg, 'offline-fallback');
+});

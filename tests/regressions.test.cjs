@@ -39,6 +39,7 @@ function fixture(platform = 'win32', execFile) {
       require(id) {
         if (id in mocks) return mocks[id];
         if (id in modules) return modules[id];
+        if (id === './cryptoBackup') return load('cryptoBackup');
         throw new Error('Missing mock for ' + id);
       },
     });
@@ -132,12 +133,12 @@ for (const mode of ['failure', 'ignored', 'success']) {
   });
 }
 
-test('an intentionally empty node list survives a restart', () => {
+test('an intentionally empty node list survives a restart', async () => {
   const { load } = fixture();
   const store = load('store');
-  assert.ok(store.loadState().nodes.length);
-  store.updateState({ nodes: [] });
-  assert.equal(load('store').loadState().nodes.length, 0);
+  assert.ok((await store.loadState()).nodes.length);
+  await store.updateState({ nodes: [] });
+  assert.equal((await load('store').loadState()).nodes.length, 0);
 });
 
 test('deploy commits domains only on success and preserves concurrent node edits', async () => {
@@ -151,9 +152,9 @@ test('deploy commits domains only on success and preserves concurrent node edits
     async cfRequest(_, url) {
       if (url === '/accounts') return [{ id: 'test' }];
       if (url === '/user') return { ok: true, data: { success: true, result: { email: 'demo@example.org' } } };
-      if (url.includes('/storage/kv/')) return [{ id: 'test', title: store.loadState().projectName + '-kv' }];
+      if (url.includes('/storage/kv/')) return [{ id: 'test', title: (await store.loadState()).projectName + '-kv' }];
       if (url.includes('/pages/projects')) {
-        store.updateState({ nodes: [['192.0.2.1', 'edited']] });
+        await store.updateState({ nodes: [['192.0.2.1', 'edited']] });
         return { subdomain: 'project.example.org' };
       }
       throw new Error(url);
@@ -165,9 +166,9 @@ test('deploy commits domains only on success and preserves concurrent node edits
   const { deployBpbPages } = load('deploy', { './store': store, './cloudflare': cloudflare });
   const deploy = domain => deployBpbPages(null, () => {}, domain);
   await assert.rejects(deploy('first.example.org'), /publish failed/);
-  assert.equal(store.loadState().mainDomain, undefined);
-  assert.equal(store.loadState().gcoreDomain, undefined);
-  assert.equal(store.loadState().nodes[0][1], 'edited');
+  assert.equal((await store.loadState()).mainDomain, undefined);
+  assert.equal((await store.loadState()).gcoreDomain, undefined);
+  assert.equal((await store.loadState()).nodes[0][1], 'edited');
   fail = false;
   const saved = await deploy('second.example.org');
   assert.equal(saved.mainDomain, 'project.example.org');
@@ -175,37 +176,46 @@ test('deploy commits domains only on success and preserves concurrent node edits
   assert.ok(files.get(path.join('deploy-build', 'dist', '_worker.js')).includes('second.example.org'));
   fail = true;
   await assert.rejects(deploy('third.example.org'), /publish failed/);
-  assert.equal(store.loadState().gcoreDomain, 'second.example.org');
+  assert.equal((await store.loadState()).gcoreDomain, 'second.example.org');
 });
 
 
-test('safeStorage migration keeps UUID and encrypts the stored state', () => {
+test('safeStorage migration keeps UUID and encrypts the stored state', async () => {
   const { load, files } = fixture();
-  const before = load('store').loadState();
+  const before = await load('store').loadState();
   const safeStorage = {
     isEncryptionAvailable: () => true,
     encryptString: text => Buffer.from(text).map(b => b ^ 0x4a),
     decryptString: bytes => Buffer.from(bytes).map(b => b ^ 0x4a).toString(),
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async text => Buffer.from(text).map(b => b ^ 0x4a),
+    decryptStringAsync: async bytes => ({ result: Buffer.from(bytes).map(b => b ^ 0x4a).toString(), shouldReEncrypt: false }),
   };
   const store = load('store', { electron: { app: { getPath: () => '.' }, safeStorage } });
-  assert.equal(store.loadState().vlUUID, before.vlUUID);
+  assert.equal((await store.loadState()).vlUUID, before.vlUUID);
   assert.equal(JSON.parse(files.get('state.json')).encrypted, true);
   assert.ok(!files.get('state.json').includes(before.vlUUID));
   const saved = files.get('state.json');
-  assert.throws(() => load('store').loadState(), /расшифровать/);
+  await assert.rejects(() => load('store').loadState(), /расшифровать/);
   assert.equal(files.get('state.json'), saved);
   files.set('copy.vpnbackup', saved);
-  store.updateState({ autoReconnect: false });
-  assert.equal(store.restoreStateBackup('copy.vpnbackup').vlUUID, before.vlUUID);
-  assert.equal(store.loadState().autoReconnect, true);
+  await store.updateState({ autoReconnect: false });
+  assert.equal((await store.restoreStateBackup('copy.vpnbackup')).vlUUID, before.vlUUID);
+  assert.equal((await store.loadState()).autoReconnect, true);
 });
 
-test('Linux basic_text backend does not pretend to encrypt data', () => {
+test('Linux basic_text backend does not pretend to encrypt data', async () => {
   const { load, files } = fixture('linux');
-  const safeStorage = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'basic_text', encryptString: () => { throw new Error('unexpected'); } };
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'basic_text',
+    encryptString: () => { throw new Error('unexpected'); },
+    encryptStringAsync: async () => { throw new Error('unexpected'); },
+  };
   const store = load('store', { electron: { app: { getPath: () => '.' }, safeStorage } });
-  assert.equal(store.canEncryptState(), false);
-  assert.ok(store.loadState().vlUUID);
+  assert.equal(await store.canEncryptState(), false);
+  assert.ok((await store.loadState()).vlUUID);
   assert.equal(JSON.parse(files.get('state.json')).encrypted, undefined);
 });
 
@@ -218,53 +228,53 @@ test('asset checksum rejects changed bytes and missing digest', async () => {
 });
 
 
-test('new VPN preserves legacy state, uses separate keys and auth directory, and survives restart', () => {
+test('new VPN preserves legacy state, uses separate keys and auth directory, and survives restart', async () => {
   const { load, files } = fixture();
   const store = load('store');
-  const old = store.updateState({ accId: 'old-account', accEmail: 'old@example.org', mainDomain: 'old.pages.dev', gcoreDomain: 'old.gcorecdn.com' });
+  const old = await store.updateState({ accId: 'old-account', accEmail: 'old@example.org', mainDomain: 'old.pages.dev', gcoreDomain: 'old.gcorecdn.com' });
   const oldAuth = store.getCfAuthDir();
-  const id = store.createProfile();
-  const fresh = store.loadState();
+  const id = await store.createProfile();
+  const fresh = await store.loadState();
   assert.notEqual(fresh.vlUUID, old.vlUUID);
   assert.notEqual(fresh.securePath, old.securePath);
   assert.equal(fresh.accId, undefined);
   assert.equal(fresh.gcoreDomain, undefined);
   assert.notEqual(store.getCfAuthDir(), oldAuth);
   assert.equal(store.getActiveProfileId(), id);
-  store.updateState({ accId: 'new-account', accEmail: 'new@example.org', gcoreDomain: 'new.gcorecdn.com' });
+  await store.updateState({ accId: 'new-account', accEmail: 'new@example.org', gcoreDomain: 'new.gcorecdn.com' });
   const restarted = load('store');
   assert.equal(restarted.getActiveProfileId(), id);
-  assert.equal(restarted.loadState().accId, 'new-account');
-  restarted.activateProfile('default');
-  assert.equal(restarted.loadState().vlUUID, old.vlUUID);
-  assert.equal(restarted.loadState().gcoreDomain, old.gcoreDomain);
+  assert.equal((await restarted.loadState()).accId, 'new-account');
+  await restarted.activateProfile('default');
+  assert.equal((await restarted.loadState()).vlUUID, old.vlUUID);
+  assert.equal((await restarted.loadState()).gcoreDomain, old.gcoreDomain);
   assert.equal(restarted.getCfAuthDir(), oldAuth);
-  assert.equal(restarted.listProfiles().length, 2);
-  assert.throws(() => restarted.activateProfile('../escape'), /не найден/);
+  assert.equal((await restarted.listProfiles()).length, 2);
+  await assert.rejects(() => restarted.activateProfile('../escape'), /не найден/);
   assert.throws(() => restarted.getStatePath('../escape'), /Недопустимый/);
   const snapshot = files.get('profiles.json');
   files.delete(restarted.getStatePath(id));
-  assert.throws(() => restarted.activateProfile(id), /не найдена/);
+  await assert.rejects(() => restarted.activateProfile(id), /не найдена/);
   assert.equal(files.get('profiles.json'), snapshot);
   assert.equal(restarted.getActiveProfileId(), 'default');
 });
 
-test('broken profile index is not silently reset', () => {
+test('broken profile index is not silently reset', async () => {
   const { load, files } = fixture();
   const store = load('store');
-  store.loadState();
+  await store.loadState();
   files.set('profiles.json', JSON.stringify({ activeId: '../escape', ids: ['default', '../escape'] }));
-  assert.throws(() => store.loadState(), /Повреждён/);
+  await assert.rejects(() => store.loadState(), /Повреждён/);
   assert.ok(files.get('profiles.json').includes('../escape'));
 });
 
 test('deploy refuses OAuth account mismatch instead of selecting another account', async () => {
   const { load } = fixture();
   const store = load('store');
-  store.updateState({ accId: 'expected' });
+  await store.updateState({ accId: 'expected' });
   const { ensureAccountInfo } = load('deploy', { './store': store, './cloudflare': {
     readOAuthToken: () => 'token', cfRequest: async () => ({}), unwrapCf: () => [{ id: 'wrong', name: 'Wrong' }]
   } });
   await assert.rejects(ensureAccountInfo(null, () => {}), /не имеет доступа/);
-  assert.equal(store.loadState().accId, 'expected');
+  assert.equal((await store.loadState()).accId, 'expected');
 });

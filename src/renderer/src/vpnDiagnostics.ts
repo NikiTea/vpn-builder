@@ -14,13 +14,15 @@ export async function checkDirectVpn(api: VpnApi, state: BuilderState): Promise<
   if (!gcoreDomain) return { subscription: { ok: false, error: 'Домен Gcore не задан.' }, nodes: [] };
 
   const [subscription, nodeResults] = await Promise.allSettled([
-    api.testSub(gcoreDomain, securePath),
-    api.probeNodes(nodes, gcoreDomain),
+    securePath
+      ? Promise.resolve().then(() => api.testSub(gcoreDomain, securePath))
+      : Promise.resolve<SubTestResult>({ ok: false, error: 'Путь подписки не задан.' }),
+    Promise.resolve().then(() => api.probeNodes(nodes, gcoreDomain)),
   ]);
   return {
-    subscription: subscription.status === 'fulfilled'
+    subscription: subscription.status === 'fulfilled' && subscription.value
       ? subscription.value
       : { ok: false, error: 'Не удалось выполнить проверку подписки.' },
-    nodes: nodeResults.status === 'fulfilled' ? nodeResults.value : null,
+    nodes: nodeResults.status === 'fulfilled' && Array.isArray(nodeResults.value) ? nodeResults.value : null,
   };
 }

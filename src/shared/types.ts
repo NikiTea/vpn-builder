@@ -2,6 +2,27 @@ export interface ProfileSummary { id: string; label: string; projectName?: strin
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
+export type DnsUpstream = 'cloudflare' | 'quad9' | 'adguard';
+export type UtlsFingerprint = 'chrome' | 'firefox' | 'safari' | 'randomized';
+export type TlsFragmentMode = 'off' | 'fragment' | 'record';
+export type SplitTunnelMode = 'all' | 'foreign';
+export type ConnectionMode = 'proxy' | 'tun';
+export type UpdateSeverity = 'normal' | 'important' | 'critical';
+
+export interface UpdateInfo {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  severity: UpdateSeverity;
+  title?: string;
+  changelog?: string;
+  releaseUrl?: string;
+  sha256Summary?: string;
+  checkedAt: number;
+  error?: string;
+}
+
 export interface BuilderState {
   projectName: string;
   vlUUID: string;
@@ -23,6 +44,17 @@ export interface BuilderState {
   tgProxyPass?: string;
   autoReconnect?: boolean;
   protectSystemProxy?: boolean;
+  dnsUpstream?: DnsUpstream;
+  strictTls13?: boolean;
+  utlsFingerprint?: UtlsFingerprint;
+  tlsFragment?: TlsFragmentMode;
+  adBlock?: boolean;
+  splitMode?: SplitTunnelMode;
+  directDomains?: string[];
+  connectionMode?: ConnectionMode;
+  lastUpdateCheck?: number;
+  minimizeToTray?: boolean;
+  autoStart?: boolean;
 }
 
 export interface ProxyStatus {
@@ -40,6 +72,7 @@ export interface ProxyStatus {
   lastError: string | null;
   reconnecting?: boolean;
   proxyProtectionActive?: boolean;
+  tunActive?: boolean;
 }
 
 export interface GcoreNodeTestResult {
@@ -63,4 +96,59 @@ export interface AppLogEvent {
   source: 'bootstrap' | 'myvpn' | 'cf' | 'browser' | 'app';
   message: string;
   level: 'info' | 'warn' | 'error';
+}
+
+export type LeakCheckStatus = 'ok' | 'warn' | 'fail';
+
+export interface LeakCheckItem {
+  id: string;
+  label: string;
+  status: LeakCheckStatus;
+  detail: string;
+}
+
+export interface LeakTestReport {
+  ok: boolean;
+  checkedAt: number;
+  directIp?: string;
+  proxyIp?: string;
+  ipv6Direct?: boolean;
+  items: LeakCheckItem[];
+  error?: string;
+}
+
+export type SpeedTestSizeMb = 1 | 5 | 10 | 25;
+export type SpeedTestDirection = 'download' | 'upload' | 'both';
+
+export interface SpeedTestOptions {
+  sizeMb: SpeedTestSizeMb;
+  direction: SpeedTestDirection;
+}
+
+export interface SpeedTestResult {
+  ok: boolean;
+  canceled?: boolean;
+  sizeMb: SpeedTestSizeMb;
+  direction: SpeedTestDirection;
+  pingMs?: number;
+  downloadMbps?: number;
+  uploadMbps?: number;
+  bytesDownloaded?: number;
+  bytesUploaded?: number;
+  error?: string;
+}
+
+export interface TrafficStats {
+  upBps: number;
+  downBps: number;
+  totalUp: number;
+  totalDown: number;
+  active: boolean;
+}
+
+export interface CleanIpScanResult {
+  ok: boolean;
+  results: GcoreNodeTestResult[];
+  skippedPrivate: number;
+  error?: string;
 }

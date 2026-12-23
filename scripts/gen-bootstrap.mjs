@@ -6,7 +6,7 @@ const ENV_PATH = path.join(ROOT, '.env');
 const OUT_PATH = path.join(ROOT, 'src', 'main', 'bootstrap.generated.ts');
 
 function parseDotEnv(content) {
-  const result = {};
+  const result = Object.create(null);
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
@@ -14,7 +14,7 @@ function parseDotEnv(content) {
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    if (val.length >= 2 && ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
       val = val.slice(1, -1);
     }
     result[key] = val;
@@ -27,7 +27,11 @@ function main() {
   const get = (k, fallback = '') => String(process.env[k] || fileEnv[k] || fallback).trim();
 
   const server = get('BOOTSTRAP_SERVER');
-  const port = Number(get('BOOTSTRAP_PORT', '443')) || 443;
+  const rawPort = get('BOOTSTRAP_PORT', '443');
+  const parsedPort = Number(rawPort);
+  const validPort = /^\d+$/.test(rawPort) && Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
+  if (!validPort) console.warn(`Invalid BOOTSTRAP_PORT "${rawPort}", falling back to 443.`);
+  const port = validPort ? parsedPort : 443;
   const uuid = get('BOOTSTRAP_UUID');
   const sni = get('BOOTSTRAP_SNI');
   const host = get('BOOTSTRAP_HOST') || sni;

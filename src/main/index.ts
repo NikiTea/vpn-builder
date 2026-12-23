@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell, session, dialog } from 'electron';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -27,19 +28,43 @@ import {
 import { autoSetupGcoreCdn } from './gcoreApi';
 import { probeGcoreNodes, testDirectSubscription } from './gcoreTest';
 import { SingboxManager } from './singbox';
-import { consumeCorruptStateBackup, loadState, updateState, getStatePath, canEncryptState, restoreStateBackup, listProfiles, getActiveProfileId, createProfile, activateProfile } from './store';
+import { consumeCorruptStateBackup, loadState, updateState, getStatePath, canEncryptState, restoreStateBackup, listProfiles, getActiveProfileId, createProfile, activateProfile, rotateProfileSecrets, exportPortableBackup, importPortableBackup } from './store';
 import { SystemProxyManager } from './systemProxy';
+import { TrayController, type TrayVisualState } from './tray';
+import { UPDATE_CHECK_INTERVAL_MS, checkForUpdates } from './updates';
+import { TrafficMonitor, runLeakTest, runSpeedTest, scanCleanIps } from './netTests';
 
 let mainWindow: BrowserWindow | null = null;
+let trayController: TrayController | null = null;
+let isQuitting = false;
+let cachedMinimizeToTray = true;
+let cachedVpnReady = false;
+let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let updateCheckInFlight: Promise<import('../shared/types').UpdateInfo> | null = null;
+let speedTestAbort: AbortController | null = null;
+let tunActive = false;
+let switchProfileFn: ((id?: string) => Promise<{ ok: boolean; error?: string }>) | null = null;
+let startMyVpnFn: (() => Promise<{ ok: boolean; error?: string; status: ProxyStatus }>) | null = null;
+let stopMyVpnFn: (() => Promise<ProxyStatus>) | null = null;
+const trafficMonitor = new TrafficMonitor((stats) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('net:traffic', stats);
+  }
+});
 const bootstrapBypassed = false;
 let lastError: string | null = null;
 let lastOAuthUrl: string | null = null;
 let deploying = false;
+let gcoreSetupInProgress = false;
 let bootstrapAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
 let bootstrapStartPromise: Promise<{ ok: boolean; error?: string; status: ProxyStatus }> | null = null;
+let bootstrapEpoch = 0;
 let sysProxyRecoveredOnBoot = false;
+let appliedSysProxyPort: number | null = null;
 let tgProxyLanEnabled = false;
+let telegramQueue: Promise<unknown> = Promise.resolve();
 let personalQueue: Promise<unknown> = Promise.resolve();
+let diagnosePromise: Promise<{ ok: boolean; latencyMs?: number; error?: string }> | null = null;
 let desiredPersonal = false;
 let personalPort: number | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -48,6 +73,11 @@ let reconnecting = false;
 function serializePersonal<T>(action: () => Promise<T>): Promise<T> {
   const result = personalQueue.then(action, action);
   personalQueue = result.catch(() => {});
+  return result;
+}
+function serializeTelegram<T>(action: () => Promise<T>): Promise<T> {
+  const result = telegramQueue.then(action, action);
+  telegramQueue = result.catch(() => {});
   return result;
 }
 function cancelReconnect(): void {
@@ -71,15 +101,56 @@ function scheduleReconnect(): void {
     void serializePersonal(async () => {
       if (!desiredPersonal || cleanupPromise || cleanupDone) return;
       try {
-        const port = await singbox.startPersonal(loadState(), personalPort);
-        if (!sysProxy.enabled) await sysProxy.enable(port);
+        const state = await loadState();
+        syncLogSecrets(state);
+        const wantTun = state.connectionMode === 'tun';
+        if (wantTun && !isElevated()) {
+          const reverted = await updateState({ connectionMode: 'proxy' });
+          syncLogSecrets(reverted);
+          tunActive = false;
+          desiredPersonal = false;
+          reconnecting = false;
+          lastError = 'Для режима TUN требуются права администратора. Режим возвращён на системный прокси.';
+          emitLog('myvpn', lastError, 'error');
+          emitProxyStatus();
+          return;
+        }
+        const port = await singbox.startPersonal(state, wantTun ? undefined : personalPort);
+        if (!desiredPersonal || cleanupPromise || cleanupDone) {
+          tunActive = false;
+          await singbox.stopPersonal().catch(() => {});
+          return;
+        }
+        if (wantTun) {
+          if (sysProxy.enabled) {
+            await sysProxy.disable().then(() => {
+              appliedSysProxyPort = null;
+            }, reportRestoreFailure);
+          }
+          tunActive = true;
+        } else {
+          tunActive = false;
+          if (!sysProxy.enabled || appliedSysProxyPort !== port) {
+            await sysProxy.enable(port);
+            appliedSysProxyPort = port;
+          }
+        }
+        if (!desiredPersonal || cleanupPromise || cleanupDone) {
+          tunActive = false;
+          await singbox.stopPersonal().catch(() => {});
+          return;
+        }
         if (!singbox.personal.isRunning) throw new Error('Процесс остановился при запуске.');
         personalPort = port;
+        if (singbox.personalClashPort && singbox.personalClashSecret) {
+          trafficMonitor.start(singbox.personalClashPort, singbox.personalClashSecret);
+        }
         reconnecting = false;
         lastError = null;
         emitLog('myvpn', 'Соединение с локальным прокси восстановлено.');
         emitProxyStatus();
       } catch {
+        if (!sysProxy.enabled) appliedSysProxyPort = null;
         await singbox.stopPersonal().catch(() => {});
         scheduleReconnect();
         emitProxyStatus();
@@ -140,6 +211,196 @@ function armBootstrapAutoStop(): void {
   }, BOOTSTRAP_MAX_SESSION_MS);
 }
 
+const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const PROXY_URL_RE = /\b(?:https?|tg|vless|trojan|vmess|ss|hy2|hysteria2|tuic):\/\/[^\s]+/gi;
+const SECRET_KV_RE =
+  /\b(oauth_token|refresh_token|api_token|access_token|api_key|authorization|password|private_key|preshared_key|pre_shared_key|vlUUID|trPass|securePath|tgProxyPass)("?\s*[:=]\s*"?)([^\s,;'"}\]]+)/gi;
+
+let appInitialized = false;
+let cachedSecretValues: string[] = [];
+let cachedSecretsAt = 0;
+
+function syncLogSecrets(state: Partial<BuilderState> | null | undefined): void {
+  if (!state || typeof state !== 'object') {
+    cachedSecretValues = [];
+    cachedSecretsAt = 0;
+    return;
+  }
+  cachedSecretValues = [state.vlUUID, state.trPass, state.securePath, state.tgProxyPass].filter(
+    (v): v is string => typeof v === 'string' && v.length >= 4
+  );
+  cachedMinimizeToTray = state.minimizeToTray !== false;
+  cachedVpnReady = Boolean(state.mainDomain && state.gcoreDomain && state.securePath && !state.pendingGcoreDomain && Array.isArray(state.nodes) && state.nodes.length > 0);
+  cachedSecretsAt = Date.now();
+}
+
+export function isElevated(): boolean {
+  if (process.platform === 'win32') {
+    try {
+      const res = spawnSync('net', ['session'], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+      return res.status === 0;
+    } catch {
+      return false;
+    }
+  }
+  return typeof process.getuid === 'function' ? process.getuid() === 0 : false;
+}
+
+function getTrayVisualState(): TrayVisualState {
+  if (reconnecting) return 'reconnecting';
+  if (singbox.personal.isRunning && (sysProxy.enabled || tunActive)) return 'connected';
+  return 'disconnected';
+}
+
+let cachedProfiles: import('../shared/types').ProfileSummary[] = [];
+function syncTray(): void {
+  if (!trayController) return;
+  let activeProfileId = 'default';
+  try {
+    activeProfileId = getActiveProfileId();
+  } catch {
+    // Keep tray functional even if profile index cannot be read momentarily
+  }
+  const vpnActive = Boolean(singbox.personal.isRunning || sysProxy.enabled || reconnecting);
+  trayController.update({
+    visualState: getTrayVisualState(),
+    vpnActive,
+    vpnReady: cachedVpnReady,
+    profiles: cachedProfiles,
+    activeProfileId,
+  });
+  void Promise.resolve(listProfiles())
+    .then((profiles) => {
+      cachedProfiles = profiles;
+      trayController?.update({
+        visualState: getTrayVisualState(),
+        vpnActive: Boolean(singbox.personal.isRunning || sysProxy.enabled || reconnecting),
+        vpnReady: cachedVpnReady,
+        profiles,
+        activeProfileId,
+      });
+    })
+    .catch(() => {});
+}
+
+function readPackageHomepage(): string | undefined {
+  try {
+    const pkgPath = path.join(app.getAppPath(), 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { homepage?: unknown };
+      if (typeof pkg.homepage === 'string') return pkg.homepage;
+    }
+  } catch {
+    // Fallback to default slug inside updates.ts
+  }
+  return undefined;
+}
+
+function applyAutoStartSetting(enabled: boolean): void {
+  if (typeof app.setLoginItemSettings !== 'function') return;
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        args: ['--hidden'],
+      });
+    } catch {
+      // Ignore unsupported environment errors
+    }
+  }
+}
+
+async function runUpdateCheck(force = false): Promise<import('../shared/types').UpdateInfo> {
+  if (updateCheckInFlight) return updateCheckInFlight;
+  const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0';
+  if (!force) {
+    try {
+      const st = await loadState();
+      syncLogSecrets(st);
+      if (typeof st.lastUpdateCheck === 'number' && Date.now() - st.lastUpdateCheck < UPDATE_CHECK_INTERVAL_MS) {
+        return {
+          ok: true,
+          currentVersion,
+          updateAvailable: false,
+          severity: 'normal',
+          checkedAt: st.lastUpdateCheck,
+        };
+      }
+    } catch {
+      // Proceed with check
+    }
+  }
+  const proxyPort = singbox.personal.isRunning ? singbox.personal.port : singbox.bootstrap.port;
+  updateCheckInFlight = (async () => {
+    const info = await checkForUpdates({
+      proxyPort,
+      currentVersion,
+      homepage: readPackageHomepage(),
+    });
+    if (info.ok) {
+      try {
+        const updated = await updateState({ lastUpdateCheck: info.checkedAt });
+        syncLogSecrets(updated);
+      } catch {
+        // Non-fatal
+      }
+      if (info.updateAvailable && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('updates:available', info);
+      }
+    }
+    return info;
+  })().finally(() => {
+    updateCheckInFlight = null;
+  });
+  return updateCheckInFlight;
+}
+
+function invalidateLogSecretsCache(): void {
+  cachedSecretsAt = 0;
+  cachedSecretValues = [];
+}
+
+function getDynamicSecretValues(): string[] {
+  const extra = singbox.personalClashSecret ? [singbox.personalClashSecret] : [];
+  return [...cachedSecretValues, ...extra];
+}
+
+export function redactLogMessage(message: string, dynamicSecrets: string[] = []): string {
+  let out = message
+    .replace(PROXY_URL_RE, '[URL скрыт]')
+    .replace(/\b(Bearer|APIKey)\s+[^\s]+/gi, '$1 [скрыто]')
+    .replace(SECRET_KV_RE, '$1$2[скрыто]')
+    .replace(UUID_RE, '[UUID скрыт]');
+  const sortedSecrets = dynamicSecrets
+    .filter((s): s is string => typeof s === 'string' && s.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  for (const secret of sortedSecrets) {
+    if (out.includes(secret)) {
+      out = out.split(secret).join('[скрыто]');
+    }
+  }
+  return out;
+}
+
+function isDisallowedNodeIpv4(ip: string): boolean {
+  if (net.isIP(ip) !== 4) return true;
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 function emitLog(
   source: AppLogEvent['source'],
   message: string,
@@ -148,10 +409,7 @@ function emitLog(
   const payload: AppLogEvent = {
     time: new Date().toLocaleTimeString('ru-RU', { hour12: false }),
     source,
-    message: message
-      .replace(/https?:\/\/[^\s]+/gi, '[URL скрыт]')
-      .replace(/\b(Bearer|APIKey)\s+[^\s]+/gi, '$1 [скрыто]')
-      .replace(/\b(oauth_token|refresh_token|api_token|authorization|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[скрыто]'),
+    message: redactLogMessage(message, getDynamicSecretValues()),
     level,
   };
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -175,13 +433,33 @@ const singbox = new SingboxManager(
   (name, code, signal) => {
     const reason = code !== null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная ошибка';
     if (name === 'personal') {
-      lastError = `Личный VPN неожиданно остановился (${reason})`;
+      const wasTun = tunActive;
+      tunActive = false;
+      trafficMonitor.stop();
+      speedTestAbort?.abort();
+      lastError = wasTun
+        ? `TUN-режим неожиданно остановился (${reason}). Маршруты Kill Switch сняты — выполняется переподключение.`
+        : `Личный VPN неожиданно остановился (${reason})`;
       emitLog('myvpn', lastError, 'error');
       void serializePersonal(async () => {
         if (!desiredPersonal || cleanupPromise || cleanupDone || singbox.personal.isRunning) return;
-        const settings = loadState();
-        if (!settings.protectSystemProxy) await sysProxy.disable().catch(reportRestoreFailure);
-        if (settings.autoReconnect !== false) scheduleReconnect();
+        let protect = false;
+        let shouldReconnect = true;
+        try {
+          const settings = await loadState();
+          syncLogSecrets(settings);
+          protect = Boolean(settings.protectSystemProxy);
+          shouldReconnect = settings.autoReconnect !== false;
+        } catch {
+          // Fail safe if state cannot be read.
+          shouldReconnect = false;
+        }
+        if (!protect) {
+          await sysProxy.disable().then(() => {
+            appliedSysProxyPort = null;
+          }, reportRestoreFailure);
+        }
+        if (shouldReconnect) scheduleReconnect();
         else desiredPersonal = false;
         emitProxyStatus();
       }).catch(reportRestoreFailure);
@@ -205,12 +483,14 @@ const singbox = new SingboxManager(
 );
 
 function getProxyStatus(): ProxyStatus {
+  const personalRunning = singbox.personal.isRunning;
+  const activeTun = tunActive && personalRunning;
   return {
     bootstrapConfigured: singbox.isBootstrapConfigured(),
     bootstrapRunning: singbox.bootstrap.isRunning,
     bootstrapPort: singbox.bootstrap.port,
     bootstrapBypassed,
-    myVpnRunning: singbox.personal.isRunning && sysProxy.enabled,
+    myVpnRunning: activeTun ? true : personalRunning && sysProxy.enabled,
     myVpnPort: singbox.personal.port,
     systemProxyEnabled: sysProxy.enabled,
     tgProxyRunning: singbox.telegram.isRunning,
@@ -219,7 +499,8 @@ function getProxyStatus(): ProxyStatus {
     tgProxyLanIp: detectLanIpv4(),
     lastError,
     reconnecting,
-    proxyProtectionActive: sysProxy.enabled && !singbox.personal.isRunning,
+    proxyProtectionActive: sysProxy.enabled && !personalRunning,
+    tunActive: activeTun,
   };
 }
 
@@ -227,14 +508,26 @@ function emitProxyStatus(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('proxy:status', getProxyStatus());
   }
+  syncTray();
 }
 
-function createWindow(): void {
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow(false);
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createWindow(startHidden = false): void {
   mainWindow = new BrowserWindow({
     width: 960,
     height: 820,
     minWidth: 780,
     minHeight: 640,
+    show: !startHidden,
     title: 'VPN Builder — Сборка личного VPN',
     backgroundColor: '#0f1419',
     webPreferences: {
@@ -249,6 +542,13 @@ function createWindow(): void {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && !cleanupPromise && !cleanupDone && cachedMinimizeToTray && trayController) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -277,6 +577,7 @@ async function startBootstrapInternal(): Promise<{
   if (bootstrapStartPromise) {
     return bootstrapStartPromise;
   }
+  const epoch = bootstrapEpoch;
   bootstrapStartPromise = (async () => {
     lastError = null;
     try {
@@ -286,6 +587,12 @@ async function startBootstrapInternal(): Promise<{
         setWizardBrowserProxyUpstream(null);
         await singbox.stopBootstrap().catch(() => {});
         return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus() };
+      }
+      if (epoch !== bootstrapEpoch) {
+        clearBootstrapAutoStop();
+        setWizardBrowserProxyUpstream(null);
+        await singbox.stopBootstrap().catch(() => {});
+        return { ok: false, error: 'Запуск временного прокси отменён.', status: getProxyStatus() };
       }
       if (port === null) {
         clearBootstrapAutoStop();
@@ -331,20 +638,28 @@ function registerIpcHandlers(): void {
       try { return await handler(event, ...args); } finally { pendingCalls--; }
     });
   };
-  ipcMain.handle('profiles:change', async (event, id?: string) => {
-    if (mainWindow && !mainWindow.isDestroyed() && event?.sender && event.sender !== mainWindow.webContents) {
-      return { ok: false, error: 'Недопустимый отправитель IPC.' };
+  const changeProfileInternal = async (id?: string): Promise<{ ok: boolean; error?: string }> => {
+    if (switching || pendingCalls || deploying || gcoreSetupInProgress || loginInProgress || cleanupPromise || cleanupDone) {
+      return { ok: false, error: 'Дождитесь завершения текущей операции.' };
     }
-    if (switching || pendingCalls || deploying || cleanupPromise || cleanupDone) return { ok: false, error: 'Дождитесь завершения текущей операции.' };
-    if (id !== undefined && !listProfiles().some(profile => profile.id === id)) return { ok: false, error: 'Профиль не найден.' };
-    if (id === getActiveProfileId()) return { ok: true };
+    try {
+      if (id !== undefined && !(await listProfiles()).some(profile => profile.id === id)) return { ok: false, error: 'Профиль не найден.' };
+      if (id === getActiveProfileId()) return { ok: true };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
     switching = true;
     try {
       desiredPersonal = false;
+      bootstrapEpoch++;
       cancelReconnect();
+      speedTestAbort?.abort();
+      trafficMonitor.stop();
       await personalQueue;
+      await telegramQueue;
       clearBootstrapAutoStop();
       await sysProxy.disable();
+      appliedSysProxyPort = null;
       await singbox.stopAll();
       stopWizardBrowserProxy();
       lastOAuthUrl = null;
@@ -352,18 +667,32 @@ function registerIpcHandlers(): void {
       tgProxyLanEnabled = false;
       reconnectAttempts = 0;
       lastError = null;
-      if (id === undefined) createProfile(); else activateProfile(id);
+      if (id === undefined) await createProfile(); else await activateProfile(id);
+      appInitialized = false;
+      invalidateLogSecretsCache();
       emitProxyStatus();
       // Main-process reload is allowed even with renderer navigation blocked.
-      setTimeout(() => mainWindow?.webContents.reload(), 0);
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+      }, 0);
       return { ok: true };
     } catch (error) {
       emitProxyStatus();
       return { ok: false, error: String(error) };
     } finally { switching = false; }
+  };
+  switchProfileFn = changeProfileInternal;
+
+  ipcMain.handle('profiles:change', async (event, id?: string) => {
+    if (mainWindow && !mainWindow.isDestroyed() && event?.sender && event.sender !== mainWindow.webContents) {
+      return { ok: false, error: 'Недопустимый отправитель IPC.' };
+    }
+    return changeProfileInternal(id);
   });
   handle('app:init', async () => {
-    const state = loadState();
+    const state = await loadState();
+    appInitialized = true;
+    syncLogSecrets(state);
     const corruptBackup = consumeCorruptStateBackup();
     if (corruptBackup) {
       emitLog(
@@ -372,7 +701,8 @@ function registerIpcHandlers(): void {
         'warn'
       );
     }
-    if (!canEncryptState()) emitLog('app', 'Защищённое хранилище недоступно: настройки могут храниться в открытом виде.', 'warn');
+    const stateEncrypted = await canEncryptState();
+    if (!stateEncrypted) emitLog('app', 'Защищённое хранилище недоступно: настройки могут храниться в открытом виде.', 'warn');
     if (sysProxyRecoveredOnBoot) {
       sysProxyRecoveredOnBoot = false;
       emitLog(
@@ -382,11 +712,12 @@ function registerIpcHandlers(): void {
       );
     }
     const detected = findChromiumBrowser();
+    cachedProfiles = await listProfiles();
     return {
       status: getProxyStatus(),
       state,
-      stateEncrypted: canEncryptState(),
-      profiles: listProfiles(),
+      stateEncrypted,
+      profiles: cachedProfiles,
       activeProfileId: getActiveProfileId(),
       oauthLoggedIn: hasOAuthToken(),
       browserName: detected.browserName,
@@ -396,6 +727,7 @@ function registerIpcHandlers(): void {
   handle('bootstrap:start', async () => startBootstrapInternal());
 
   handle('bootstrap:stop', async () => {
+    bootstrapEpoch++;
     clearBootstrapAutoStop();
     setWizardBrowserProxyUpstream(null);
     await singbox.stopBootstrap();
@@ -486,6 +818,7 @@ function registerIpcHandlers(): void {
   });
 
   handle('cf:login', async (_e, useSystemDefault = false) => {
+    if (cleanupPromise || cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
     if (loginInProgress || deploying) return { ok: false, error: 'Вход или деплой уже выполняется.' };
     loginInProgress = true;
     try {
@@ -524,7 +857,9 @@ function registerIpcHandlers(): void {
       lastOAuthUrl = null;
       const info = await ensureAccountInfo(port, (msg, lvl = 'info') => emitLog('cf', msg, lvl));
       emitLog('cf', `Успешный вход Cloudflare: ${info.accEmail}`, 'info');
-      return { ok: true, accEmail: info.accEmail, accId: info.accId, state: loadState() };
+      const state = await loadState();
+      syncLogSecrets(state);
+      return { ok: true, accEmail: info.accEmail, accId: info.accId, state };
     } catch (err) {
       lastOAuthUrl = null;
       const error = err instanceof Error ? err.message : String(err);
@@ -534,10 +869,13 @@ function registerIpcHandlers(): void {
   });
 
   handle('cf:deployBpb', async (_e, gcoreDomain?: string) => {
-    if (gcoreDomain !== undefined && typeof gcoreDomain !== 'string') {
-      return { ok: false, error: 'Некорректный домен Gcore', state: loadState() };
+    if (cleanupPromise || cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.', state: await loadState() };
     }
-    if (deploying || loginInProgress) return { ok: false, error: 'Деплой или вход уже выполняется.', state: loadState() };
+    if (gcoreDomain !== undefined && typeof gcoreDomain !== 'string') {
+      return { ok: false, error: 'Некорректный домен Gcore', state: await loadState() };
+    }
+    if (deploying || loginInProgress) return { ok: false, error: 'Деплой или вход уже выполняется.', state: await loadState() };
     deploying = true;
     try {
       const state = await deployBpbPages(
@@ -545,25 +883,54 @@ function registerIpcHandlers(): void {
         (msg, lvl = 'info') => emitLog('cf', msg, lvl),
         gcoreDomain
       );
+      syncLogSecrets(state);
       return { ok: true, state };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       emitLog('cf', `Ошибка деплоя BPB: ${error}`, 'error');
-      return { ok: false, error, state: loadState() };
+      return { ok: false, error, state: await loadState() };
     } finally { deploying = false; }
   });
 
-  handle('state:update', (_e, patch: Partial<BuilderState>) => {
+  handle('state:update', async (_e, patch: Partial<BuilderState>) => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Некорректные настройки.');
     const allowed: Partial<BuilderState> = {};
     if (patch.nodes !== undefined) {
       if (Array.isArray(patch.nodes) && patch.nodes.length === 0) throw new Error('Оставьте хотя бы один IP-адрес Gcore.');
-      if (!Array.isArray(patch.nodes) || patch.nodes.length > 100 || patch.nodes.some(n => !Array.isArray(n) || n.length !== 2 || net.isIP(n[0]) !== 4 || typeof n[1] !== 'string' || n[1].length > 120)) throw new Error('Некорректный список IPv4.');
-      allowed.nodes = patch.nodes;
+      if (!Array.isArray(patch.nodes) || patch.nodes.length > 100) throw new Error('Некорректный список IPv4.');
+      const seenIps = new Set<string>();
+      const normalizedNodes: Array<[string, string]> = [];
+      for (const n of patch.nodes) {
+        if (!Array.isArray(n) || n.length !== 2 || typeof n[0] !== 'string' || typeof n[1] !== 'string') {
+          throw new Error('Некорректный список IPv4.');
+        }
+        const ip = n[0].trim();
+        const label = n[1];
+        if (label.length > 120 || net.isIP(ip) !== 4) {
+          throw new Error('Некорректный список IPv4.');
+        }
+        if (isDisallowedNodeIpv4(ip)) {
+          throw new Error(`Недопустимый приватный или зарезервированный IPv4: ${ip}`);
+        }
+        if (seenIps.has(ip)) {
+          throw new Error(`Дублирующийся IPv4-адрес: ${ip}`);
+        }
+        seenIps.add(ip);
+        normalizedNodes.push([ip, label]);
+      }
+      allowed.nodes = normalizedNodes;
     }
     if (typeof patch.autoReconnect === 'boolean') allowed.autoReconnect = patch.autoReconnect;
     if (typeof patch.protectSystemProxy === 'boolean') allowed.protectSystemProxy = patch.protectSystemProxy;
-    return updateState(allowed);
+    if (typeof patch.minimizeToTray === 'boolean') allowed.minimizeToTray = patch.minimizeToTray;
+    if (typeof patch.autoStart === 'boolean') {
+      allowed.autoStart = patch.autoStart;
+      applyAutoStartSetting(patch.autoStart);
+    }
+    const updated = await updateState(allowed);
+    syncLogSecrets(updated);
+    syncTray();
+    return updated;
   });
 
   handle('gcore:probeNodes', async (_e, nodes: Array<[string, string]>, sniHost: string) => {
@@ -587,68 +954,135 @@ function registerIpcHandlers(): void {
   });
 
   handle('gcore:autoSetup', async (_e, apiToken: string) => {
-    if (typeof apiToken !== 'string') {
+    if (cleanupPromise || cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.' };
+    }
+    if (typeof apiToken !== 'string' || !apiToken.trim()) {
       return { ok: false, error: 'Некорректный API-токен Gcore.' };
     }
-    const state = loadState();
-    if (!state.mainDomain) {
-      return { ok: false, error: 'Сначала завершите Шаг 2 (установка Cloudflare Pages).' };
+    if (gcoreSetupInProgress) {
+      return { ok: false, error: 'Настройка Gcore CDN уже выполняется.' };
     }
-    let port = singbox.bootstrap.port;
-    if ((!singbox.bootstrap.isRunning || port === null) && singbox.isBootstrapConfigured()) {
-      const started = await startBootstrapInternal();
-      if (started.ok && singbox.bootstrap.port !== null) {
-        port = singbox.bootstrap.port;
+    gcoreSetupInProgress = true;
+    try {
+      const state = await loadState();
+      if (!state.mainDomain) {
+        return { ok: false, error: 'Сначала завершите Шаг 2 (установка Cloudflare Pages).' };
       }
+      let port = singbox.bootstrap.port;
+      if ((!singbox.bootstrap.isRunning || port === null) && singbox.isBootstrapConfigured()) {
+        const started = await startBootstrapInternal();
+        if (started.ok && singbox.bootstrap.port !== null) {
+          port = singbox.bootstrap.port;
+        }
+      }
+      if (cleanupPromise || cleanupDone) {
+        return { ok: false, error: 'Приложение завершает работу.' };
+      }
+      const result = await autoSetupGcoreCdn(apiToken, state.mainDomain, port, (msg, lvl = 'info') => emitLog('app', msg, lvl));
+      if (result.ok && result.gcoreDomain) {
+        const updated = await updateState({ pendingGcoreDomain: result.gcoreDomain });
+        syncLogSecrets(updated);
+      }
+      return result;
+    } finally {
+      gcoreSetupInProgress = false;
     }
-    const result = await autoSetupGcoreCdn(apiToken, state.mainDomain, port, (msg, lvl = 'info') => emitLog('app', msg, lvl));
-    if (result.ok && result.gcoreDomain) updateState({ pendingGcoreDomain: result.gcoreDomain });
-    return result;
   });
 
-  handle('myvpn:start', async () => serializePersonal(async () => {
+  const startMyVpnInternal = async () => serializePersonal(async () => {
     if (cleanupPromise || cleanupDone) {
       return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus() };
     }
-    if (singbox.personal.isRunning && sysProxy.enabled) return { ok: true, status: getProxyStatus() };
+    if (singbox.personal.isRunning && (tunActive || (sysProxy.enabled && appliedSysProxyPort === singbox.personal.port))) {
+      return { ok: true, status: getProxyStatus() };
+    }
     cancelReconnect();
     reconnectAttempts = 0;
     desiredPersonal = true;
     lastError = null;
     try {
+      bootstrapEpoch++;
       clearBootstrapAutoStop();
       setWizardBrowserProxyUpstream(null);
       await singbox.stopBootstrap();
       if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
-      const state = loadState();
-      const port = await singbox.startPersonal(state, sysProxy.enabled ? personalPort : undefined);
+      const state = await loadState();
+      syncLogSecrets(state);
+      const wantTun = state.connectionMode === 'tun';
+      if (wantTun && !isElevated()) {
+        const reverted = await updateState({ connectionMode: 'proxy' });
+        syncLogSecrets(reverted);
+        tunActive = false;
+        desiredPersonal = false;
+        lastError = 'Для режима TUN требуются права администратора. Режим возвращён на системный прокси.';
+        emitLog('myvpn', lastError, 'warn');
+        emitProxyStatus();
+        return { ok: false, error: lastError, status: getProxyStatus() };
+      }
+      const port = await singbox.startPersonal(state, !wantTun && sysProxy.enabled ? personalPort : undefined);
       if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
       personalPort = port;
-      if (!sysProxy.enabled) await sysProxy.enable(port);
+      if (wantTun) {
+        if (sysProxy.enabled) {
+          await sysProxy.disable().then(() => {
+            appliedSysProxyPort = null;
+          }, reportRestoreFailure);
+        }
+        tunActive = true;
+      } else {
+        tunActive = false;
+        if (!sysProxy.enabled || appliedSysProxyPort !== port) {
+          await sysProxy.enable(port);
+          appliedSysProxyPort = port;
+        }
+      }
       if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
       if (!singbox.personal.isRunning) throw new Error('Личный VPN остановился при запуске.');
-      emitLog('myvpn', `Личный VPN запущен и включён системный прокси (127.0.0.1:${port})`, 'info');
+      if (singbox.personalClashPort && singbox.personalClashSecret) {
+        trafficMonitor.start(singbox.personalClashPort, singbox.personalClashSecret);
+      }
+      emitLog(
+        'myvpn',
+        wantTun
+          ? `Личный VPN запущен в режиме TUN + Kill Switch (локальный mixed :${port})`
+          : `Личный VPN запущен и включён системный прокси (127.0.0.1:${port})`,
+        'info'
+      );
       emitProxyStatus();
       return { ok: true, status: getProxyStatus() };
     } catch (err) {
+      tunActive = false;
       lastError = err instanceof Error ? err.message : String(err);
       desiredPersonal = false;
       let protect = false;
-      try { protect = !!loadState().protectSystemProxy; } catch { /* state unavailable */ }
-      if (!protect) await sysProxy.disable().catch(reportRestoreFailure);
+      try { protect = !!(await loadState()).protectSystemProxy; } catch { /* state unavailable */ }
+      if (!protect) {
+        await sysProxy.disable().then(() => {
+          appliedSysProxyPort = null;
+        }, reportRestoreFailure);
+      } else if (!sysProxy.enabled) {
+        appliedSysProxyPort = null;
+      }
       await singbox.stopPersonal().catch(() => {});
       emitLog('myvpn', `Ошибка запуска личного VPN: ${lastError}`, 'error');
       emitProxyStatus();
       return { ok: false, error: lastError, status: getProxyStatus() };
     }
-  }));
+  });
+  startMyVpnFn = startMyVpnInternal;
+  handle('myvpn:start', async () => startMyVpnInternal());
 
-  handle('myvpn:stop', async () => serializePersonal(async () => {
+  const stopMyVpnInternal = async () => serializePersonal(async () => {
     desiredPersonal = false;
+    tunActive = false;
     cancelReconnect();
+    speedTestAbort?.abort();
+    trafficMonitor.stop();
     lastError = null;
     try {
       await sysProxy.disable();
+      appliedSysProxyPort = null;
     } catch (error) {
       // Keep the listener alive while the OS may still be pointing at it.
       reportRestoreFailure(error);
@@ -660,23 +1094,30 @@ function registerIpcHandlers(): void {
     emitLog('myvpn', 'Личный VPN и системный прокси остановлены', 'info');
     emitProxyStatus();
     return getProxyStatus();
-  }));
+  });
+  stopMyVpnFn = stopMyVpnInternal;
+  handle('myvpn:stop', async () => stopMyVpnInternal());
 
-  handle('tgproxy:start', async (_e, lan = false) => {
+  handle('tgproxy:start', async (_e, lan = false) => serializeTelegram(async () => {
     if (cleanupPromise || cleanupDone) {
-      return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus(), state: loadState() };
+      return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus(), state: await loadState() };
     }
     lastError = null;
     const desiredLan = Boolean(lan);
     try {
-      const currentState = loadState();
+      const currentState = await loadState();
+      syncLogSecrets(currentState);
       const port = await singbox.startTelegramProxy(currentState, desiredLan);
       if (cleanupPromise || cleanupDone) {
         await singbox.stopTelegramProxy().catch(() => {});
         throw new Error('Приложение завершает работу.');
       }
+      if (!singbox.telegram.isRunning) {
+        throw new Error('Telegram SOCKS5-прокси остановился при запуске.');
+      }
       tgProxyLanEnabled = desiredLan;
-      const nextState = updateState({ tgProxyLan: desiredLan, tgProxyPort: port });
+      const nextState = await updateState({ tgProxyLan: desiredLan, tgProxyPort: port });
+      syncLogSecrets(nextState);
       const hostInfo = tgProxyLanEnabled
         ? `0.0.0.0:${port} (LAN IP: ${detectLanIpv4() || '127.0.0.1'})`
         : `127.0.0.1:${port}`;
@@ -689,50 +1130,294 @@ function registerIpcHandlers(): void {
       await singbox.stopTelegramProxy().catch(() => {});
       emitLog('myvpn', `Ошибка запуска Telegram SOCKS5: ${lastError}`, 'error');
       emitProxyStatus();
-      return { ok: false, error: lastError, status: getProxyStatus(), state: loadState() };
+      return { ok: false, error: lastError, status: getProxyStatus(), state: await loadState() };
     }
-  });
+  }));
 
-  handle('tgproxy:stop', async () => {
+  handle('tgproxy:stop', async () => serializeTelegram(async () => {
     tgProxyLanEnabled = false;
     await singbox.stopTelegramProxy();
     emitLog('myvpn', 'Telegram SOCKS5-прокси остановлен', 'info');
     emitProxyStatus();
     return getProxyStatus();
-  });
+  }));
 
   handle('myvpn:diagnose', async () => {
     const port = singbox.personal.port;
+    if (tunActive && singbox.personal.isRunning) {
+      return { ok: false, error: 'В TUN-режиме используйте Leak Test.' };
+    }
     if (!port || !singbox.personal.isRunning || !sysProxy.enabled) return { ok: false, error: 'Сначала запустите VPN.' };
-    const probe = session.fromPartition('vpn-builder-diagnostics');
-    const start = Date.now();
-    try {
-      await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
-      await probe.closeAllConnections();
-      const res = await probe.fetch('https://www.gstatic.com/generate_204', { signal: AbortSignal.timeout(10000), cache: 'no-store', redirect: 'error' });
-      return { ok: res.status === 204, latencyMs: Date.now() - start, error: res.status === 204 ? undefined : `HTTP ${res.status}` };
-    } catch { return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' }; }
+    if (diagnosePromise) return diagnosePromise;
+    diagnosePromise = (async () => {
+      const probe = session.fromPartition('vpn-builder-diagnostics');
+      const start = Date.now();
+      try {
+        await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
+        await probe.closeAllConnections();
+        const res = await probe.fetch('https://www.gstatic.com/generate_204', {
+          signal: AbortSignal.timeout(10000),
+          cache: 'no-store',
+          redirect: 'error',
+        });
+        const status = res.status;
+        try {
+          await Promise.resolve(res.body?.cancel?.()).catch(() => {});
+        } catch {
+          // Ignore body cancel errors
+        }
+        return { ok: status === 204, latencyMs: Date.now() - start, error: status === 204 ? undefined : `HTTP ${status}` };
+      } catch {
+        return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' };
+      } finally {
+        diagnosePromise = null;
+      }
+    })();
+    return diagnosePromise;
   });
   handle('state:backup', async () => {
-    if (!canEncryptState()) return { ok: false, error: 'Системное шифрование недоступно.' };
-    const state = loadState();
-    // Force migration before exporting; copy only encrypted state, never OAuth credentials.
-    updateState({});
-    const selected = await dialog.showSaveDialog({ title: 'Зашифрованная резервная копия', defaultPath: `${state.projectName}.vpnbackup`, filters: [{ name: 'VPN Builder', extensions: ['vpnbackup'] }] });
-    if (selected.canceled || !selected.filePath) return { ok: false, canceled: true };
-    const encrypted = fs.readFileSync(getStatePath());
-    if (JSON.parse(encrypted.toString('utf8')).encrypted !== true) return { ok: false, error: 'Конфигурация не зашифрована; экспорт отменён.' };
-    fs.writeFileSync(selected.filePath, encrypted, { mode: 0o600 });
-    return { ok: true };
+    if (cleanupPromise || cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (!(await canEncryptState())) return { ok: false, error: 'Системное шифрование недоступно.' };
+    try {
+      const state = await loadState();
+      // Force migration before exporting; copy only encrypted state, never OAuth credentials.
+      const updated = await updateState({});
+      syncLogSecrets(updated);
+      const selected = await dialog.showSaveDialog({ title: 'Зашифрованная резервная копия', defaultPath: `${state.projectName}.vpnbackup`, filters: [{ name: 'VPN Builder', extensions: ['vpnbackup'] }] });
+      if (selected.canceled || !selected.filePath) return { ok: false, canceled: true };
+      const encrypted = fs.readFileSync(getStatePath());
+      if (JSON.parse(encrypted.toString('utf8')).encrypted !== true) return { ok: false, error: 'Конфигурация не зашифрована; экспорт отменён.' };
+      fs.writeFileSync(selected.filePath, encrypted, { mode: 0o600 });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   });
   handle('state:restore', async () => {
-    if (deploying || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) return { ok: false, error: 'Остановите прокси и дождитесь завершения деплоя.' };
+    if (cleanupPromise || cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (deploying || loginInProgress || gcoreSetupInProgress || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) return { ok: false, error: 'Остановите прокси и дождитесь завершения деплоя.' };
     const selected = await dialog.showOpenDialog({ title: 'Восстановить конфигурацию', properties: ['openFile'], filters: [{ name: 'VPN Builder', extensions: ['vpnbackup'] }] });
     if (selected.canceled || !selected.filePaths[0]) return { ok: false, canceled: true };
     const confirm = await dialog.showMessageBox({ type: 'warning', buttons: ['Отмена', 'Заменить конфигурацию'], defaultId: 0, cancelId: 0, message: 'Текущая конфигурация будет заменена. Сначала сохраните её копию.' });
     if (confirm.response !== 1) return { ok: false, canceled: true };
-    if (deploying || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) return { ok: false, error: 'Сначала остановите активные операции.' };
-    try { return { ok: true, state: restoreStateBackup(selected.filePaths[0]) }; } catch (error) { return { ok: false, error: String(error) }; }
+    if (cleanupPromise || cleanupDone || deploying || loginInProgress || gcoreSetupInProgress || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) return { ok: false, error: 'Сначала остановите активные операции.' };
+    try {
+      const restored = await restoreStateBackup(selected.filePaths[0]);
+      syncLogSecrets(restored);
+      return { ok: true, state: restored };
+    } catch (error) { return { ok: false, error: String(error) }; }
+  });
+
+  handle('security:update-settings', async (event, patch: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      throw new Error('Недопустимый отправитель IPC.');
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new Error('Некорректные настройки безопасности.');
+    }
+    const raw = patch as Record<string, unknown>;
+    const allowed: Partial<BuilderState> = {};
+    if (raw.dnsUpstream !== undefined) {
+      if (raw.dnsUpstream !== 'cloudflare' && raw.dnsUpstream !== 'quad9' && raw.dnsUpstream !== 'adguard') {
+        throw new Error('Недопустимый DoH DNS-провайдер.');
+      }
+      allowed.dnsUpstream = raw.dnsUpstream;
+    }
+    if (raw.strictTls13 !== undefined) {
+      if (typeof raw.strictTls13 !== 'boolean') {
+        throw new Error('Некорректное значение настройки строгого TLS 1.3.');
+      }
+      allowed.strictTls13 = raw.strictTls13;
+    }
+    if (raw.utlsFingerprint !== undefined) {
+      if (
+        raw.utlsFingerprint !== 'chrome' &&
+        raw.utlsFingerprint !== 'firefox' &&
+        raw.utlsFingerprint !== 'safari' &&
+        raw.utlsFingerprint !== 'randomized'
+      ) {
+        throw new Error('Недопустимый отпечаток uTLS.');
+      }
+      allowed.utlsFingerprint = raw.utlsFingerprint;
+    }
+    if (raw.tlsFragment !== undefined) {
+      if (raw.tlsFragment !== 'off' && raw.tlsFragment !== 'fragment' && raw.tlsFragment !== 'record') {
+        throw new Error('Недопустимый режим TLS Fragment.');
+      }
+      allowed.tlsFragment = raw.tlsFragment;
+    }
+    if (raw.adBlock !== undefined) {
+      if (typeof raw.adBlock !== 'boolean') {
+        throw new Error('Некорректное значение блокировки рекламы.');
+      }
+      allowed.adBlock = raw.adBlock;
+    }
+    if (raw.splitMode !== undefined) {
+      if (raw.splitMode !== 'all' && raw.splitMode !== 'foreign') {
+        throw new Error('Недопустимый режим раздельного туннелирования.');
+      }
+      allowed.splitMode = raw.splitMode;
+    }
+    if (raw.connectionMode !== undefined) {
+      if (raw.connectionMode !== 'proxy' && raw.connectionMode !== 'tun') {
+        throw new Error('Недопустимый режим подключения.');
+      }
+      allowed.connectionMode = raw.connectionMode;
+    }
+    if (raw.directDomains !== undefined) {
+      if (!Array.isArray(raw.directDomains) || raw.directDomains.length > 200) {
+        throw new Error('Некорректный список доменов-исключений (максимум 200).');
+      }
+      const domainRe = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+      const seen = new Set<string>();
+      const cleaned: string[] = [];
+      for (const item of raw.directDomains) {
+        if (typeof item !== 'string') continue;
+        const d = item.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/^\.+|\.+$/g, '').replace(/^\*\./, '');
+        if (!d || d.length > 253 || !domainRe.test(d) || seen.has(d)) continue;
+        seen.add(d);
+        cleaned.push(d);
+      }
+      allowed.directDomains = cleaned;
+    }
+    const updated = await updateState(allowed);
+    syncLogSecrets(updated);
+    if (singbox.personal.isRunning || singbox.telegram.isRunning) {
+      emitLog(
+        'myvpn',
+        'Настройки шифрования обновлены. Перезапустите VPN или Telegram-прокси, чтобы применить изменения.',
+        'info'
+      );
+    }
+    return updated;
+  });
+
+  handle('security:rotate-keys', async (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      throw new Error('Недопустимый отправитель IPC.');
+    }
+    if (
+      deploying ||
+      loginInProgress ||
+      gcoreSetupInProgress ||
+      desiredPersonal ||
+      sysProxy.enabled ||
+      singbox.telegram.isRunning ||
+      singbox.bootstrap.isRunning ||
+      cleanupPromise ||
+      cleanupDone
+    ) {
+      return {
+        ok: false,
+        error: 'Остановите прокси и дождитесь завершения активных операций перед ротацией ключей.',
+      };
+    }
+    try {
+      const state = await rotateProfileSecrets();
+      syncLogSecrets(state);
+      emitLog(
+        'app',
+        'Ключи профиля ротированы. Передеплойте BPB Worker и обновите подписку на устройствах.',
+        'warn'
+      );
+      return { ok: true, state };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: message };
+    }
+  });
+
+  handle('security:export-portable-backup', async (event, passphrase: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return { ok: false, error: 'Недопустимый отправитель IPC.' };
+    }
+    if (cleanupPromise || cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.' };
+    }
+    if (typeof passphrase !== 'string' || passphrase.length < 8) {
+      return { ok: false, error: 'Пароль должен содержать не менее 8 символов.' };
+    }
+    try {
+      const state = await loadState();
+      const selected = await dialog.showSaveDialog({
+        title: 'Экспорт портативной резервной копии',
+        defaultPath: `${state.projectName}.vpnbak`,
+        filters: [{ name: 'VPN Builder Portable Backup', extensions: ['vpnbak'] }],
+      });
+      if (selected.canceled || !selected.filePath) {
+        return { ok: false, canceled: true };
+      }
+      if (cleanupPromise || cleanupDone) {
+        return { ok: false, error: 'Приложение завершает работу.' };
+      }
+      const encryptedJson = await exportPortableBackup(passphrase);
+      fs.writeFileSync(selected.filePath, encryptedJson, { mode: 0o600, encoding: 'utf8' });
+      emitLog('app', 'Портативная зашифрованная резервная копия (.vpnbak) сохранена.', 'info');
+      return { ok: true, path: selected.filePath };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: message };
+    }
+  });
+
+  handle('security:import-portable-backup', async (event, passphrase: unknown) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return { ok: false, error: 'Недопустимый отправитель IPC.' };
+    }
+    if (cleanupPromise || cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.' };
+    }
+    if (typeof passphrase !== 'string' || passphrase.length < 8) {
+      return { ok: false, error: 'Пароль должен содержать не менее 8 символов.' };
+    }
+    if (deploying || loginInProgress || gcoreSetupInProgress || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) {
+      return { ok: false, error: 'Остановите прокси и дождитесь завершения деплоя.' };
+    }
+    try {
+      const selected = await dialog.showOpenDialog({
+        title: 'Импорт портативной резервной копии',
+        properties: ['openFile'],
+        filters: [{ name: 'VPN Builder Portable Backup', extensions: ['vpnbak'] }],
+      });
+      if (selected.canceled || !selected.filePaths[0]) {
+        return { ok: false, canceled: true };
+      }
+      const confirm = await dialog.showMessageBox({
+        type: 'warning',
+        buttons: ['Отмена', 'Заменить конфигурацию'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Текущая конфигурация будет заменена данными из портативной резервной копии. Сначала сохраните её копию.',
+      });
+      if (confirm.response !== 1) {
+        return { ok: false, canceled: true };
+      }
+      if (cleanupPromise || cleanupDone) {
+        return { ok: false, error: 'Приложение завершает работу.' };
+      }
+      if (deploying || loginInProgress || gcoreSetupInProgress || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) {
+        return { ok: false, error: 'Сначала остановите активные операции.' };
+      }
+      const filePath = selected.filePaths[0];
+      const stat = fs.statSync(filePath);
+      if (typeof stat.isFile === 'function' && !stat.isFile()) {
+        return { ok: false, error: 'Выбранный путь не является файлом резервной копии.' };
+      }
+      if (stat.size > 1024 * 1024) {
+        return { ok: false, error: 'Файл резервной копии слишком большой (максимум 1 МБ).' };
+      }
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (cleanupPromise || cleanupDone || deploying || loginInProgress || gcoreSetupInProgress || desiredPersonal || sysProxy.enabled || singbox.telegram.isRunning || singbox.bootstrap.isRunning) {
+        return { ok: false, error: 'Сначала остановите активные операции.' };
+      }
+      const state = await importPortableBackup(raw, passphrase);
+      syncLogSecrets(state);
+      emitLog('app', 'Портативная резервная копия (.vpnbak) успешно импортирована.', 'info');
+      return { ok: true, state };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: message };
+    }
   });
   handle('app:copyText', (_e, text: string) => {
     if (typeof text !== 'string') return false;
@@ -747,6 +1432,77 @@ function registerIpcHandlers(): void {
       return '';
     }
   });
+
+  handle('updates:check', async () => runUpdateCheck(true));
+
+  handle('net:get-traffic', () => trafficMonitor.getStats());
+
+  handle('net:leak-test', async () => {
+    const port = singbox.personal.isRunning ? singbox.personal.port : null;
+    const state = await loadState();
+    return runLeakTest({ proxyPort: port, state });
+  });
+
+  handle('net:speed-test', async (_e, rawOptions: unknown) => {
+    const port = singbox.personal.isRunning ? singbox.personal.port : null;
+    if (!port) {
+      return {
+        ok: false,
+        sizeMb: 5,
+        direction: 'both',
+        error: 'Сначала запустите VPN.',
+      };
+    }
+    if (speedTestAbort) {
+      return {
+        ok: false,
+        sizeMb: 5,
+        direction: 'both',
+        error: 'Тест скорости уже выполняется.',
+      };
+    }
+    const optsObj = (rawOptions && typeof rawOptions === 'object' ? rawOptions : {}) as Record<string, unknown>;
+    const sizeMb = ([1, 5, 10, 25].includes(Number(optsObj.sizeMb)) ? Number(optsObj.sizeMb) : 5) as 1 | 5 | 10 | 25;
+    const direction =
+      optsObj.direction === 'download' || optsObj.direction === 'upload' || optsObj.direction === 'both'
+        ? optsObj.direction
+        : 'both';
+    const controller = new AbortController();
+    speedTestAbort = controller;
+    try {
+      return await runSpeedTest(port, { sizeMb, direction }, controller.signal);
+    } finally {
+      if (speedTestAbort === controller) {
+        speedTestAbort = null;
+      }
+    }
+  });
+
+  handle('net:speed-test-cancel', () => {
+    if (speedTestAbort) {
+      speedTestAbort.abort();
+      return true;
+    }
+    return false;
+  });
+
+  handle('net:scan-clean-ips', async (_e, customIps: unknown) => {
+    const state = await loadState();
+    const sniHost = state.gcoreDomain?.trim() || '';
+    if (!sniHost) {
+      return {
+        ok: false,
+        results: [],
+        skippedPrivate: 0,
+        error: 'Сначала укажите домен Gcore CDN.',
+      };
+    }
+    const list = Array.isArray(customIps)
+      ? customIps.filter((item): item is string => typeof item === 'string').slice(0, 30)
+      : [];
+    emitLog('app', 'Запущено сканирование Clean IP (TCP/TLS 443)…', 'info');
+    return scanCleanIps(sniHost, list, 30, 3000);
+  });
 }
 
 let cleanupPromise: Promise<void> | null = null;
@@ -754,14 +1510,29 @@ let cleanupDone = false;
 function cleanupAll(): Promise<void> {
   if (!cleanupPromise) {
     cleanupPromise = (async () => {
+      isQuitting = true;
+      if (updateCheckTimer) {
+        clearTimeout(updateCheckTimer);
+        updateCheckTimer = null;
+      }
       desiredPersonal = false;
+      bootstrapEpoch++;
       cancelReconnect();
+      speedTestAbort?.abort();
+      trafficMonitor.stop();
       await personalQueue;
+      await telegramQueue;
+      tgProxyLanEnabled = false;
       clearBootstrapAutoStop();
       cancelWranglerLogin();
       stopWizardBrowserProxy();
-      await sysProxy.disable().catch(reportRestoreFailure);
+      await sysProxy.disable().then(() => {
+        appliedSysProxyPort = null;
+      }, reportRestoreFailure);
       await singbox.stopAll().catch(() => {});
+      tgProxyLanEnabled = false;
+      trayController?.destroy();
+      trayController = null;
     })().finally(() => {
       cleanupDone = true;
     });
@@ -774,10 +1545,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -786,18 +1554,66 @@ if (!gotLock) {
     } catch (error) {
       reportRestoreFailure(error);
     }
+    try {
+      const bootState = await loadState();
+      syncLogSecrets(bootState);
+      if (typeof bootState.autoStart === 'boolean') {
+        applyAutoStartSetting(bootState.autoStart);
+      }
+    } catch {
+      // Safe fallback; UI will report decryption/corrupt errors on app:init
+    }
     registerIpcHandlers();
-    createWindow();
+    const startHidden = process.argv.includes('--hidden');
+    createWindow(startHidden);
+    try {
+      trayController = new TrayController({
+        onShow: () => showMainWindow(),
+        onToggleVpn: () => {
+          if (singbox.personal.isRunning || sysProxy.enabled || reconnecting) {
+            void stopMyVpnFn?.();
+          } else {
+            void startMyVpnFn?.();
+          }
+        },
+        onSelectProfile: (id) => {
+          void switchProfileFn?.(id);
+        },
+        onQuit: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      });
+      cachedProfiles = await listProfiles();
+      trayController.init({
+        visualState: getTrayVisualState(),
+        vpnActive: Boolean(singbox.personal.isRunning || sysProxy.enabled || reconnecting),
+        vpnReady: cachedVpnReady,
+        profiles: cachedProfiles,
+        activeProfileId: getActiveProfileId(),
+      });
+    } catch {
+      trayController = null;
+    }
+
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = null;
+      void runUpdateCheck(false);
+    }, 10_000);
+    updateCheckTimer.unref?.();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
+        createWindow(false);
+      } else {
+        showMainWindow();
       }
     });
   });
 }
 
 app.on('before-quit', (e) => {
+  isQuitting = true;
   if (cleanupDone) return;
   e.preventDefault();
   void cleanupAll().finally(() => {
@@ -806,7 +1622,7 @@ app.on('before-quit', (e) => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && (!trayController || isQuitting || !cachedMinimizeToTray)) {
     app.quit();
   }
 });

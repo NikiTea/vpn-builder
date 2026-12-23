@@ -32,6 +32,12 @@ interface GcoreOriginGroup {
   origins?: Array<{ source?: string; enabled?: boolean; backup?: boolean }>;
 }
 
+const MAX_API_BODY_BYTES = 5 * 1024 * 1024;
+
+function isValidPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 function requestViaOptionalProxy(
   method: string,
   fullUrl: string,
@@ -51,6 +57,7 @@ function requestViaOptionalProxy(
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let tlsHandshakeDone = false;
     let tlsTimer: NodeJS.Timeout | null = null;
     let proxyReq: http.ClientRequest | null = null;
     let activeReq: http.ClientRequest | null = null;
@@ -82,20 +89,43 @@ function requestViaOptionalProxy(
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
+    if (bootstrapPort !== null && !isValidPort(bootstrapPort)) {
+      settleReject(new Error('Недопустимый порт локального прокси'));
+      return;
+    }
+
     const finishReq = (req: http.ClientRequest) => {
       activeReq = req;
       req.setTimeout(25_000, () => {
         settleReject(new Error('Таймаут запроса к Gcore API (25 сек)'));
       });
       req.on('error', settleReject);
-      if (body !== undefined) req.write(body);
-      req.end();
+      try {
+        if (body !== undefined) req.write(body);
+        req.end();
+      } catch (err) {
+        settleReject(err);
+      }
     };
 
     const onResponse = (res: http.IncomingMessage) => {
       const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
+      let totalBytes = 0;
+      res.on('data', (c: Buffer) => {
+        totalBytes += c.length;
+        if (totalBytes > MAX_API_BODY_BYTES) {
+          res.destroy();
+          settleReject(new Error('Ответ Gcore API превышает допустимый размер (5 МБ)'));
+          return;
+        }
+        chunks.push(c);
+      });
       res.on('error', settleReject);
+      res.on('close', () => {
+        if (!settled && !res.complete) {
+          settleReject(new Error('Соединение с Gcore API прервано до получения ответа'));
+        }
+      });
       res.on('end', () => {
         settleResolve({
           status: res.statusCode || 0,
@@ -104,27 +134,36 @@ function requestViaOptionalProxy(
       });
     };
 
-    if (!bootstrapPort) {
-      const req = https.request(
-        {
-          hostname: parsed.hostname,
-          port: parsed.port ? Number(parsed.port) : 443,
-          path: `${parsed.pathname}${parsed.search}`,
-          method,
-          headers: reqHeaders,
-        },
-        onResponse
-      );
-      finishReq(req);
+    if (bootstrapPort === null) {
+      try {
+        const req = https.request(
+          {
+            hostname: parsed.hostname,
+            port: parsed.port ? Number(parsed.port) : 443,
+            path: `${parsed.pathname}${parsed.search}`,
+            method,
+            headers: reqHeaders,
+          },
+          onResponse
+        );
+        finishReq(req);
+      } catch (err) {
+        settleReject(err);
+      }
       return;
     }
 
-    proxyReq = http.request({
-      host: '127.0.0.1',
-      port: bootstrapPort,
-      method: 'CONNECT',
-      path: `${parsed.hostname}:${parsed.port || 443}`,
-    });
+    try {
+      proxyReq = http.request({
+        host: '127.0.0.1',
+        port: bootstrapPort,
+        method: 'CONNECT',
+        path: `${parsed.hostname}:${parsed.port || 443}`,
+      });
+    } catch (err) {
+      settleReject(err);
+      return;
+    }
     proxyReq.setTimeout(20_000, () => {
       settleReject(new Error('Таймаут подключения к Gcore API через прокси'));
     });
@@ -133,6 +172,7 @@ function requestViaOptionalProxy(
       proxyReq?.setTimeout(0);
       rawSocket = socket;
       socket.on('error', settleReject);
+      res.on('error', settleReject);
       if (settled) {
         socket.destroy();
         return;
@@ -146,34 +186,53 @@ function requestViaOptionalProxy(
         settleReject(new Error('Таймаут TLS-рукопожатия с Gcore API через прокси (20 сек)'));
       }, 20_000);
 
-      tlsSocket = tls.connect({
-        socket,
-        servername: parsed.hostname,
-      });
+      try {
+        tlsSocket = tls.connect({
+          socket,
+          servername: parsed.hostname,
+        });
+      } catch (err) {
+        settleReject(err);
+        return;
+      }
       tlsSocket.once('secureConnect', () => {
+        tlsHandshakeDone = true;
         if (tlsTimer) {
           clearTimeout(tlsTimer);
           tlsTimer = null;
         }
       });
       tlsSocket.on('error', settleReject);
+      tlsSocket.on('close', () => {
+        if (!settled && !tlsHandshakeDone) {
+          settleReject(new Error('TLS-соединение с Gcore API закрыто преждевременно'));
+        }
+      });
 
       const currentTlsSocket = tlsSocket;
-      const req = https.request(
-        {
-          hostname: parsed.hostname,
-          port: parsed.port ? Number(parsed.port) : 443,
-          path: `${parsed.pathname}${parsed.search}`,
-          method,
-          headers: reqHeaders,
-          agent: false,
-          createConnection: () => currentTlsSocket,
-        },
-        onResponse
-      );
-      finishReq(req);
+      try {
+        const req = https.request(
+          {
+            hostname: parsed.hostname,
+            port: parsed.port ? Number(parsed.port) : 443,
+            path: `${parsed.pathname}${parsed.search}`,
+            method,
+            headers: reqHeaders,
+            agent: false,
+            createConnection: () => currentTlsSocket,
+          },
+          onResponse
+        );
+        finishReq(req);
+      } catch (err) {
+        settleReject(err);
+      }
     });
-    proxyReq.end();
+    try {
+      proxyReq.end();
+    } catch (err) {
+      settleReject(err);
+    }
   });
 }
 
@@ -207,10 +266,7 @@ async function gcoreApi<T = unknown>(
   };
 }
 
-function extractApiError(resp: HttpJsonResponse<unknown>): string {
-  if (resp.status === 401 || resp.status === 403) {
-    return 'Неверный API-токен Gcore или недостаточно прав (нужны права на CDN).';
-  }
+function extractRawApiMessage(resp: HttpJsonResponse<unknown>): string {
   if (resp.data && typeof resp.data === 'object') {
     const obj = resp.data as Record<string, unknown>;
     if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
@@ -222,23 +278,37 @@ function extractApiError(resp: HttpJsonResponse<unknown>): string {
   return resp.rawText.slice(0, 240) || `HTTP ${resp.status}`;
 }
 
+function extractApiError(resp: HttpJsonResponse<unknown>): string {
+  if (resp.status === 401 || resp.status === 403) {
+    return 'Неверный API-токен Gcore или недостаточно прав (нужны права на CDN).';
+  }
+  return extractRawApiMessage(resp);
+}
+
 export async function autoSetupGcoreCdn(
   apiToken: string,
   originDomain: string,
   bootstrapPort: number | null,
   onLog?: GcoreLogFn
 ): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> {
-  const cleanToken = apiToken.trim().replace(/^APIKey\s+/i, '');
-  const cleanOrigin = originDomain
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/\/.*$/, '')
-    .toLowerCase();
+  const cleanToken =
+    typeof apiToken === 'string' ? apiToken.trim().replace(/^APIKey\s+/i, '') : '';
+  const cleanOrigin =
+    typeof originDomain === 'string'
+      ? originDomain
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .toLowerCase()
+      : '';
 
   if (!cleanToken) {
     return { ok: false, error: 'Вставьте API-токен Gcore.' };
   }
-  if (!cleanOrigin) {
+  if (/[\r\n\0]/.test(cleanToken)) {
+    return { ok: false, error: 'API-токен Gcore содержит недопустимые символы.' };
+  }
+  if (!cleanOrigin || /[\s\r\n\0]/.test(cleanOrigin)) {
     return { ok: false, error: 'Сначала завершите Шаг 2 (установка Cloudflare Pages).' };
   }
 
@@ -246,26 +316,39 @@ export async function autoSetupGcoreCdn(
     onLog?.('Проверяем API-токен Gcore и список CDN-ресурсов...', 'info');
     const listResp = await gcoreApi<GcoreCdnResource[]>(cleanToken, 'GET', '/cdn/resources', bootstrapPort);
     if (!listResp.ok) {
-      const msg = extractApiError(listResp);
-      if (listResp.status === 403 || /not activated|subscription|plan/i.test(msg)) {
+      const rawMsg = extractRawApiMessage(listResp);
+      const isNotActivated = /not activated|subscription|plan/i.test(rawMsg);
+      if (isNotActivated) {
         return {
           ok: false,
           error:
             'CDN ещё не активирован в аккаунте Gcore. Откройте «Сеть → CDN → Начните бесплатно» (карта не нужна), затем повторите.',
         };
       }
-      return { ok: false, error: `Gcore API: ${msg}` };
+      if (listResp.status === 403) {
+        return {
+          ok: false,
+          error:
+            'Доступ к Gcore CDN запрещён (HTTP 403). Убедитесь, что CDN активирован в аккаунте и что у API-токена есть права на CDN.',
+        };
+      }
+      return { ok: false, error: `Gcore API: ${extractApiError(listResp)}` };
     }
 
     const existingList = Array.isArray(listResp.data) ? listResp.data : [];
     const existingMatch = existingList.find(
       (r) =>
         typeof r.cname === 'string' &&
-        r.cname.endsWith('.gcorecdn.com') &&
+        r.cname.toLowerCase().endsWith('.gcorecdn.com') &&
         r.options?.hostHeader?.value?.toLowerCase() === cleanOrigin
     );
 
-    if (existingMatch?.id && existingMatch.cname) {
+    if (
+      typeof existingMatch?.id === 'number' &&
+      Number.isInteger(existingMatch.id) &&
+      existingMatch.id > 0 &&
+      existingMatch.cname
+    ) {
       onLog?.(`Найден существующий ресурс ${existingMatch.cname}, проверяем HTTPS/WebSockets/Host...`, 'info');
       const patchResp = await gcoreApi<GcoreCdnResource>(
         cleanToken,

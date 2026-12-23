@@ -13,6 +13,55 @@ import {
 import { loadState, updateState } from './store';
 
 const COMPAT_DATE = '2026-06-03';
+const ALLOWED_UTLS_FINGERPRINTS: ReadonlySet<string> = new Set([
+  'chrome',
+  'firefox',
+  'safari',
+  'randomized',
+]);
+const KV_PAGE_SIZE = 100;
+const KV_MAX_PAGES = 20;
+
+function sanitizeCommentText(raw: string): string {
+  return raw.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
+}
+
+function normalizeGcoreDomain(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let value = trimmed.replace(/^https?:\/\//i, '');
+  value = value.split(/[/?#]/, 1)[0];
+  if (!value.startsWith('[')) {
+    value = value.replace(/:\d+$/, '');
+  }
+  value = value.replace(/\.+$/, '').toLowerCase();
+  if (
+    !value ||
+    value.length > 253 ||
+    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value) ||
+    value.includes('..') ||
+    value.split('.').some((label) => !label || label.length > 63 || label.startsWith('-') || label.endsWith('-'))
+  ) {
+    throw new Error(`Некорректный домен Gcore CDN: "${sanitizeCommentText(trimmed).slice(0, 100)}"`);
+  }
+  return value;
+}
+
+function normalizeNodeAddress(raw: unknown): string {
+  let addr = String(raw ?? '').trim();
+  if (!addr) return '';
+  if (addr.includes(':')) {
+    const bare = addr.replace(/^\[+|\]+$/g, '');
+    addr = bare ? `[${bare}]` : '';
+  }
+  return addr;
+}
+
+function safeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
 
 function randomChars(charset: string, length: number): string {
   const bytes = crypto.randomBytes(length);
@@ -49,7 +98,7 @@ export async function ensureAccountInfo(
   onLog: CfLogFn
 ): Promise<{ accId: string; accEmail: string; token: string }> {
   const token = readOAuthToken();
-  const state = loadState();
+  const state = await loadState();
 
   const accountsResp = await cfRequest<Array<{ id: string; name: string }>>(
     token,
@@ -81,11 +130,12 @@ export async function ensureAccountInfo(
     );
     if (match) accEmail = match[0].toLowerCase();
   }
+  accEmail = sanitizeCommentText(accEmail);
   if (!accEmail) {
     throw new Error('Не удалось определить email аккаунта Cloudflare.');
   }
 
-  updateState({ accId, accEmail });
+  await updateState({ accId, accEmail });
   return { accId, accEmail, token };
 }
 
@@ -98,18 +148,45 @@ export async function deployBpbPages(
   if (!fs.existsSync(rawWorkerPath)) {
     throw new Error(`Не найден файл raw-worker.js по пути ${rawWorkerPath}`);
   }
+  if (gcoreDomain !== undefined && gcoreDomain.trim() !== '') {
+    normalizeGcoreDomain(gcoreDomain);
+  }
 
   const { accId, accEmail, token } = await ensureAccountInfo(bootstrapPort, onLog);
-  const state = loadState();
+  const state = await loadState();
+  const rawTargetDomain =
+    gcoreDomain !== undefined && gcoreDomain.trim() !== '' ? gcoreDomain : state.gcoreDomain;
+  const normalizedGcoreDomain =
+    rawTargetDomain !== undefined && rawTargetDomain.trim() !== ''
+      ? normalizeGcoreDomain(rawTargetDomain)
+      : undefined;
+  const encodedAccId = encodeURIComponent(accId);
+  const encodedProjectName = encodeURIComponent(state.projectName);
   const kvTitle = `${state.projectName}-kv`;
 
   onLog(`Аккаунт: ${accEmail} (${accId})`, 'info');
-  const kvListResp = await cfRequest<Array<{ id: string; title: string }>>(
-    token,
-    `/accounts/${accId}/storage/kv/namespaces?per_page=100`,
-    { bootstrapPort }
-  );
-  const namespaces = unwrapCf(kvListResp, 'List KV namespaces');
+  const namespaces: Array<{ id: string; title: string }> = [];
+  for (let page = 1; page <= KV_MAX_PAGES; page++) {
+    const kvListResp = await cfRequest<Array<{ id: string; title: string }>>(
+      token,
+      `/accounts/${encodedAccId}/storage/kv/namespaces?per_page=${KV_PAGE_SIZE}&page=${page}`,
+      { bootstrapPort }
+    );
+    const pageItems = unwrapCf(kvListResp, 'List KV namespaces');
+    if (!Array.isArray(pageItems)) {
+      throw new Error('List KV namespaces: неожиданный формат ответа Cloudflare API');
+    }
+    namespaces.push(...pageItems);
+    if (state.kvNamespaceId && pageItems.some((ns) => ns.id === state.kvNamespaceId)) {
+      break;
+    }
+    const totalPages = kvListResp?.data?.result_info?.total_pages;
+    if (typeof totalPages === 'number') {
+      if (page >= totalPages || pageItems.length === 0) break;
+    } else if (pageItems.length < KV_PAGE_SIZE) {
+      break;
+    }
+  }
 
   let kvNs =
     namespaces.find((ns) => ns.id === state.kvNamespaceId) ||
@@ -119,7 +196,7 @@ export async function deployBpbPages(
     onLog(`Создаём KV namespace "${kvTitle}"...`, 'info');
     const createKvResp = await cfRequest<{ id: string; title: string }>(
       token,
-      `/accounts/${accId}/storage/kv/namespaces`,
+      `/accounts/${encodedAccId}/storage/kv/namespaces`,
       {
         method: 'POST',
         bootstrapPort,
@@ -128,7 +205,7 @@ export async function deployBpbPages(
     );
     kvNs = unwrapCf(createKvResp, 'Create KV namespace');
   }
-  updateState({ kvNamespaceId: kvNs.id });
+  await updateState({ kvNamespaceId: kvNs.id });
 
   const deploymentConfigs = {
     production: {
@@ -150,14 +227,14 @@ export async function deployBpbPages(
   onLog(`Настраиваем Cloudflare Pages "${state.projectName}"...`, 'info');
   const getProjResp = await cfRequest<{ subdomain?: string }>(
     token,
-    `/accounts/${accId}/pages/projects/${state.projectName}`,
+    `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}`,
     { bootstrapPort }
   );
   let project: { subdomain?: string };
   if (getProjResp.status === 404) {
     const createProjResp = await cfRequest<{ subdomain?: string }>(
       token,
-      `/accounts/${accId}/pages/projects`,
+      `/accounts/${encodedAccId}/pages/projects`,
       {
         method: 'POST',
         bootstrapPort,
@@ -173,7 +250,7 @@ export async function deployBpbPages(
     unwrapCf(getProjResp, 'Get Pages project');
     const patchProjResp = await cfRequest<{ subdomain?: string }>(
       token,
-      `/accounts/${accId}/pages/projects/${state.projectName}`,
+      `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}`,
       {
         method: 'PATCH',
         bootstrapPort,
@@ -183,7 +260,7 @@ export async function deployBpbPages(
     project = unwrapCf(patchProjResp, 'Patch Pages project');
   }
 
-  const mainDomain = project.subdomain || `${state.projectName}.pages.dev`;
+  const mainDomain = project?.subdomain || `${state.projectName}.pages.dev`;
 
   const rawWorker = fs.readFileSync(rawWorkerPath, 'utf8');
   const exportMarker = 'export{Bo as default};';
@@ -191,26 +268,33 @@ export async function deployBpbPages(
     throw new Error('Формат raw-worker.js не содержит ожидаемый export{Bo as default};');
   }
 
-  const targetDomain = gcoreDomain ?? state.gcoreDomain;
-  const gcoreHost = String(targetDomain || 'your-resource.gcorecdn.com').replace(
-    /[^A-Za-z0-9.-]/g,
-    ''
-  );
-  const nodesJson = JSON.stringify(state.nodes);
+  const gcoreHost = normalizedGcoreDomain || 'your-resource.gcorecdn.com';
+  const utlsFingerprint =
+    typeof state.utlsFingerprint === 'string' && ALLOWED_UTLS_FINGERPRINTS.has(state.utlsFingerprint)
+      ? state.utlsFingerprint
+      : 'chrome';
+  const normalizedNodes: Array<[string, string]> = (Array.isArray(state.nodes) ? state.nodes : [])
+    .map(([rawAddr, rawName]) => {
+      const addr = normalizeNodeAddress(rawAddr);
+      const name = String(rawName ?? addr);
+      return [addr, name] as [string, string];
+    })
+    .filter(([addr]) => addr.length > 0);
+  const nodesJson = safeJsonForScript(normalizedNodes);
 
   const gcoreWrapper = `
 const __gcoreSubWrapper = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const base = "/" + EMBEDED_SETTINGS.securePath;
-    const host = "${gcoreHost}";
+    const host = ${JSON.stringify(gcoreHost)};
     const uuid = EMBEDED_SETTINGS.vlUUID;
     const nodes = ${nodesJson};
     if (url.pathname === base + "/gcore") {
       const links = [
         "warp://autogen?mode=masque&vhttp=auto#" + encodeURIComponent("0. WARP MASQUE (Fast UDP)"),
         ...nodes.map(([addr, name]) =>
-          "vless://" + uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host + "&fp=chrome&alpn=http%2F1.1&type=ws&host=" + host + "&eh=Sec-WebSocket-Protocol&ed=2560&path=%2Fvl%2Fgcore#" + encodeURIComponent(name)
+          "vless://" + uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host + "&fp=${utlsFingerprint}&alpn=http%2F1.1&type=ws&host=" + host + "&eh=Sec-WebSocket-Protocol&ed=2560&path=%2Fvl%2Fgcore#" + encodeURIComponent(name)
         )
       ];
       return new Response(btoa(links.join("\\n")), {
@@ -218,7 +302,9 @@ const __gcoreSubWrapper = {
         headers: {
           "content-type": "text/plain; charset=utf-8",
           "profile-title": "VPN Builder Gcore + WARP",
-          "cache-control": "no-store, no-cache, must-revalidate, max-age=0"
+          "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer"
         }
       });
     }
@@ -241,7 +327,9 @@ const __gcoreSubWrapper = {
         headers: {
           "content-type": "application/json; charset=utf-8",
           "profile-title": "WARP MASQUE (Standalone)",
-          "cache-control": "no-store, no-cache, must-revalidate, max-age=0"
+          "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer"
         }
       });
     }
@@ -251,7 +339,7 @@ const __gcoreSubWrapper = {
 export { __gcoreSubWrapper as default };
 `;
 
-  const patchedWorker = rawWorker.replace(exportMarker, gcoreWrapper);
+  const patchedWorker = rawWorker.replace(exportMarker, () => gcoreWrapper);
   const embeddedSettings = {
     accID: accId,
     accEmail,
@@ -268,57 +356,78 @@ export { __gcoreSubWrapper as default };
   };
 
   const randCode = generatePadding();
+  const safeAccEmailComment = sanitizeCommentText(accEmail);
   const bundledWorker = [
-    `// ${accEmail}`,
+    `// ${safeAccEmailComment}`,
     `// ${new Date().toISOString()}`,
     '// @ts-nocheck',
     randCode,
-    `const EMBEDED_SETTINGS = ${JSON.stringify(embeddedSettings)};${patchedWorker}`,
+    `const EMBEDED_SETTINGS = ${safeJsonForScript(embeddedSettings)};${patchedWorker}`,
   ].join('\n');
 
   const workDir = path.join(app.getPath('userData'), 'deploy-build');
   const distDir = path.join(workDir, 'dist');
+  const workerFilePath = path.join(distDir, '_worker.js');
   fs.mkdirSync(distDir, { recursive: true });
-  fs.writeFileSync(path.join(distDir, '_worker.js'), bundledWorker, 'utf8');
 
-  const wranglerConfig = {
-    name: state.projectName,
-    pages_build_output_dir: './dist',
-    compatibility_date: COMPAT_DATE,
-    compatibility_flags: ['nodejs_compat'],
-    kv_namespaces: [
-      {
-        binding: 'kv',
-        id: kvNs.id,
-      },
-    ],
-  };
-  fs.writeFileSync(
-    path.join(workDir, 'wrangler.jsonc'),
-    JSON.stringify(wranglerConfig, null, 2) + '\n',
-    'utf8'
-  );
-
-  onLog('Деплоим воркер на Cloudflare Pages...', 'info');
-  await runWranglerCommand(
-    [
-      'pages',
-      'deploy',
-      'dist',
-      '--project-name',
-      state.projectName,
-      '--branch',
-      'main',
-      '--commit-dirty=true',
-    ],
-    bootstrapPort,
-    workDir,
-    onLog,
-    {
-      CLOUDFLARE_API_TOKEN: readOAuthToken(),
-      CLOUDFLARE_ACCOUNT_ID: accId,
+  try {
+    fs.writeFileSync(workerFilePath, bundledWorker, { encoding: 'utf8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(workerFilePath, 0o600);
+      } catch {
+        // Best-effort permission tightening.
+      }
     }
-  );
+    const wranglerConfig = {
+      name: state.projectName,
+      pages_build_output_dir: './dist',
+      compatibility_date: COMPAT_DATE,
+      compatibility_flags: ['nodejs_compat'],
+      kv_namespaces: [
+        {
+          binding: 'kv',
+          id: kvNs.id,
+        },
+      ],
+    };
+    fs.writeFileSync(
+      path.join(workDir, 'wrangler.jsonc'),
+      JSON.stringify(wranglerConfig, null, 2) + '\n',
+      'utf8'
+    );
+
+    onLog('Деплоим воркер на Cloudflare Pages...', 'info');
+    await runWranglerCommand(
+      [
+        'pages',
+        'deploy',
+        'dist',
+        '--project-name',
+        state.projectName,
+        '--branch',
+        'main',
+        '--commit-dirty=true',
+      ],
+      bootstrapPort,
+      workDir,
+      onLog,
+      {
+        CLOUDFLARE_API_TOKEN: readOAuthToken(),
+        CLOUDFLARE_ACCOUNT_ID: accId,
+      }
+    );
+  } finally {
+    try {
+      fs.rmSync(workerFilePath, { force: true });
+    } catch {
+      // Best-effort removal so embedded secrets do not linger on disk.
+    }
+  }
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
-  return updateState({ mainDomain, gcoreDomain: targetDomain, pendingGcoreDomain: undefined });
+  return await updateState({
+    mainDomain,
+    gcoreDomain: normalizedGcoreDomain,
+    pendingGcoreDomain: undefined,
+  });
 }

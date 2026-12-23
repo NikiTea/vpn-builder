@@ -1,0 +1,717 @@
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+import type {
+  BuilderState,
+  CleanIpScanResult,
+  GcoreNodeTestResult,
+  LeakCheckItem,
+  LeakTestReport,
+  SpeedTestDirection,
+  SpeedTestOptions,
+  SpeedTestResult,
+  SpeedTestSizeMb,
+  TrafficStats,
+} from '../shared/types';
+import { isPrivateOrReservedIp, probeGcoreIp } from './gcoreTest';
+
+export const DEFAULT_CLEAN_IP_CANDIDATES: Array<[string, string]> = [
+  ['92.223.84.84', 'Gcore NL'],
+  ['185.158.211.186', 'Gcore PL'],
+  ['212.47.156.36', 'Gcore FI'],
+  ['130.193.165.50', 'Gcore BG'],
+  ['185.48.136.150', 'Gcore PL-2'],
+  ['92.223.84.250', 'Gcore EU-1'],
+  ['92.223.105.10', 'Gcore EU-2'],
+  ['92.223.66.10', 'Gcore EU-3'],
+  ['185.158.211.10', 'Gcore PL-3'],
+  ['185.48.136.10', 'Gcore PL-4'],
+  ['195.88.208.10', 'Gcore DE'],
+  ['104.16.132.229', 'Cloudflare 1'],
+  ['104.16.133.229', 'Cloudflare 2'],
+  ['104.17.1.1', 'Cloudflare 3'],
+  ['104.18.0.1', 'Cloudflare 4'],
+  ['104.19.0.1', 'Cloudflare 5'],
+  ['162.159.135.42', 'Cloudflare 6'],
+  ['172.64.150.1', 'Cloudflare 7'],
+  ['188.114.96.1', 'Cloudflare 8'],
+  ['188.114.97.1', 'Cloudflare 9'],
+];
+
+export const VALID_SPEED_SIZES: ReadonlySet<number> = new Set([1, 5, 10, 25]);
+export const VALID_SPEED_DIRECTIONS: ReadonlySet<string> = new Set(['download', 'upload', 'both']);
+
+export function parseTraceResponse(text: string): { ip?: string; loc?: string; colo?: string; tls?: string } {
+  if (typeof text !== 'string' || !text.trim()) return {};
+  const result: { ip?: string; loc?: string; colo?: string; tls?: string } = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const eq = rawLine.indexOf('=');
+    if (eq <= 0) continue;
+    const key = rawLine.slice(0, eq).trim().toLowerCase();
+    const val = rawLine.slice(eq + 1).trim();
+    if (!val) continue;
+    if (key === 'ip') result.ip = val;
+    else if (key === 'loc') result.loc = val;
+    else if (key === 'colo') result.colo = val;
+    else if (key === 'tls') result.tls = val;
+  }
+  return result;
+}
+
+export function calculateMbps(bytes: number, elapsedMs: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0 || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+    return 0;
+  }
+  return Math.round(((bytes * 8) / (elapsedMs / 1000) / 1_000_000) * 100) / 100;
+}
+
+export function calculateMedian(values: number[]): number | undefined {
+  const valid = values.filter((n) => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+  if (valid.length === 0) return undefined;
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) return Math.round(valid[mid]);
+  return Math.round((valid[mid - 1] + valid[mid]) / 2);
+}
+
+export function rankCleanIpResults(results: GcoreNodeTestResult[]): GcoreNodeTestResult[] {
+  return [...results].sort((a, b) => {
+    if (a.ok && !b.ok) return -1;
+    if (!a.ok && b.ok) return 1;
+    if (a.ok && b.ok) {
+      return (a.latencyMs ?? Number.MAX_SAFE_INTEGER) - (b.latencyMs ?? Number.MAX_SAFE_INTEGER);
+    }
+    return a.ip.localeCompare(b.ip);
+  });
+}
+
+export function collectScanCandidates(
+  customIps: string[] = [],
+  maxCount = 30
+): { candidates: Array<[string, string]>; skippedPrivate: number } {
+  const cap = Math.max(1, Math.min(30, Math.floor(maxCount)));
+  const seen = new Set<string>();
+  const candidates: Array<[string, string]> = [];
+  let skippedPrivate = 0;
+
+  const tryAdd = (rawIp: string, label: string) => {
+    if (candidates.length >= cap) return;
+    const ip = rawIp.trim();
+    if (!ip || net.isIP(ip) !== 4) {
+      if (ip && net.isIP(ip) !== 0 && isPrivateOrReservedIp(ip)) skippedPrivate++;
+      return;
+    }
+    if (isPrivateOrReservedIp(ip)) {
+      skippedPrivate++;
+      return;
+    }
+    if (seen.has(ip)) return;
+    seen.add(ip);
+    candidates.push([ip, label]);
+  };
+
+  for (let i = 0; i < customIps.length; i++) {
+    const raw = customIps[i];
+    if (typeof raw === 'string') {
+      tryAdd(raw, `Custom ${i + 1}`);
+    }
+  }
+  for (const [ip, label] of DEFAULT_CLEAN_IP_CANDIDATES) {
+    tryAdd(ip, label);
+  }
+  return { candidates, skippedPrivate };
+}
+
+interface HttpRawOptions {
+  url: string;
+  method?: 'GET' | 'POST';
+  proxyPort?: number | null;
+  timeoutMs?: number;
+  maxBodyBytes?: number;
+  uploadBytes?: number;
+  signal?: AbortSignal;
+}
+
+interface HttpRawResult {
+  status: number;
+  body: string;
+  bytesRead: number;
+  bytesSent: number;
+  elapsedMs: number;
+}
+
+function formatConnectTarget(parsed: URL): { hostHeader: string; connectPath: string; hostname: string; port: number } {
+  const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+  const rawHost = parsed.hostname;
+  const bareHost = rawHost.replace(/^\[|\]$/g, '');
+  const isV6 = net.isIP(bareHost) === 6;
+  const bracketed = isV6 ? `[${bareHost}]` : bareHost;
+  return {
+    hostHeader: bracketed,
+    connectPath: `${bracketed}:${port}`,
+    hostname: bareHost,
+    port,
+  };
+}
+
+function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
+  const method = options.method ?? 'GET';
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const maxBodyBytes = options.maxBodyBytes ?? 256 * 1024;
+  const parsed = new URL(options.url);
+  const { hostHeader, connectPath, hostname, port } = formatConnectTarget(parsed);
+  const start = Date.now();
+  const uploadBytes = method === 'POST' ? Math.max(0, options.uploadBytes ?? 0) : 0;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let req: http.ClientRequest | null = null;
+    let connectReq: http.ClientRequest | null = null;
+    let tlsSocket: tls.TLSSocket | null = null;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      if (req && !req.destroyed) req.destroy();
+      if (connectReq && !connectReq.destroyed) connectReq.destroy();
+      if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+    };
+
+    const finish = (err: Error | null, res?: HttpRawResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(res!);
+    };
+
+    const onAbort = () => {
+      const err = new Error('Операция отменена.');
+      err.name = 'AbortError';
+      finish(err);
+    };
+
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => finish(new Error('Таймаут сетевого запроса.')), timeoutMs);
+
+    const writeUploadStream = (targetReq: http.ClientRequest): Promise<number> => {
+      if (uploadBytes === 0) {
+        targetReq.end();
+        return Promise.resolve(0);
+      }
+      return new Promise((resSent) => {
+        const chunkSize = 64 * 1024;
+        const chunk = Buffer.alloc(chunkSize, 0x58);
+        let sent = 0;
+        const pump = () => {
+          while (sent < uploadBytes && !settled && !targetReq.destroyed) {
+            const remaining = uploadBytes - sent;
+            const toWrite = remaining >= chunkSize ? chunk : chunk.subarray(0, remaining);
+            sent += toWrite.length;
+            const ok = targetReq.write(toWrite);
+            if (!ok) {
+              targetReq.once('drain', pump);
+              return;
+            }
+          }
+          if (!targetReq.destroyed && !settled) targetReq.end();
+          resSent(sent);
+        };
+        pump();
+      });
+    };
+
+    const sendOverRequest = (createConnection?: () => net.Socket) => {
+      const reqHeaders: Record<string, string | number> = {
+        Host: hostHeader,
+        Connection: 'close',
+        'Cache-Control': 'no-store',
+      };
+      if (uploadBytes > 0) {
+        reqHeaders['Content-Type'] = 'application/octet-stream';
+        reqHeaders['Content-Length'] = uploadBytes;
+      }
+
+      const sendStart = Date.now();
+      let sentBytes = 0;
+      const isDirectIp = net.isIP(hostname) !== 0;
+
+      req = https.request(
+        {
+          hostname,
+          port,
+          path: `${parsed.pathname}${parsed.search}`,
+          method,
+          headers: reqHeaders,
+          agent: false,
+          ...(isDirectIp ? {} : { servername: hostname }),
+          rejectUnauthorized: true,
+          ...(createConnection ? { createConnection } : {}),
+        },
+        (res) => {
+          let bytesRead = 0;
+          const keepBody = maxBodyBytes > 0 && uploadBytes === 0 && maxBodyBytes <= 512 * 1024;
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => {
+            bytesRead += chunk.length;
+            if (keepBody) {
+              if (bytesRead <= maxBodyBytes) chunks.push(chunk);
+            } else if (maxBodyBytes > 0 && bytesRead > maxBodyBytes) {
+              finish(new Error('Ответ превышает лимит размера.'));
+            }
+          });
+          res.on('error', (err) => finish(err));
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              finish(new Error('Соединение прервано до завершения ответа.'));
+            }
+          });
+          res.on('end', () => {
+            finish(null, {
+              status: res.statusCode ?? 0,
+              body: keepBody ? Buffer.concat(chunks).toString('utf8') : '',
+              bytesRead,
+              bytesSent: sentBytes,
+              elapsedMs: Math.max(1, Date.now() - (uploadBytes > 0 ? sendStart : start)),
+            });
+          });
+        }
+      );
+      req.on('error', (err) => finish(err));
+      void writeUploadStream(req).then((n) => {
+        sentBytes = n;
+      });
+    };
+
+    if (typeof options.proxyPort === 'number' && options.proxyPort > 0) {
+      connectReq = http.request({
+        host: '127.0.0.1',
+        port: options.proxyPort,
+        method: 'CONNECT',
+        path: connectPath,
+      });
+      connectReq.on('error', (err) => finish(err));
+      connectReq.on('connect', (res, socket) => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+        if (res.statusCode !== 200) {
+          socket.destroy();
+          finish(new Error(`Прокси отклонил CONNECT (HTTP ${res.statusCode ?? 0})`));
+          return;
+        }
+        tlsSocket = tls.connect({
+          socket,
+          ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
+          rejectUnauthorized: true,
+        });
+        tlsSocket.on('error', (err) => finish(err));
+        sendOverRequest(() => tlsSocket!);
+      });
+      connectReq.end();
+    } else {
+      sendOverRequest();
+    }
+  });
+}
+
+export async function runLeakTest(options: {
+  proxyPort: number | null;
+  state: BuilderState;
+  timeoutMs?: number;
+}): Promise<LeakTestReport> {
+  const checkedAt = Date.now();
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const items: LeakCheckItem[] = [];
+
+  if (!options.proxyPort) {
+    return {
+      ok: false,
+      checkedAt,
+      items: [
+        {
+          id: 'proxy-ip',
+          label: 'Внешний IPv4 через туннель',
+          status: 'fail',
+          detail: 'Запустите личный VPN перед проверкой утечек.',
+        },
+      ],
+      error: 'Сначала запустите VPN.',
+    };
+  }
+
+  const [directV4Res, proxyV4Res, directV6Res, dnsRes] = await Promise.allSettled([
+    requestHttps({ url: 'https://1.1.1.1/cdn-cgi/trace', proxyPort: null, timeoutMs, maxBodyBytes: 64 * 1024 }),
+    requestHttps({ url: 'https://1.1.1.1/cdn-cgi/trace', proxyPort: options.proxyPort, timeoutMs, maxBodyBytes: 64 * 1024 }),
+    requestHttps({ url: 'https://[2606:4700:4700::1111]/cdn-cgi/trace', proxyPort: null, timeoutMs: 4000, maxBodyBytes: 64 * 1024 }),
+    requestHttps({ url: 'https://cloudflare-dns.com/cdn-cgi/trace', proxyPort: options.proxyPort, timeoutMs, maxBodyBytes: 64 * 1024 }),
+  ]);
+
+  const directIp = directV4Res.status === 'fulfilled' ? parseTraceResponse(directV4Res.value.body).ip : undefined;
+  const proxyTrace = proxyV4Res.status === 'fulfilled' ? parseTraceResponse(proxyV4Res.value.body) : {};
+  const proxyIp = proxyTrace.ip;
+
+  if (!proxyIp) {
+    items.push({
+      id: 'ipv4-leak',
+      label: 'IPv4 через VPN',
+      status: 'fail',
+      detail: 'Не удалось определить внешний IPv4 через локальный прокси.',
+    });
+  } else if (!directIp) {
+    items.push({
+      id: 'ipv4-leak',
+      label: 'IPv4 через VPN',
+      status: 'ok',
+      detail: `VPN IP: ${proxyIp}${proxyTrace.loc ? ` (${proxyTrace.loc})` : ''}. Прямой IPv4 недоступен.`,
+    });
+  } else if (directIp === proxyIp) {
+    items.push({
+      id: 'ipv4-leak',
+      label: 'IPv4 через VPN',
+      status: 'fail',
+      detail: `Внимание: IP через прокси (${proxyIp}) совпадает с прямым IP (${directIp}).`,
+    });
+  } else {
+    items.push({
+      id: 'ipv4-leak',
+      label: 'IPv4 через VPN',
+      status: 'ok',
+      detail: `Скрыт: ${proxyIp}${proxyTrace.loc ? ` (${proxyTrace.loc})` : ''} вместо ${directIp}`,
+    });
+  }
+
+  let ipv6Direct = false;
+  if (directV6Res.status === 'fulfilled') {
+    const v6 = parseTraceResponse(directV6Res.value.body);
+    if (v6.ip) {
+      ipv6Direct = true;
+      items.push({
+        id: 'ipv6-leak',
+        label: 'Утечка IPv6',
+        status: 'warn',
+        detail: `IPv6 отвечает напрямую (${v6.ip}). Приложения с IPv6 могут обходить системный прокси — используйте TUN или отключите IPv6.`,
+      });
+    }
+  }
+  if (!ipv6Direct) {
+    items.push({
+      id: 'ipv6-leak',
+      label: 'Утечка IPv6',
+      status: 'ok',
+      detail: 'Прямой IPv6 недоступен — утечка IPv6 не обнаружена.',
+    });
+  }
+
+  const dnsName =
+    options.state.dnsUpstream === 'quad9'
+      ? 'Quad9 DoH (9.9.9.9)'
+      : options.state.dnsUpstream === 'adguard'
+        ? 'AdGuard DoH (94.140.14.14)'
+        : 'Cloudflare DoH (1.1.1.1)';
+  if (dnsRes.status === 'fulfilled' && dnsRes.value.status >= 200 && dnsRes.value.status < 300) {
+    const dTrace = parseTraceResponse(dnsRes.value.body);
+    items.push({
+      id: 'dns-tunnel',
+      label: 'DNS через туннель',
+      status: 'ok',
+      detail: `${dnsName} · резолв через туннель успешен${dTrace.colo ? ` (узел ${dTrace.colo})` : ''}.`,
+    });
+  } else {
+    items.push({
+      id: 'dns-tunnel',
+      label: 'DNS через туннель',
+      status: 'warn',
+      detail: `${dnsName} · не удалось проверить домен через туннель.`,
+    });
+  }
+
+  const strictTls = options.state.strictTls13 !== false;
+  const utls = options.state.utlsFingerprint || 'chrome';
+  items.push({
+    id: 'tls-status',
+    label: 'TLS и uTLS',
+    status: strictTls ? 'ok' : 'warn',
+    detail: strictTls
+      ? `Строгий TLS 1.3 включён · uTLS: ${utls}`
+      : `TLS 1.3 не принудителен (допускается 1.2) · uTLS: ${utls}`,
+  });
+
+  return {
+    ok: items.every((i) => i.status !== 'fail'),
+    checkedAt,
+    directIp,
+    proxyIp,
+    ipv6Direct,
+    items,
+  };
+}
+
+export async function runSpeedTest(
+  proxyPort: number,
+  options: SpeedTestOptions,
+  signal?: AbortSignal
+): Promise<SpeedTestResult> {
+  const sizeMb = (VALID_SPEED_SIZES.has(options.sizeMb) ? options.sizeMb : 5) as SpeedTestSizeMb;
+  const direction = (VALID_SPEED_DIRECTIONS.has(options.direction) ? options.direction : 'both') as SpeedTestDirection;
+  const totalBytes = sizeMb * 1024 * 1024;
+
+  const isAbort = (err: unknown) =>
+    err instanceof Error && (err.name === 'AbortError' || signal?.aborted);
+
+  try {
+    // 1. Ping: median of 5 requests through proxy
+    const pings: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      if (signal?.aborted) {
+        return { ok: false, canceled: true, sizeMb, direction };
+      }
+      try {
+        const res = await requestHttps({
+          url: 'https://www.gstatic.com/generate_204',
+          proxyPort,
+          timeoutMs: 6000,
+          maxBodyBytes: 4096,
+          signal,
+        });
+        if (res.status >= 200 && res.status < 400) {
+          pings.push(res.elapsedMs);
+        }
+      } catch (err) {
+        if (isAbort(err)) return { ok: false, canceled: true, sizeMb, direction };
+      }
+    }
+    const pingMs = calculateMedian(pings);
+
+    let downloadMbps: number | undefined;
+    let bytesDownloaded: number | undefined;
+    let uploadMbps: number | undefined;
+    let bytesUploaded: number | undefined;
+
+    if (direction === 'download' || direction === 'both') {
+      if (signal?.aborted) return { ok: false, canceled: true, sizeMb, direction, pingMs };
+      const res = await requestHttps({
+        url: `https://speed.cloudflare.com/__down?bytes=${totalBytes}`,
+        method: 'GET',
+        proxyPort,
+        timeoutMs: 45_000,
+        maxBodyBytes: 0, // count bytes without buffering
+        signal,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        return { ok: false, sizeMb, direction, pingMs, error: `Ошибка download: HTTP ${res.status}` };
+      }
+      bytesDownloaded = res.bytesRead;
+      downloadMbps = calculateMbps(res.bytesRead, res.elapsedMs);
+    }
+
+    if (direction === 'upload' || direction === 'both') {
+      if (signal?.aborted) {
+        return { ok: false, canceled: true, sizeMb, direction, pingMs, downloadMbps, bytesDownloaded };
+      }
+      const res = await requestHttps({
+        url: 'https://speed.cloudflare.com/__up',
+        method: 'POST',
+        proxyPort,
+        timeoutMs: 45_000,
+        maxBodyBytes: 64 * 1024,
+        uploadBytes: totalBytes,
+        signal,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        return {
+          ok: false,
+          sizeMb,
+          direction,
+          pingMs,
+          downloadMbps,
+          bytesDownloaded,
+          error: `Ошибка upload: HTTP ${res.status}`,
+        };
+      }
+      bytesUploaded = totalBytes;
+      uploadMbps = calculateMbps(totalBytes, res.elapsedMs);
+    }
+
+    return {
+      ok: true,
+      sizeMb,
+      direction,
+      pingMs,
+      downloadMbps,
+      uploadMbps,
+      bytesDownloaded,
+      bytesUploaded,
+    };
+  } catch (err) {
+    if (isAbort(err)) {
+      return { ok: false, canceled: true, sizeMb, direction };
+    }
+    return {
+      ok: false,
+      sizeMb,
+      direction,
+      error: err instanceof Error ? err.message : 'Ошибка теста скорости.',
+    };
+  }
+}
+
+export async function scanCleanIps(
+  sniHost: string,
+  customIps: string[] = [],
+  maxCount = 30,
+  timeoutMs = 3000
+): Promise<CleanIpScanResult> {
+  const { candidates, skippedPrivate } = collectScanCandidates(customIps, maxCount);
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      results: [],
+      skippedPrivate,
+      error: 'Нет допустимых публичных IPv4-кандидатов для сканирования.',
+    };
+  }
+  const concurrency = 8;
+  const results: GcoreNodeTestResult[] = new Array(candidates.length);
+  let nextIdx = 0;
+
+  const worker = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= candidates.length) break;
+      const [ip, label] = candidates[idx];
+      results[idx] = await probeGcoreIp(ip, label, sniHost, timeoutMs);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, candidates.length) }, () => worker())
+  );
+
+  return {
+    ok: true,
+    results: rankCleanIpResults(results),
+    skippedPrivate,
+  };
+}
+
+export class TrafficMonitor {
+  private req: http.ClientRequest | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private active = false;
+  private totalUp = 0;
+  private totalDown = 0;
+  private lastStats: TrafficStats = { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: false };
+
+  constructor(private readonly onStats: (stats: TrafficStats) => void) {}
+
+  getStats(): TrafficStats {
+    return { ...this.lastStats };
+  }
+
+  start(port: number, secret: string): void {
+    this.stop();
+    this.active = true;
+    this.totalUp = 0;
+    this.totalDown = 0;
+    this.lastStats = { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: true };
+    this.onStats(this.getStats());
+    this.connect(port, secret);
+  }
+
+  private connect(port: number, secret: string): void {
+    if (!this.active) return;
+    let buffer = '';
+    try {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/traffic',
+          method: 'GET',
+          headers: { Authorization: `Bearer ${secret}` },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            this.scheduleRetry(port, secret);
+            return;
+          }
+          res.on('data', (chunk: Buffer) => {
+            if (!this.active) return;
+            buffer += chunk.toString('utf8');
+            if (buffer.length > 64 * 1024) buffer = '';
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              try {
+                const parsed = JSON.parse(trimmed) as { up?: unknown; down?: unknown };
+                const up = typeof parsed.up === 'number' && Number.isFinite(parsed.up) && parsed.up >= 0 ? parsed.up : 0;
+                const down = typeof parsed.down === 'number' && Number.isFinite(parsed.down) && parsed.down >= 0 ? parsed.down : 0;
+                this.totalUp += up;
+                this.totalDown += down;
+                this.lastStats = {
+                  upBps: up,
+                  downBps: down,
+                  totalUp: this.totalUp,
+                  totalDown: this.totalDown,
+                  active: true,
+                };
+                this.onStats(this.getStats());
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+          });
+          res.on('end', () => this.scheduleRetry(port, secret));
+          res.on('error', () => this.scheduleRetry(port, secret));
+        }
+      );
+      req.on('error', () => this.scheduleRetry(port, secret));
+      req.end();
+      this.req = req;
+    } catch {
+      this.scheduleRetry(port, secret);
+    }
+  }
+
+  private scheduleRetry(port: number, secret: string): void {
+    if (!this.active || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect(port, secret);
+    }, 2000);
+  }
+
+  stop(): void {
+    this.active = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.req) {
+      try {
+        this.req.destroy();
+      } catch {
+        // ignore
+      }
+      this.req = null;
+    }
+    this.lastStats = {
+      upBps: 0,
+      downBps: 0,
+      totalUp: this.totalUp,
+      totalDown: this.totalDown,
+      active: false,
+    };
+    this.onStats(this.getStats());
+  }
+}

@@ -1,0 +1,259 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const vm = require('node:vm');
+const { transformSync } = require('esbuild');
+
+function loadTsModule(relPath, { mocks = {}, platform = 'win32' } = {}) {
+  const fullPath = path.join(__dirname, '..', relPath);
+  const source = fs.readFileSync(fullPath, 'utf8');
+  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
+  const mod = { exports: {} };
+  const defaults = {
+    'node:crypto': require('node:crypto'),
+    'node:fs': fs,
+    'node:net': net,
+    'node:os': require('node:os'),
+    'node:path': path,
+    'node:child_process': require('node:child_process'),
+  };
+  vm.runInNewContext(code, {
+    module: mod,
+    exports: mod.exports,
+    __dirname: path.dirname(fullPath),
+    __filename: fullPath,
+    require(id) {
+      if (id in mocks) return mocks[id];
+      if (id in defaults) return defaults[id];
+      throw new Error(`Missing mock for ${id} in ${relPath}`);
+    },
+    process: { ...process, platform, env: {} },
+    Buffer,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    console,
+    AbortSignal,
+  });
+  return mod.exports;
+}
+
+function checkWithSingbox(cfg, label) {
+  const binPath = path.join(__dirname, '..', 'resources', 'bin', 'win-x64', 'sing-box.exe');
+  if (process.env.CI && !fs.existsSync(binPath)) return;
+  const res = spawnSync(binPath, ['check', '-c', 'stdin'], {
+    input: JSON.stringify(cfg),
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(res.status, 0, `sing-box check failed for ${label}: ${res.stderr}`);
+}
+
+test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy default unchanged', () => {
+  const sb = loadTsModule('src/main/singbox.ts', {
+    mocks: {
+      electron: { app: { isPackaged: false, getPath: () => '.', getAppPath: () => '.' } },
+      './bootstrap.generated': { BOOTSTRAP_CONFIG: { enabled: false } },
+    },
+  });
+
+  // Default proxy mode must NOT include tun inbound
+  const proxyCfg = sb.buildPersonalSingboxConfig(18300, {
+    projectName: 'proxy-default',
+    vlUUID: '11111111-2222-4333-8444-555555555555',
+    trPass: 'pass',
+    securePath: 'path1234',
+    gcoreDomain: 'cdn.example.org',
+    nodes: [['92.223.84.84', 'NL']],
+    connectionMode: 'proxy',
+  });
+  assert.equal(proxyCfg.inbounds.some((i) => i.type === 'tun'), false);
+  assert.equal(proxyCfg.route.auto_detect_interface, undefined);
+  checkWithSingbox(proxyCfg, 'proxy-default');
+
+  for (const splitMode of ['all', 'foreign']) {
+    for (const adBlock of [false, true]) {
+      for (const tlsFragment of ['off', 'record']) {
+        const cfg = sb.buildPersonalSingboxConfig(18301, {
+          projectName: 'tun-test',
+          vlUUID: '11111111-2222-4333-8444-555555555555',
+          trPass: 'pass',
+          securePath: 'path1234',
+          gcoreDomain: 'cdn.example.org',
+          nodes: [['92.223.84.84', 'NL'], ['185.158.211.186', 'PL']],
+          dnsUpstream: adBlock ? 'adguard' : 'cloudflare',
+          strictTls13: true,
+          utlsFingerprint: 'chrome',
+          tlsFragment,
+          adBlock,
+          splitMode,
+          connectionMode: 'tun',
+        });
+        const label = `tun,split=${splitMode},adBlock=${adBlock},fragment=${tlsFragment}`;
+        const tunInbound = cfg.inbounds.find((i) => i.type === 'tun');
+        assert.ok(tunInbound, 'expected tun inbound');
+        assert.equal(tunInbound.auto_route, true);
+        assert.equal(tunInbound.strict_route, true);
+        assert.equal('stack' in tunInbound, false, 'stack must be omitted for sing-box 1.14');
+        assert.deepEqual(Array.from(tunInbound.route_exclude_address), ['92.223.84.84/32', '185.158.211.186/32']);
+        assert.equal(cfg.inbounds.some((i) => i.type === 'mixed'), true, 'mixed inbound must remain for Clash/tests');
+        assert.equal(cfg.route.auto_detect_interface, true);
+        assert.equal(cfg.route.rules[0].action, 'sniff');
+        assert.equal(cfg.route.rules[1].action, 'hijack-dns');
+        assert.deepEqual(Array.from(cfg.route.rules[2].process_name), ['sing-box.exe', 'sing-box']);
+        assert.equal(cfg.route.rules[2].outbound, 'direct');
+
+        checkWithSingbox(cfg, label);
+      }
+    }
+  }
+});
+
+function createIndexHarness({ elevated, initialMode = 'tun' }) {
+  const appEmitter = new EventEmitter();
+  appEmitter.requestSingleInstanceLock = () => true;
+  appEmitter.whenReady = () => Promise.resolve();
+  appEmitter.quit = () => {};
+  appEmitter.getVersion = () => '1.2.2';
+  appEmitter.getAppPath = () => '.';
+  const handlers = new Map();
+  let state = {
+    projectName: 'tun-proj',
+    vlUUID: '11111111-2222-4333-8444-555555555555',
+    trPass: 'pass',
+    securePath: 'path1234',
+    mainDomain: 'tun-proj.pages.dev',
+    gcoreDomain: 'cdn.example.org',
+    nodes: [['92.223.84.84', 'NL']],
+    connectionMode: initialMode,
+  };
+  let sysEnableCalls = 0;
+  let sysDisableCalls = 0;
+  let personalRunning = false;
+
+  loadTsModule('src/main/index.ts', {
+    mocks: {
+      electron: {
+        app: appEmitter,
+        BrowserWindow: class {
+          constructor() {
+            this.webContents = { send() {}, setWindowOpenHandler() {}, on() {}, session: { setPermissionRequestHandler() {} } };
+          }
+          setMenuBarVisibility() {}
+          loadFile() {}
+          on() {}
+          isDestroyed() { return false; }
+        },
+        clipboard: { writeText() {}, readText: () => '' },
+        ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+        shell: { openExternal: async () => {} },
+        session: {},
+        dialog: {},
+      },
+      'node:child_process': {
+        spawnSync: () => ({ status: elevated ? 0 : 2 }),
+      },
+      './cloudflare': { cancelWranglerLogin() {}, hasOAuthToken: () => false, startWranglerOAuthLogin: async () => '' },
+      './deploy': { deployBpbPages: async () => state, ensureAccountInfo: async () => ({}) },
+      './externalBrowser': {
+        clearCleanBrowserProfile: () => ({ ok: true }),
+        findChromiumBrowser: () => ({ browserName: 'Chrome', executable: null }),
+        openInWizardBrowser: async () => ({ ok: true }),
+        setWizardBrowserProxyUpstream() {},
+        stopWizardBrowserProxy() {},
+      },
+      './gcoreApi': { autoSetupGcoreCdn: async () => ({ ok: true }) },
+      './gcoreTest': { probeGcoreNodes: async () => [], testDirectSubscription: async () => ({ ok: true }) },
+      './singbox': {
+        SingboxManager: class {
+          constructor() {
+            this.bootstrap = { isRunning: false, port: null };
+            this.personal = { get isRunning() { return personalRunning; }, port: 18305 };
+            this.telegram = { isRunning: false, port: null };
+            this.personalClashPort = null;
+            this.personalClashSecret = null;
+          }
+          isBootstrapConfigured() { return false; }
+          async stopBootstrap() {}
+          async startPersonal() { personalRunning = true; return 18305; }
+          async stopPersonal() { personalRunning = false; }
+          async stopAll() { personalRunning = false; }
+        },
+      },
+      './store': {
+        consumeCorruptStateBackup: () => null,
+        loadState: () => state,
+        updateState: (patch) => { state = { ...state, ...patch }; return state; },
+        getStatePath: () => 'state.json',
+        canEncryptState: () => true,
+        restoreStateBackup: () => state,
+        listProfiles: () => [],
+        getActiveProfileId: () => 'default',
+        createProfile: () => 'p2',
+        activateProfile: () => {},
+        rotateProfileSecrets: () => state,
+        exportPortableBackup: () => '',
+        importPortableBackup: () => state,
+      },
+      './systemProxy': {
+        SystemProxyManager: class {
+          constructor() { this.enabled = false; }
+          async recoverIfDirty() { return false; }
+          async enable() { sysEnableCalls++; this.enabled = true; }
+          async disable() { sysDisableCalls++; this.enabled = false; }
+        },
+      },
+      './tray': { TrayController: class { init() {} update() {} destroy() {} } },
+      './updates': { UPDATE_CHECK_INTERVAL_MS: 21600000, checkForUpdates: async () => ({ ok: true, currentVersion: '1.2.2', updateAvailable: false, severity: 'normal', checkedAt: 0 }) },
+      './netTests': {
+        TrafficMonitor: class { start() {} stop() {} getStats() { return { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: false }; } },
+        runLeakTest: async () => ({ ok: true, checkedAt: 0, items: [] }),
+        runSpeedTest: async () => ({ ok: true, sizeMb: 5, direction: 'both' }),
+        scanCleanIps: async () => ({ ok: true, results: [], skippedPrivate: 0 }),
+      },
+    },
+  });
+
+  return {
+    appEmitter,
+    handlers,
+    getState: () => state,
+    getCalls: () => ({ sysEnableCalls, sysDisableCalls }),
+  };
+}
+
+test('index.ts TUN mode skips sysProxy.enable when elevated and falls back to proxy when non-elevated', async () => {
+  // 1. Elevated: starts TUN, NEVER calls sysProxy.enable
+  const elev = createIndexHarness({ elevated: true, initialMode: 'tun' });
+  await new Promise((r) => setTimeout(r, 20));
+  await elev.handlers.get('app:init')({});
+  const resOk = await elev.handlers.get('myvpn:start')({});
+  assert.equal(resOk.ok, true);
+  assert.equal(resOk.status.myVpnRunning, true);
+  assert.equal(resOk.status.tunActive, true);
+  assert.equal(elev.getCalls().sysEnableCalls, 0);
+
+  // Diagnose returns clear message in TUN mode
+  const diag = await elev.handlers.get('myvpn:diagnose')({});
+  assert.equal(diag.ok, false);
+  assert.match(diag.error, /Leak Test/);
+
+  // 2. Non-elevated: refuses TUN, rolls back connectionMode to 'proxy', does NOT enable sysProxy
+  const nonElev = createIndexHarness({ elevated: false, initialMode: 'tun' });
+  await new Promise((r) => setTimeout(r, 20));
+  await nonElev.handlers.get('app:init')({});
+  const resFail = await nonElev.handlers.get('myvpn:start')({});
+  assert.equal(resFail.ok, false);
+  assert.match(resFail.error, /администратора/i);
+  assert.equal(nonElev.getState().connectionMode, 'proxy');
+  assert.equal(nonElev.getCalls().sysEnableCalls, 0);
+
+  elev.appEmitter.emit('before-quit', { preventDefault() {} });
+  nonElev.appEmitter.emit('before-quit', { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 10));
+});

@@ -6,12 +6,19 @@ import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
 import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
 import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
-import { VpnConnection, VpnDiagnostics, VpnSubscription } from './MyVpn';
+import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription } from './MyVpn';
 import { checkDirectVpn, type DirectVpnChecks, type ProxyCheck } from './vpnDiagnostics';
 import type {
   AppLogEvent,
   BuilderState,
+  GcoreNodeTestResult,
+  LeakTestReport,
   ProxyStatus,
+  SpeedTestDirection,
+  SpeedTestResult,
+  SpeedTestSizeMb,
+  TrafficStats,
+  UpdateInfo,
   WizardStep,
 } from '../../shared/types';
 
@@ -24,6 +31,37 @@ const STEP_LABELS: Array<{ id: WizardStep; title: string }> = [
 
 function isVpnReady(state: BuilderState | null) {
   return Boolean(state?.mainDomain && state.gcoreDomain && state.securePath && !state.pendingGcoreDomain);
+}
+
+function normalizePublicDomain(raw: string): string | null {
+  const stripped = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/[/?#].*$/, '');
+  if (!stripped || stripped.length > 253) return null;
+  if (stripped.includes(':') || stripped.includes('@') || /\s/.test(stripped)) return null;
+  if (stripped.startsWith('.') || stripped.endsWith('.') || stripped.includes('..')) return null;
+  const labels = stripped.split('.');
+  if (labels.length < 2) return null;
+  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  if (/^\d+$/.test(labels[labels.length - 1])) return null;
+  return stripped;
+}
+
+function isPrivateOrReservedIpv4(octets: number[]): boolean {
+  const [a, b] = octets;
+  return (
+    a === 0 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
 }
 
 const paths = {
@@ -119,9 +157,29 @@ export default function App() {
   const [directChecks, setDirectChecks] = useState<DirectVpnChecks | null>(null);
   const [proxyCheck, setProxyCheck] = useState<ProxyCheck | null>(null);
   const connectionRevision = React.useRef(0);
+  const directChecksRevision = React.useRef(0);
+  const gcoreInputRef = React.useRef(gcoreInput);
   const [newIp, setNewIp] = useState('');
   const [ipError, setIpError] = useState(false);
   const [newIpName, setNewIpName] = useState('');
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [portablePass, setPortablePass] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [traffic, setTraffic] = useState<TrafficStats | null>(null);
+  const [leakReport, setLeakReport] = useState<LeakTestReport | null>(null);
+  const [checkingLeak, setCheckingLeak] = useState(false);
+  const [speedSizeMb, setSpeedSizeMb] = useState<SpeedTestSizeMb>(5);
+  const [speedDirection, setSpeedDirection] = useState<SpeedTestDirection>('both');
+  const [speedRunning, setSpeedRunning] = useState(false);
+  const [speedResult, setSpeedResult] = useState<SpeedTestResult | null>(null);
+  const [scanCustomIps, setScanCustomIps] = useState('');
+  const [scanningIps, setScanningIps] = useState(false);
+  const [scanResults, setScanResults] = useState<GcoreNodeTestResult[]>([]);
+  const [selectedScanIps, setSelectedScanIps] = useState<Set<string>>(new Set());
+  const [scanSkipped, setScanSkipped] = useState(0);
+  const [directDomainsText, setDirectDomainsText] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimer = React.useRef<number | undefined>(undefined);
   const [action, setAction] = useState('');
@@ -133,6 +191,12 @@ export default function App() {
     setStep(next);
   };
   useEffect(() => { window.scrollTo(0, 0); }, [step]);
+  useEffect(() => { gcoreInputRef.current = gcoreInput; }, [gcoreInput]);
+  useEffect(() => {
+    setPortablePass('');
+    setGcoreToken('');
+    setConfirmRotate(false);
+  }, [step, finalTab]);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   const vpnReady = isVpnReady(state);
@@ -191,6 +255,15 @@ export default function App() {
       prevMyVpnRunningRef.current = s.myVpnRunning;
       setStatus(s);
     });
+    const unsubUpdate = window.vpnApi.onUpdateAvailable?.((info) => {
+      if (info?.updateAvailable) {
+        setUpdateInfo(info);
+        setUpdateDismissed(false);
+      }
+    });
+    const unsubTraffic = window.vpnApi.onTraffic?.((stats) => {
+      setTraffic(stats);
+    });
 
     (async () => {
       const init = await window.vpnApi.init();
@@ -205,6 +278,7 @@ export default function App() {
       setBrowserName(init.browserName);
       setGcoreInput(init.state.pendingGcoreDomain || init.state.gcoreDomain || '');
       setTgLan(Boolean(init.state.tgProxyLan));
+      setDirectDomainsText((init.state.directDomains || []).join('\n'));
 
       const resume: WizardStep = isVpnReady(init.state) ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
       setStep(resume);
@@ -229,20 +303,40 @@ export default function App() {
       cancelled = true;
       unsubLog();
       unsubProxy();
+      unsubUpdate?.();
+      unsubTraffic?.();
     };
   }, []);
 
   // Shut down owner bootstrap proxy automatically when arriving on Step 4 (Final)
   useEffect(() => {
     if (step === 4 && vpnReady && status?.bootstrapRunning) {
-      void window.vpnApi.stopBootstrap();
-      addLocalLog('bootstrap', 'Мастер завершён: временный прокси владельца отключён.', 'info');
+      let cancelled = false;
+      void window.vpnApi.stopBootstrap()
+        .then((nextStatus) => {
+          if (cancelled) return;
+          if (nextStatus) setStatus(nextStatus);
+          if (nextStatus?.lastError) {
+            setBanner({ type: 'err', text: nextStatus.lastError });
+          } else {
+            addLocalLog('bootstrap', 'Мастер завершён: временный прокси владельца отключён.', 'info');
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setBanner({ type: 'err', text: `Не удалось остановить временный прокси: ${msg}` });
+        });
+      return () => { cancelled = true; };
     }
   }, [step, vpnReady, status?.bootstrapRunning]);
 
   // Generate QR code whenever subscription URL updates
   useEffect(() => {
-    if (!subUrl) return;
+    if (!subUrl) {
+      setSubscriptionQr(null);
+      return;
+    }
     let cancelled = false;
     QRCode.toDataURL(subUrl, { width: 190, margin: 1 })
       .then(data => { if (!cancelled) setSubscriptionQr({ url: subUrl, data }); })
@@ -256,25 +350,40 @@ export default function App() {
       setTgQrDataUrl('');
       return;
     }
+    let cancelled = false;
+    setTgQrDataUrl('');
     QRCode.toDataURL(tgSocksLink, { width: 160, margin: 1 })
-      .then(setTgQrDataUrl)
-      .catch(() => setTgQrDataUrl(''));
+      .then((data) => { if (!cancelled) setTgQrDataUrl(data); })
+      .catch(() => { if (!cancelled) setTgQrDataUrl(''); });
+    return () => { cancelled = true; };
   }, [tgSocksLink, tgLan, status?.tgProxyLanIp]);
 
   useEffect(() => {
     if (step !== 3 || !window.vpnApi?.readClipboard) return;
+    let cancelled = false;
     const checkClipboard = async () => {
-      const text = (await window.vpnApi.readClipboard().catch(() => '')).trim();
-      const match = text.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.gcorecdn\.com)\b/i);
-      if (match && !gcoreInput.trim()) {
-        const domain = match[1].toLowerCase();
-        setGcoreInput(domain);
-        setBanner({ type: 'info', text: `Подставили домен из буфера обмена: ${domain}` });
+      try {
+        const text = String((await window.vpnApi.readClipboard().catch(() => '')) || '').trim();
+        if (cancelled) return;
+        const match = text.match(/(?:^|[\s/:=?&@"'(])([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.gcorecdn\.com)(?![a-z0-9-]|\.[a-z0-9])/i);
+        if (match && !gcoreInputRef.current.trim()) {
+          const domain = normalizePublicDomain(match[1]);
+          if (domain) {
+            gcoreInputRef.current = domain;
+            setGcoreInput(domain);
+            setBanner({ type: 'info', text: `Подставили домен из буфера обмена: ${domain}` });
+          }
+        }
+      } catch {
+        // Ignore clipboard read errors
       }
     };
     window.addEventListener('focus', checkClipboard);
-    return () => window.removeEventListener('focus', checkClipboard);
-  }, [step, gcoreInput]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', checkClipboard);
+    };
+  }, [step]);
 
   const copy = async (key: string, value: string) => {
     const copied = await window.vpnApi.copyText(value).catch(() => false);
@@ -288,22 +397,33 @@ export default function App() {
   };
 
   const openPage = async (url: string, useProxy = true) => {
-    const res = await window.vpnApi.openUrl(url, useProxy);
-    if (!res.ok && res.error) {
-      setBanner({ type: 'warn', text: res.error });
+    try {
+      const res = await window.vpnApi.openUrl(url, useProxy);
+      if (!res.ok && res.error) {
+        setBanner({ type: 'warn', text: res.error });
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось открыть страницу: ${msg}` });
     }
   };
 
   const handleClearCookies = async () => {
-    const res = await window.vpnApi.clearBrowserCookies();
-    if (res.ok) {
-      setBanner({ type: 'ok', text: 'Куки чистого профиля браузера очищены.' });
-    } else if (res.error) {
-      setBanner({ type: 'warn', text: res.error });
+    try {
+      const res = await window.vpnApi.clearBrowserCookies();
+      if (res.ok) {
+        setBanner({ type: 'ok', text: 'Куки чистого профиля браузера очищены.' });
+      } else if (res.error) {
+        setBanner({ type: 'warn', text: res.error });
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось очистить куки: ${msg}` });
     }
   };
 
   const handleCfLogin = async (useSystemDefault = false) => {
+    if (oauthWaiting || busy) return;
     setOauthWaiting(true);
     setBanner({
       type: 'info',
@@ -319,27 +439,151 @@ export default function App() {
       } else if (res.error && !res.error.includes('код null')) {
         setBanner({ type: 'err', text: res.error });
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось выполнить вход в Cloudflare: ${msg}` });
     } finally {
       setOauthWaiting(false);
     }
   };
 
   const handleReopenOAuth = async (useCleanBrowser: boolean) => {
-    const res = await window.vpnApi.cfReopenOAuth(useCleanBrowser);
-    if (!res.ok && res.error) {
-      setBanner({ type: 'warn', text: res.error });
+    try {
+      const res = await window.vpnApi.cfReopenOAuth(useCleanBrowser);
+      if (!res.ok && res.error) {
+        setBanner({ type: 'warn', text: res.error });
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось повторно открыть окно входа: ${msg}` });
     }
   };
 
   const handleCancelOAuth = async () => {
-    await window.vpnApi.cfCancelLogin();
-    setOauthWaiting(false);
-    setBanner({ type: 'info', text: 'Ожидание входа отменено. Можете нажать кнопку входа ещё раз.' });
+    try {
+      await window.vpnApi.cfCancelLogin();
+      setOauthWaiting(false);
+      setBanner({ type: 'info', text: 'Ожидание входа отменено. Можете нажать кнопку входа ещё раз.' });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось отменить вход: ${msg}` });
+    }
   };
 
   const clearTestResults = () => {
+    directChecksRevision.current += 1;
+    connectionRevision.current += 1;
     setDirectChecks(null);
     setProxyCheck(null);
+  };
+
+  const handleSecuritySetting = async (patch: {
+    dnsUpstream?: 'cloudflare' | 'quad9' | 'adguard';
+    strictTls13?: boolean;
+    utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
+    tlsFragment?: 'off' | 'fragment' | 'record';
+    adBlock?: boolean;
+    splitMode?: 'all' | 'foreign';
+    directDomains?: string[];
+    connectionMode?: 'proxy' | 'tun';
+  }) => {
+    setBusy(true);
+    try {
+      const updated = await window.vpnApi.updateSecuritySettings(patch);
+      setState(updated);
+      if (status?.myVpnRunning || status?.tgProxyRunning) {
+        setBanner({ type: 'info', text: 'Настройки шифрования сохранены. Перезапустите VPN / Telegram-прокси для применения.' });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRotateKeys = async () => {
+    setBusy(true);
+    try {
+      const res = await window.vpnApi.rotateProfileKeys();
+      if (!res.ok || !res.state) {
+        setBanner({ type: 'err', text: res.error || 'Не удалось ротировать ключи.' });
+        return;
+      }
+      clearTestResults();
+      setState(res.state);
+      setConfirmRotate(false);
+      setBanner({
+        type: 'warn',
+        text: 'Ключи ротированы. Нажмите «Обновить воркер с этими IP» и обновите подписку в VPN-клиенте.',
+      });
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportPortable = async () => {
+    if (portablePass.length < 8) {
+      setBanner({ type: 'warn', text: 'Введите пароль длиной не менее 8 символов.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await window.vpnApi.exportPortableBackup(portablePass);
+      if (res.canceled) return;
+      if (res.ok) {
+        setPortablePass('');
+        setBanner({ type: 'ok', text: 'Портативная зашифрованная копия (.vpnbak) сохранена.' });
+      } else {
+        setBanner({ type: 'err', text: res.error || 'Ошибка экспорта .vpnbak' });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportPortable = async () => {
+    if (portablePass.length < 8) {
+      setBanner({ type: 'warn', text: 'Введите пароль длиной не менее 8 символов.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await window.vpnApi.importPortableBackup(portablePass);
+      if (res.canceled) return;
+      if (!res.ok || !res.state) {
+        setBanner({ type: 'err', text: res.error || 'Ошибка импорта .vpnbak' });
+        return;
+      }
+      clearTestResults();
+      setState(res.state);
+      setGcoreInput(res.state.pendingGcoreDomain || res.state.gcoreDomain || '');
+      setTgLan(!!res.state.tgProxyLan);
+      setPortablePass('');
+      setConfirmRotate(false);
+      setBanner({ type: 'ok', text: 'Портативная копия импортирована. Проверьте Cloudflare OAuth отдельно.' });
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackup = async () => {
+    setBusy(true);
+    try {
+      const r = await window.vpnApi.backupState();
+      if (!r.canceled) {
+        setBanner(r.ok ? { type: 'ok', text: 'Резервная копия сохранена.' } : { type: 'err', text: r.error || 'Ошибка резервного копирования' });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRestore = async () => {
@@ -356,6 +600,7 @@ export default function App() {
       setState(restored);
       setGcoreInput(restored.pendingGcoreDomain || restored.gcoreDomain || '');
       setTgLan(!!restored.tgProxyLan);
+      setConfirmRotate(false);
       setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' });
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
@@ -367,7 +612,7 @@ export default function App() {
   const deploy = async (domain?: string) => {
     clearTestResults();
     const res = await window.vpnApi.cfDeployBpb(domain);
-    setState(res.state);
+    if (res.state) setState(res.state);
     return res;
   };
 
@@ -379,11 +624,14 @@ export default function App() {
       if (res.ok) {
         setBanner({
           type: 'ok',
-          text: `Готово! BPB задеплоен на ${res.state.mainDomain}`,
+          text: `Готово! BPB задеплоен на ${res.state?.mainDomain || state?.mainDomain || ''}`,
         });
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка деплоя BPB' });
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Ошибка деплоя BPB: ${msg}` });
     } finally {
       setBusy(false);
     }
@@ -413,17 +661,21 @@ export default function App() {
       } else {
         setBanner({ type: 'err', text: res.error || 'Gcore создан, но не удалось обновить BPB Worker' });
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Ошибка автонастройки Gcore: ${msg}` });
     } finally {
       setBusy(false);
     }
   };
 
   const handleGcoreSaveAndRedeploy = async () => {
-    const clean = gcoreInput.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    if (!clean || !clean.includes('.')) {
-      setBanner({ type: 'err', text: 'Введите домен Gcore, например: myname.gcorecdn.com' });
+    const clean = normalizePublicDomain(gcoreInput);
+    if (!clean) {
+      setBanner({ type: 'err', text: 'Введите корректный публичный домен Gcore, например: myname.gcorecdn.com' });
       return;
     }
+    setGcoreInput(clean);
     setBusy(true);
     setBanner({ type: 'info', text: 'Сохраняем домен Gcore и обновляем BPB Worker…' });
     try {
@@ -434,6 +686,9 @@ export default function App() {
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка передеплоя' });
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Ошибка сохранения Gcore и передеплоя: ${msg}` });
     } finally {
       setBusy(false);
     }
@@ -441,6 +696,7 @@ export default function App() {
 
   const handleRunDiagnostics = async (includeProxy: boolean) => {
     if (!state) return;
+    const directRev = directChecksRevision.current;
     const revision = connectionRevision.current;
     setAction(includeProxy ? 'diagnose' : 'test');
     setBusy(true);
@@ -449,12 +705,18 @@ export default function App() {
       const [direct, proxy] = await Promise.all([
         checkDirectVpn(window.vpnApi, state),
         includeProxy && status?.myVpnRunning && !status.reconnecting
-          ? window.vpnApi.diagnoseMyVpn().catch(() => ({ ok: false, error: 'Не удалось выполнить проверку через прокси.' }))
+          ? Promise.resolve().then(() => window.vpnApi.diagnoseMyVpn()).catch(() => ({ ok: false, error: 'Не удалось выполнить проверку через прокси.' }))
           : null,
       ]);
-      setDirectChecks(direct);
+      if (directRev === directChecksRevision.current) setDirectChecks(direct);
       if (includeProxy && revision === connectionRevision.current) setProxyCheck(proxy);
+    } catch (error) {
+      if (directRev === directChecksRevision.current) {
+        const msg = error instanceof Error ? error.message : String(error);
+        setBanner({ type: 'err', text: `Не удалось выполнить диагностику: ${msg}` });
+      }
     } finally {
+      setAction('');
       setBusy(false);
     }
   };
@@ -467,16 +729,22 @@ export default function App() {
       clearTestResults();
       setBanner(null);
       return true;
-    } catch {
-      setBanner({ type: 'err', text: 'Не удалось сохранить список IP-адресов.' });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Не удалось сохранить список IP-адресов: ${msg}` });
       return false;
     } finally {
+      setAction('');
       setBusy(false);
     }
   };
 
   const handleAddIp = async () => {
     if (busy || !state || !newIp.trim()) return;
+    if (state.nodes.length >= 100) {
+      setBanner({ type: 'warn', text: 'Достигнут лимит: не более 100 IP-адресов.' });
+      return;
+    }
     const ip = newIp.trim();
     const octets = ip.split('.');
     const validIpv4 =
@@ -486,11 +754,19 @@ export default function App() {
       setIpError(true);
       return;
     }
+    if (isPrivateOrReservedIpv4(octets.map(Number))) {
+      setBanner({ type: 'err', text: 'Нельзя добавить приватный, локальный или зарезервированный IPv4-адрес.' });
+      return;
+    }
     if (state.nodes.some(([addr]) => addr === ip)) {
       setBanner({ type: 'warn', text: `IP-адрес ${ip} уже есть в списке.` });
       return;
     }
     const label = newIpName.trim() || `${state.nodes.length + 1}. Gcore (${octets.slice(0, 2).join('.')})`;
+    if (label.length > 120) {
+      setBanner({ type: 'warn', text: 'Имя узла не должно превышать 120 символов.' });
+      return;
+    }
     const normalizedLabel = label.toLowerCase();
     if (state.nodes.some(([, existingName]) => existingName.trim().toLowerCase() === normalizedLabel)) {
       setBanner({ type: 'warn', text: `Узел с именем «${label}» уже существует. Укажите другое имя.` });
@@ -519,7 +795,11 @@ export default function App() {
       } else {
         setBanner({ type: 'err', text: res.error || 'Ошибка передеплоя' });
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Ошибка передеплоя: ${msg}` });
     } finally {
+      setAction('');
       setBusy(false);
     }
   };
@@ -543,6 +823,7 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      setAction('');
       setBusy(false);
     }
   };
@@ -574,6 +855,113 @@ export default function App() {
           setBanner({ type: 'err', text: res.error || 'Не удалось запустить Telegram SOCKS5' });
         }
       }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBanner({ type: 'err', text: `Ошибка управления Telegram SOCKS5: ${msg}` });
+    } finally {
+      setAction('');
+      setBusy(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const info = await window.vpnApi.checkUpdates();
+      setUpdateInfo(info);
+      setUpdateDismissed(false);
+      if (!info.ok) {
+        setBanner({ type: 'warn', text: info.error || 'Не удалось проверить обновления.' });
+      } else if (!info.updateAvailable) {
+        setBanner({ type: 'ok', text: `Установлена актуальная версия (${info.currentVersion}).` });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleRunLeakTest = async () => {
+    setCheckingLeak(true);
+    try {
+      const report = await window.vpnApi.runLeakTest();
+      setLeakReport(report);
+      if (report.error) {
+        setBanner({ type: 'warn', text: report.error });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setCheckingLeak(false);
+    }
+  };
+
+  const handleRunSpeedTest = async () => {
+    setSpeedRunning(true);
+    setSpeedResult(null);
+    try {
+      const res = await window.vpnApi.runSpeedTest({ sizeMb: speedSizeMb, direction: speedDirection });
+      setSpeedResult(res);
+    } catch (error) {
+      setSpeedResult({
+        ok: false,
+        sizeMb: speedSizeMb,
+        direction: speedDirection,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSpeedRunning(false);
+    }
+  };
+
+  const handleCancelSpeedTest = async () => {
+    try {
+      await window.vpnApi.cancelSpeedTest();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleScanCleanIps = async () => {
+    if (!state?.gcoreDomain) return;
+    setScanningIps(true);
+    try {
+      const custom = scanCustomIps
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await window.vpnApi.scanCleanIps(custom);
+      if (!res.ok) {
+        setBanner({ type: 'err', text: res.error || 'Ошибка сканирования IP.' });
+        setScanResults([]);
+        setScanSkipped(res.skippedPrivate || 0);
+        return;
+      }
+      setScanResults(res.results);
+      setScanSkipped(res.skippedPrivate || 0);
+      const top3 = res.results.filter((r) => r.ok).slice(0, 3).map((r) => r.ip);
+      setSelectedScanIps(new Set(top3));
+    } catch (error) {
+      setBanner({ type: 'err', text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setScanningIps(false);
+    }
+  };
+
+  const applyScannedNodes = async (items: GcoreNodeTestResult[]) => {
+    if (!state || items.length === 0) return;
+    setBusy(true);
+    try {
+      const nextNodes: Array<[string, string]> = items.slice(0, 100).map((r, i) => [
+        r.ip,
+        `${i + 1}. ${r.name || r.ip}`,
+      ]);
+      const updated = await window.vpnApi.updateState({ nodes: nextNodes });
+      setState(updated);
+      setBanner({ type: 'ok', text: `Применено узлов: ${nextNodes.length}. Обновите воркер или перезапустите VPN.` });
+    } catch (error) {
+      setBanner({ type: 'err', text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBusy(false);
     }
@@ -590,6 +978,14 @@ export default function App() {
     vpnReady,
   ];
   const pending = busy || oauthWaiting;
+  const stateLocked =
+    busy ||
+    !!status?.myVpnRunning ||
+    !!status?.systemProxyEnabled ||
+    !!status?.tgProxyRunning ||
+    !!status?.bootstrapRunning ||
+    !!status?.reconnecting ||
+    !!status?.proxyProtectionActive;
   const changeProfile = async (id?: string) => {
     if (pending || proxyPending) return;
     setBusy(true);
@@ -626,7 +1022,7 @@ export default function App() {
           {step !== 4 && <button className="square" aria-label="Настройки браузера и прокси" title="Настройки браузера и прокси" onClick={() => proxyDialog.current?.showModal()}><Icon name="settings" /></button>}
         </div>
       </header>
-      <dialog ref={profileDialog} aria-label="Мои VPN" onClick={event => { if (!busy && event.target === profileDialog.current) profileDialog.current?.close(); }}>
+      <dialog ref={profileDialog} aria-label="Мои VPN" onCancel={event => { if (busy) event.preventDefault(); }} onClick={event => { if (!busy && event.target === profileDialog.current) profileDialog.current?.close(); }}>
         <div className="card">
           <div className="row"><h2>Мои VPN</h2><button disabled={busy} aria-label="Закрыть" onClick={() => profileDialog.current?.close()}><Icon name="close" /></button></div>
           <p className="muted">У каждого VPN свой аккаунт и ключи. При переключении текущее подключение остановится, сервер и подписка сохранятся.</p>
@@ -642,10 +1038,11 @@ export default function App() {
           <div className="row"><h2>Браузер и прокси</h2><button aria-label="Закрыть" onClick={() => proxyDialog.current?.close()}><Icon name="close" /></button></div>
           <p>Для входа через прокси используется отдельный профиль {browserName}. Временный прокси отключится после настройки VPN.</p>
           <div className="row-wrap">
-            {status?.bootstrapConfigured ? <button disabled={proxyPending} aria-busy={proxyPending} onClick={async () => {
+            {status?.bootstrapConfigured ? <button disabled={proxyPending || busy} aria-busy={proxyPending} onClick={async () => {
+              const wasRunning = status.bootstrapRunning;
               setProxyPending(true);
               try {
-                if (status.bootstrapRunning) {
+                if (wasRunning) {
                   const nextStatus = await window.vpnApi.stopBootstrap();
                   setStatus(nextStatus);
                   if (nextStatus.lastError) {
@@ -662,7 +1059,7 @@ export default function App() {
                 const msg = err instanceof Error ? err.message : String(err);
                 setBanner({
                   type: 'err',
-                  text: status.bootstrapRunning
+                  text: wasRunning
                     ? `Не удалось выключить прокси: ${msg}`
                     : `Не удалось включить прокси: ${msg}`,
                 });
@@ -685,6 +1082,45 @@ export default function App() {
             </button>
           </React.Fragment>)}
         </nav>}
+        {updateInfo?.updateAvailable && !updateDismissed && (
+          <div role="status" className={`update-banner ${updateInfo.severity}`}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <span className={`severity-badge ${updateInfo.severity}`}>
+                  {updateInfo.severity === 'critical'
+                    ? 'Критическое обновление'
+                    : updateInfo.severity === 'important'
+                      ? 'Важное обновление'
+                      : 'Доступно обновление'}
+                </span>
+                <strong>{updateInfo.title || `v${updateInfo.latestVersion}`}</strong>
+                <span className="muted">({updateInfo.currentVersion} → {updateInfo.latestVersion})</span>
+              </div>
+              <button className="sm" aria-label="Скрыть уведомление об обновлении" onClick={() => setUpdateDismissed(true)}>×</button>
+            </div>
+            {updateInfo.changelog && (
+              <pre className="update-changelog">{updateInfo.changelog}</pre>
+            )}
+            {updateInfo.sha256Summary && (
+              <details>
+                <summary>SHA-256 контрольные суммы</summary>
+                <pre className="update-changelog mono">{updateInfo.sha256Summary}</pre>
+              </details>
+            )}
+            <div className="row-wrap">
+              {updateInfo.releaseUrl && (
+                <button
+                  className="sm primary"
+                  onClick={() => {
+                    void window.vpnApi.openExternal(updateInfo.releaseUrl!).catch(() => {});
+                  }}
+                >
+                  Открыть релиз <Icon name="external" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {banner && <div role="status" className={`alert ${banner.type}`}>{pending && <span className="spinner"/>}{banner.text}</div>}
         <section key={step} className="stage">
         {step === 1 && <div className="panel">
@@ -701,12 +1137,21 @@ export default function App() {
             </div>
             {oauthWaiting ? <button className="primary" onClick={() => void handleReopenOAuth(activeProfileId !== 'default')}>Открыть снова <Icon name="external" /></button>
               : oauthLoggedIn ? <button className="primary" onClick={() => navigate(2)}>Далее <Icon name="arrow" /></button>
-              : <button data-desktop="" className="primary" onClick={() => void handleCfLogin(activeProfileId === 'default')}>Подключить Cloudflare <Icon name="arrow" /></button>}
+              : <button data-desktop="" className="primary" disabled={pending} onClick={() => void handleCfLogin(activeProfileId === 'default')}>Подключить Cloudflare <Icon name="arrow" /></button>}
           </div>
           <div className="action-row">
             <span className="tile"><Icon name="user" /></span>
             <div><h2>Нет аккаунта Cloudflare?</h2><p>Создайте его за 30 секунд в основном браузере (подходит вход через Google / GitHub).</p></div>
-            <button data-desktop="" onClick={() => void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')}>Регистрация <Icon name="external" /></button>
+            <button data-desktop="" onClick={() => {
+              void window.vpnApi.openExternal('https://dash.cloudflare.com/sign-up')
+                .then((res) => {
+                  if (!res.ok) setBanner({ type: 'err', text: res.error || 'Не удалось открыть страницу регистрации.' });
+                })
+                .catch((err) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  setBanner({ type: 'err', text: `Не удалось открыть страницу регистрации: ${msg}` });
+                });
+            }}>Регистрация <Icon name="external" /></button>
           </div>
           {oauthWaiting && <div className="row-wrap inset"><button onClick={() => void handleReopenOAuth(true)}>Открыть в {browserName}</button><button onClick={() => void handleReopenOAuth(false)}>Обычный браузер</button><button className="danger" onClick={() => void handleCancelOAuth()}>Отменить вход</button></div>}
         </div>}
@@ -717,8 +1162,8 @@ export default function App() {
             <div className="row-wrap">
               <button onClick={() => void openPage('https://dash.cloudflare.com/sign-up', true)}>Регистрация с прокси</button>
               <button onClick={() => void openPage('https://dash.cloudflare.com/login', true)}>Войти через прокси</button>
-              {!oauthWaiting && <button onClick={() => void handleCfLogin(false)}>OAuth через {browserName} с прокси</button>}
-              {oauthLoggedIn && !oauthWaiting && <button onClick={() => void handleCfLogin(true)}>Переподключить Cloudflare</button>}
+              {!oauthWaiting && <button disabled={pending} onClick={() => void handleCfLogin(false)}>OAuth через {browserName} с прокси</button>}
+              {oauthLoggedIn && !oauthWaiting && <button disabled={pending} onClick={() => void handleCfLogin(true)}>Переподключить Cloudflare</button>}
             </div>
           </div>
         </details>}
@@ -745,7 +1190,7 @@ export default function App() {
             {state?.mainDomain && <button onClick={() => void copy('origin-pages', state.mainDomain!)}>{copiedKey === 'origin-pages' ? 'Скопировано' : `Копировать источник: ${state.mainDomain}`}</button>}
           </div>
           <label className="field">API-токен Gcore (для автонастройки — не сохраняется)
-            <input type="password" placeholder="Вставьте API token из Gcore…" value={gcoreToken} onChange={event => setGcoreToken(event.target.value)} />
+            <input type="password" placeholder="Вставьте API token из Gcore…" value={gcoreToken} disabled={busy} onChange={event => setGcoreToken(event.target.value)} />
           </label>
           <div className="row-wrap" data-desktop="">
             <button className="primary" disabled={busy || !gcoreToken.trim()} aria-busy={busy} onClick={() => void handleGcoreAutoSetup()}>
@@ -759,7 +1204,7 @@ export default function App() {
               <Guide />
             </div>
           </details>
-          <label className="field">Домен Gcore CDN<input type="text" placeholder="myname.gcorecdn.com" value={gcoreInput} onChange={event => setGcoreInput(event.target.value)} /></label>
+          <label className="field">Домен Gcore CDN<input type="text" placeholder="myname.gcorecdn.com" value={gcoreInput} disabled={busy} onChange={event => setGcoreInput(event.target.value)} /></label>
           <p>При сохранении VPN Builder обновит BPB Worker с новым доменом.</p>
           <div className="row-wrap"><button disabled={busy} onClick={() => navigate(2)}>← Назад</button>
             <button data-desktop="" className={gcoreInput.trim() ? 'primary' : ''} disabled={busy || !gcoreInput.trim()} aria-busy={busy} onClick={() => void handleGcoreSaveAndRedeploy()}>{busy ? 'Сохранение…' : 'Сохранить и завершить'}</button>
@@ -783,12 +1228,32 @@ export default function App() {
               <>
                 <div className="vpn-overview" data-desktop="">
                   <VpnConnection ready={vpnReady} noNodes={noNodes} status={status} busy={busy}
-                    toggling={busy && action === 'vpn'} onToggle={() => void handleToggleMyVpn()} />
+                    toggling={busy && action === 'vpn'} traffic={traffic} onToggle={() => void handleToggleMyVpn()} />
                   <VpnSubscription url={subUrl} qr={subscriptionQr?.url === subUrl ? subscriptionQr.data : null}
                     copied={copiedKey === 'sub'} onCopy={() => void copy('sub', subUrl)} />
                   <VpnDiagnostics ready={vpnReady} busy={busy} checking={busy && action === 'diagnose'}
                     report={directChecks} proxy={proxyCheck} proxyRunning={Boolean(status?.myVpnRunning && !status.reconnecting)}
                     onCheck={() => void handleRunDiagnostics(true)} />
+                </div>
+                <div className="grid-2" data-desktop="">
+                  <VpnLeakTest
+                    proxyRunning={Boolean(status?.myVpnRunning && !status.reconnecting)}
+                    busy={busy}
+                    checking={checkingLeak}
+                    report={leakReport}
+                    onRun={() => void handleRunLeakTest()}
+                  />
+                  <VpnSpeedTest
+                    proxyRunning={Boolean(status?.myVpnRunning && !status.reconnecting)}
+                    running={speedRunning}
+                    sizeMb={speedSizeMb}
+                    direction={speedDirection}
+                    result={speedResult}
+                    onSizeChange={setSpeedSizeMb}
+                    onDirectionChange={setSpeedDirection}
+                    onStart={() => void handleRunSpeedTest()}
+                    onCancel={() => void handleCancelSpeedTest()}
+                  />
                 </div>
                 <details open={status?.tgProxyRunning || undefined}>
                   <summary>Прокси для Telegram (SOCKS5){status?.tgProxyRunning ? ' · включён' : ''}</summary>
@@ -800,7 +1265,7 @@ export default function App() {
                     <input
                       type="checkbox"
                       checked={tgLan}
-                      disabled={status?.tgProxyRunning}
+                      disabled={busy || status?.tgProxyRunning}
                       onChange={(e) => setTgLan(e.target.checked)}
                     />
                     <span>
@@ -867,9 +1332,9 @@ export default function App() {
                         <div key={label} className="kv-row">
                           <div>
                             <div className="muted" style={{ fontSize: 11 }}>{label}</div>
-                            <div className="mono">{val}</div>
+                            <div className="mono">{val || '—'}</div>
                           </div>
-                          <button className="sm" onClick={() => void copy(label, val)}>
+                          <button className="sm" disabled={!val || val === '—'} onClick={() => void copy(label, val)}>
                             {copiedKey === label ? 'Скопировано' : 'Копировать'}
                           </button>
                         </div>
@@ -880,14 +1345,222 @@ export default function App() {
 
                 <div className="card">
                   <details><summary>Безопасность</summary><div className="inside">
-                  <label className="row"><input type="checkbox" checked={state?.autoReconnect !== false} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ autoReconnect: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Автопереподключение при падении процесса</label>
-                  <label className="row"><input type="checkbox" checked={!!state?.protectSystemProxy} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting} onChange={async e => { try { setState(await window.vpnApi.updateState({ protectSystemProxy: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Не отключать системный прокси при сбое</label>
+                  <label className="row"><input type="checkbox" checked={state?.autoReconnect !== false} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting || !!status?.proxyProtectionActive} onChange={async e => { try { setState(await window.vpnApi.updateState({ autoReconnect: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Автопереподключение при падении процесса</label>
+                  <label className="row"><input type="checkbox" checked={!!state?.protectSystemProxy} disabled={busy || !!status?.myVpnRunning || !!status?.systemProxyEnabled || !!status?.reconnecting || !!status?.proxyProtectionActive} onChange={async e => { try { setState(await window.vpnApi.updateState({ protectSystemProxy: e.target.checked })); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }} /> Не отключать системный прокси при сбое</label>
                   <p className="muted">Ограниченная защита: не является системным Kill Switch. Прямые соединения и DNS могут обходить прокси.</p>
+                  </div></details>
+                  <details><summary>Защита и шифрование</summary><div className="inside">
+                    <label className="field">
+                      <span>DoH DNS</span>
+                      <select
+                        aria-label="DoH DNS"
+                        value={state?.dnsUpstream || 'cloudflare'}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ dnsUpstream: e.target.value as 'cloudflare' | 'quad9' | 'adguard' })}
+                      >
+                        <option value="cloudflare">Cloudflare (1.1.1.1)</option>
+                        <option value="quad9">Quad9 (9.9.9.9)</option>
+                        <option value="adguard">AdGuard (94.140.14.14 — с фильтрацией)</option>
+                      </select>
+                    </label>
+                    <label className="row" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={state?.strictTls13 !== false}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ strictTls13: e.target.checked })}
+                      />
+                      Строгий TLS 1.3
+                    </label>
+                    <label className="field">
+                      <span>Отпечаток uTLS</span>
+                      <select
+                        aria-label="Отпечаток uTLS"
+                        value={state?.utlsFingerprint || 'chrome'}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ utlsFingerprint: e.target.value as 'chrome' | 'firefox' | 'safari' | 'randomized' })}
+                      >
+                        <option value="chrome">Chrome</option>
+                        <option value="firefox">Firefox</option>
+                        <option value="safari">Safari</option>
+                        <option value="randomized">Random</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Обход DPI (TLS Fragment)</span>
+                      <select
+                        aria-label="TLS Fragment"
+                        value={state?.tlsFragment || 'off'}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ tlsFragment: e.target.value as 'off' | 'fragment' | 'record' })}
+                      >
+                        <option value="off">Выключен</option>
+                        <option value="record">Record Fragment (рекомендуется)</option>
+                        <option value="fragment">TCP Fragment (при жёстком DPI)</option>
+                      </select>
+                    </label>
+                    <label className="row" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(state?.adBlock)}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ adBlock: e.target.checked })}
+                      />
+                      Блокировать рекламу и трекеры (rule_set)
+                    </label>
+                    <hr />
+                    {!confirmRotate ? (
+                      <div className="row-wrap">
+                        <button className="danger sm" disabled={stateLocked} onClick={() => setConfirmRotate(true)}>
+                          Ротировать ключи
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="alert warn" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                        <span>Новые UUID, пароль Trojan, путь подписки и учётные данные Telegram SOCKS5 потребуют передеплоя BPB Worker и обновления подписки на всех устройствах.</span>
+                        <div className="row-wrap">
+                          <button className="danger sm" disabled={stateLocked} onClick={() => void handleRotateKeys()}>
+                            Подтвердить ротацию
+                          </button>
+                          <button className="sm" disabled={busy} onClick={() => setConfirmRotate(false)}>
+                            Отмена
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <hr />
+                    <label className="field">
+                      <span>Портативная копия (.vpnbak)</span>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        aria-label="Пароль для портативной копии"
+                        placeholder="Пароль шифрования (мин. 8 символов)"
+                        value={portablePass}
+                        disabled={busy}
+                        onChange={e => setPortablePass(e.target.value)}
+                      />
+                    </label>
+                    <div className="row-wrap">
+                      <button className="sm" disabled={busy || portablePass.length < 8} onClick={() => void handleExportPortable()}>
+                        Экспорт .vpnbak
+                      </button>
+                      <button
+                        className="sm"
+                        disabled={stateLocked || portablePass.length < 8}
+                        onClick={() => void handleImportPortable()}
+                      >
+                        Импорт .vpnbak
+                      </button>
+                    </div>
+                    <p className="muted" style={{ fontSize: 12 }}>
+                      Бесплатный режим скрывает трафик от провайдера и DPI, предотвращает утечки DNS (DoH через туннель) и шифрует локальные секреты. При этом Gcore CDN и Cloudflare терминируют TLS на своей стороне и технически видят метаданные подключений.
+                    </p>
+                  </div></details>
+                  <details><summary>Маршрутизация (Split Tunneling)</summary><div className="inside">
+                    <label className="field">
+                      <span>Режим подключения</span>
+                      <select
+                        aria-label="Режим подключения"
+                        value={state?.connectionMode || 'proxy'}
+                        disabled={stateLocked}
+                        onChange={e => void handleSecuritySetting({ connectionMode: e.target.value as 'proxy' | 'tun' })}
+                      >
+                        <option value="proxy">Системный прокси (без прав администратора)</option>
+                        <option value="tun">TUN + Kill Switch (весь трафик ОС, нужны права администратора)</option>
+                      </select>
+                    </label>
+                    {state?.connectionMode === 'tun' && (
+                      <p className="warn" style={{ fontSize: 12 }}>
+                        Режим TUN использует strict_route (Kill Switch) и требует запуска приложения от имени администратора. Системный прокси ОС в этом режиме не включается.
+                      </p>
+                    )}
+                    <label className="field">
+                      <span>Режим маршрутизации</span>
+                      <select
+                        aria-label="Режим маршрутизации"
+                        value={state?.splitMode || 'all'}
+                        disabled={busy}
+                        onChange={e => void handleSecuritySetting({ splitMode: e.target.value as 'all' | 'foreign' })}
+                      >
+                        <option value="all">Весь трафик через VPN</option>
+                        <option value="foreign">Только зарубежный (.ru, банки, Госуслуги — напрямую)</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>Свои домены-исключения (напрямую, до 200)</span>
+                      <textarea
+                        aria-label="Домены-исключения"
+                        placeholder="example.ru&#10;mybank.com"
+                        value={directDomainsText}
+                        disabled={busy}
+                        onChange={e => setDirectDomainsText(e.target.value)}
+                      />
+                    </label>
+                    <div className="row-wrap">
+                      <button
+                        className="sm"
+                        disabled={busy}
+                        onClick={async () => {
+                          const list = directDomainsText
+                            .split(/[\s,;]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          await handleSecuritySetting({ directDomains: list });
+                        }}
+                      >
+                        Сохранить исключения
+                      </button>
+                    </div>
+                  </div></details>
+                  <details><summary>Приложение и обновления</summary><div className="inside">
+                    <label className="row" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={state?.minimizeToTray !== false}
+                        disabled={busy}
+                        onChange={async e => {
+                          try {
+                            setState(await window.vpnApi.updateState({ minimizeToTray: e.target.checked }));
+                          } catch (error) {
+                            setBanner({ type: 'err', text: String(error) });
+                          }
+                        }}
+                      />
+                      Сворачивать в системный трей при закрытии окна
+                    </label>
+                    <label className="row" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(state?.autoStart)}
+                        disabled={busy}
+                        onChange={async e => {
+                          try {
+                            setState(await window.vpnApi.updateState({ autoStart: e.target.checked }));
+                          } catch (error) {
+                            setBanner({ type: 'err', text: String(error) });
+                          }
+                        }}
+                      />
+                      Запускать вместе с системой (свёрнутым в трей)
+                    </label>
+                    <div className="row-wrap">
+                      <button className="sm" disabled={checkingUpdate || busy} aria-busy={checkingUpdate} onClick={() => void handleCheckUpdates()}>
+                        {checkingUpdate ? 'Проверяем…' : 'Проверить обновления'}
+                      </button>
+                      {updateInfo?.ok && (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {updateInfo.updateAvailable
+                            ? `Доступна v${updateInfo.latestVersion}`
+                            : `Актуальная версия v${updateInfo.currentVersion}`}
+                        </span>
+                      )}
+                    </div>
                   </div></details>
                   <details><summary>Резервная копия</summary><div className="inside">
                   <p className="muted">Зашифрованная копия конфигурации для того же пользователя ОС. OAuth-токены не включаются.</p>
-                  <button disabled={busy} onClick={async () => { try { const r = await window.vpnApi.backupState(); if (!r.canceled) setBanner(r.ok ? { type: 'ok', text: 'Резервная копия сохранена.' } : { type: 'err', text: r.error || 'Ошибка резервного копирования' }); } catch (error) { setBanner({ type: 'err', text: String(error) }); } }}>Сохранить резервную копию</button>
-                  <button disabled={busy || !!status?.systemProxyEnabled || !!status?.tgProxyRunning || !!status?.bootstrapRunning || !!status?.reconnecting} onClick={() => void handleRestore()}>Восстановить из копии</button>
+                  <button disabled={busy} onClick={() => void handleBackup()}>Сохранить резервную копию</button>
+                  <button disabled={stateLocked} onClick={() => void handleRestore()}>Восстановить из копии</button>
                   </div></details>
                   <h2>Gcore IP-адреса и пинг</h2>
                   <div className="row-wrap">
@@ -911,11 +1584,11 @@ export default function App() {
                       {state?.nodes.map(([ip, name], index) => {
                         const t = nodeTests[ip];
                         return (
-                          <tr key={ip}>
+                          <tr key={`${ip}-${index}`}>
                             <td className="mono">{ip}</td>
                             <td>{name}</td>
                             <td>
-                              {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error}</span>}
+                              {!t ? '—' : t.ok ? <span style={{ color: '#6ee7b7' }}>{t.latencyMs} мс</span> : <span style={{ color: '#fca5a5' }}>{t.error || 'Ошибка'}</span>}
                             </td>
                             <td>
                               <button className="sm" disabled={busy || state.nodes.length === 1} aria-label={`Удалить ${ip}`} onClick={() => void handleRemoveIp(index)}>×</button>
@@ -945,6 +1618,79 @@ export default function App() {
                     <button className="sm" disabled={busy || !newIp.trim()} onClick={() => void handleAddIp()}>Добавить</button>
                   </div>
                   {ipError && <p className="err" role="alert" id="ip-error">Введите IPv4 из четырёх чисел от 0 до 255 без ведущих нулей, например 92.223.84.84.</p>}
+                  <details>
+                    <summary>Сканер Clean IP (до 30 адресов)</summary>
+                    <div className="inside">
+                      <p className="muted" style={{ fontSize: 12 }}>
+                        Проверяет TLS-рукопожатие (порт 443, SNI вашего Gcore-домена) для встроенных и дополнительных IPv4. Приватные адреса автоматически отбрасываются.
+                      </p>
+                      <textarea
+                        aria-label="Дополнительные IPv4 для сканирования"
+                        placeholder="Дополнительные IPv4 через пробел или новую строку (опц.)"
+                        value={scanCustomIps}
+                        disabled={scanningIps || busy}
+                        onChange={(e) => setScanCustomIps(e.target.value)}
+                      />
+                      <div className="row-wrap">
+                        <button className="sm primary" disabled={scanningIps || busy || !state?.gcoreDomain} aria-busy={scanningIps} onClick={() => void handleScanCleanIps()}>
+                          {scanningIps ? 'Сканируем…' : 'Сканировать Clean IP'}
+                        </button>
+                        {scanResults.some((r) => r.ok) && (
+                          <>
+                            <button className="sm" disabled={busy} onClick={() => void applyScannedNodes(scanResults.filter((r) => r.ok).slice(0, 3))}>
+                              Авто топ-3
+                            </button>
+                            <button
+                              className="sm"
+                              disabled={busy || selectedScanIps.size === 0}
+                              onClick={() => void applyScannedNodes(scanResults.filter((r) => r.ok && selectedScanIps.has(r.ip)))}
+                            >
+                              Применить выбранные ({selectedScanIps.size})
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      {scanSkipped > 0 && (
+                        <p className="muted" style={{ fontSize: 12 }}>Пропущено приватных/зарезервированных адресов: {scanSkipped}</p>
+                      )}
+                      {scanResults.length > 0 && (
+                        <table className="table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: 28 }}></th>
+                              <th>IP</th>
+                              <th>Метка</th>
+                              <th>Задержка</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {scanResults.map((r) => (
+                              <tr key={r.ip}>
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    disabled={!r.ok || busy}
+                                    checked={selectedScanIps.has(r.ip)}
+                                    onChange={(e) => {
+                                      setSelectedScanIps((prev) => {
+                                        const next = new Set(prev);
+                                        if (e.target.checked) next.add(r.ip);
+                                        else next.delete(r.ip);
+                                        return next;
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="mono">{r.ip}</td>
+                                <td>{r.name}</td>
+                                <td>{r.ok ? <span className="ok">{r.latencyMs} мс</span> : <span className="err">{r.error || 'Ошибка'}</span>}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  </details>
                 </div>
               </div>
             )}
