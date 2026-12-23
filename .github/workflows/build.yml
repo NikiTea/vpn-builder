@@ -19,7 +19,7 @@ jobs:
             platform: win
             builder_args: --win --x64
             singbox_target: win-x64
-          - os: macos-latest
+          - os: macos-15-intel
             name: mac
             platform: mac
             builder_args: --mac
@@ -108,7 +108,7 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
