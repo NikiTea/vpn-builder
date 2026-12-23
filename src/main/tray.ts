@@ -9,10 +9,17 @@ const TRAY_COLORS: Record<TrayVisualState, [number, number, number]> = {
   disconnected: [148, 163, 184], // #94a3b8 slate
 };
 
-const TRAY_TOOLTIPS: Record<TrayVisualState, string> = {
-  connected: 'VPN Builder — Подключено',
-  reconnecting: 'VPN Builder — Переподключение…',
-  disconnected: 'VPN Builder — Выключено',
+const TRAY_TOOLTIPS: Record<'ru' | 'en', Record<TrayVisualState, string>> = {
+  ru: {
+    connected: 'VPN Builder — Подключено',
+    reconnecting: 'VPN Builder — Переподключение…',
+    disconnected: 'VPN Builder — Выключено',
+  },
+  en: {
+    connected: 'VPN Builder — Connected',
+    reconnecting: 'VPN Builder — Reconnecting…',
+    disconnected: 'VPN Builder — Disconnected',
+  },
 };
 
 /**
@@ -72,11 +79,14 @@ export interface TrayStateSnapshot {
   vpnReady: boolean;
   profiles: ProfileSummary[];
   activeProfileId: string;
+  locale?: 'ru' | 'en';
+  tooltipDetail?: string;
 }
 
 export class TrayController {
   private tray: Tray | null = null;
   private lastVisualState: TrayVisualState | null = null;
+  private lastTooltip = '';
   private readonly callbacks: TrayCallbacks;
 
   constructor(callbacks: TrayCallbacks) {
@@ -89,14 +99,21 @@ export class TrayController {
     return nativeImage.createFromBitmap(bitmap, { width: size, height: size });
   }
 
+  private buildTooltip(snapshot: TrayStateSnapshot): string {
+    const loc = snapshot.locale === 'en' ? 'en' : 'ru';
+    const base = TRAY_TOOLTIPS[loc][snapshot.visualState];
+    return snapshot.tooltipDetail ? `${base}\n${snapshot.tooltipDetail}` : base;
+  }
+
   init(snapshot: TrayStateSnapshot): void {
     if (this.tray) {
       this.update(snapshot);
       return;
     }
     this.lastVisualState = snapshot.visualState;
+    this.lastTooltip = this.buildTooltip(snapshot);
     this.tray = new Tray(this.buildImage(snapshot.visualState));
-    this.tray.setToolTip(TRAY_TOOLTIPS[snapshot.visualState]);
+    this.tray.setToolTip(this.lastTooltip);
     this.tray.on('click', () => this.callbacks.onShow());
     this.tray.on('double-click', () => this.callbacks.onShow());
     this.update(snapshot);
@@ -104,10 +121,15 @@ export class TrayController {
 
   update(snapshot: TrayStateSnapshot): void {
     if (!this.tray) return;
+    const loc = snapshot.locale === 'en' ? 'en' : 'ru';
+    const nextTooltip = this.buildTooltip(snapshot);
     if (this.lastVisualState !== snapshot.visualState) {
       this.lastVisualState = snapshot.visualState;
       this.tray.setImage(this.buildImage(snapshot.visualState));
-      this.tray.setToolTip(TRAY_TOOLTIPS[snapshot.visualState]);
+    }
+    if (this.lastTooltip !== nextTooltip) {
+      this.lastTooltip = nextTooltip;
+      this.tray.setToolTip(nextTooltip);
     }
 
     const profileItems: Electron.MenuItemConstructorOptions[] =
@@ -122,29 +144,38 @@ export class TrayController {
               }
             },
           }))
-        : [{ label: 'Нет профилей', enabled: false }];
+        : [{ label: loc === 'en' ? 'No profiles' : 'Нет профилей', enabled: false }];
 
-    const menu = Menu.buildFromTemplate([
+    const menuItems: Electron.MenuItemConstructorOptions[] = [
       {
-        label: 'Показать VPN Builder',
+        label: loc === 'en' ? 'Show VPN Builder' : 'Показать VPN Builder',
         click: () => this.callbacks.onShow(),
       },
       {
-        label: snapshot.vpnActive ? 'Отключить VPN' : 'Подключить VPN',
+        label: snapshot.vpnActive
+          ? loc === 'en' ? 'Disconnect VPN' : 'Отключить VPN'
+          : loc === 'en' ? 'Connect VPN' : 'Подключить VPN',
         enabled: snapshot.vpnActive || snapshot.vpnReady,
         click: () => this.callbacks.onToggleVpn(),
       },
+    ];
+    if (snapshot.tooltipDetail) {
+      menuItems.push({ label: snapshot.tooltipDetail, enabled: false });
+    }
+    menuItems.push(
       { type: 'separator' },
       {
-        label: 'Профили',
+        label: loc === 'en' ? 'Profiles' : 'Профили',
         submenu: profileItems,
       },
       { type: 'separator' },
       {
-        label: 'Выход',
+        label: loc === 'en' ? 'Quit' : 'Выход',
         click: () => this.callbacks.onQuit(),
-      },
-    ]);
+      }
+    );
+
+    const menu = Menu.buildFromTemplate(menuItems);
     this.tray.setContextMenu(menu);
   }
 

@@ -32,6 +32,7 @@ import {
   MOTION_TAB,
 } from './lib/motionTokens';
 import { DsSelect } from './components/DsSelect';
+import { I18N, resolveLocale } from './lib/i18n';
 
 export type SettingsSection = 'nodes' | 'access' | 'security' | 'routing' | 'backup';
 
@@ -59,6 +60,10 @@ export interface VpnSettingsProps {
   selectedScanIps: Set<string>;
   scanSkipped: number;
   directDomainsText: string;
+  directAppsText?: string;
+  downloadingUpdate?: boolean;
+  upgradingBpb?: boolean;
+  elevated?: boolean;
   onCopy: (key: string, value: string) => void;
   onUpdateStateField: (patch: Partial<BuilderState>) => void;
   onSecuritySetting: (patch: {
@@ -69,6 +74,7 @@ export interface VpnSettingsProps {
     adBlock?: boolean;
     splitMode?: 'all' | 'foreign';
     directDomains?: string[];
+    directApps?: string[];
     connectionMode?: 'proxy' | 'tun';
   }) => void;
   onSetConfirmRotate: (value: boolean) => void;
@@ -79,7 +85,13 @@ export interface VpnSettingsProps {
   onBackup: () => void;
   onRestore: () => void;
   onCheckUpdates: () => void;
+  onDownloadUpdate?: () => void;
+  onUpgradeBpb?: () => void;
+  onExportDiagnostics?: () => void;
+  onPickDirectApp?: () => void;
+  onRelaunchElevated?: () => void;
   onSetDirectDomainsText: (value: string) => void;
+  onSetDirectAppsText?: (value: string) => void;
   onRunNodePing: () => void;
   onRedeployWithIps: () => void;
   onSetNewIp: (value: string) => void;
@@ -159,6 +171,10 @@ export function VpnSettings(props: VpnSettingsProps) {
     selectedScanIps,
     scanSkipped,
     directDomainsText,
+    directAppsText = '',
+    downloadingUpdate = false,
+    upgradingBpb = false,
+    elevated = true,
     onCopy,
     onUpdateStateField,
     onSecuritySetting,
@@ -170,7 +186,13 @@ export function VpnSettings(props: VpnSettingsProps) {
     onBackup,
     onRestore,
     onCheckUpdates,
+    onDownloadUpdate,
+    onUpgradeBpb,
+    onExportDiagnostics,
+    onPickDirectApp,
+    onRelaunchElevated,
     onSetDirectDomainsText,
+    onSetDirectAppsText,
     onRunNodePing,
     onRedeployWithIps,
     onSetNewIp,
@@ -184,6 +206,16 @@ export function VpnSettings(props: VpnSettingsProps) {
   } = props;
 
   const [activeTab, setActiveTab] = useState<SettingsSection>('nodes');
+  const [hotkeyDraft, setHotkeyDraft] = useState<string>(state?.hotkey ?? 'CommandOrControl+Shift+V');
+  const locale = resolveLocale(state?.language || 'auto');
+  const tr = I18N[locale];
+  const localizedNav = [
+    { ...NAV_ITEMS[0], label: tr.navNodes },
+    { ...NAV_ITEMS[1], label: tr.navAccess },
+    { ...NAV_ITEMS[2], label: tr.navSecurity },
+    { ...NAV_ITEMS[3], label: tr.navRouting },
+    { ...NAV_ITEMS[4], label: tr.navBackup },
+  ];
 
   const vpnActiveLock =
     busy ||
@@ -202,7 +234,7 @@ export function VpnSettings(props: VpnSettingsProps) {
     >
       <aside className="settings-sidebar" aria-label="Разделы настроек">
         <Tabs.List className="settings-nav" aria-label="Навигация по настройкам">
-          {NAV_ITEMS.map(({ id, label, icon: IconComponent }) => {
+          {localizedNav.map(({ id, label, icon: IconComponent }) => {
             const isActive = activeTab === id;
             return (
               <Tabs.Trigger
@@ -571,6 +603,42 @@ export function VpnSettings(props: VpnSettingsProps) {
                   </div>
                 </div>
               </label>
+              <label className="ds-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={state?.autoFailoverIp !== false}
+                  disabled={busy}
+                  onChange={(e) => onUpdateStateField({ autoFailoverIp: e.target.checked })}
+                />
+                <div>
+                  <div className="ds-toggle-title">{tr.failoverIpTitle}</div>
+                  <div className="ds-toggle-desc">{tr.failoverIpDesc}</div>
+                </div>
+              </label>
+              <label className="ds-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(state?.autoFailoverProfile)}
+                  disabled={busy}
+                  onChange={(e) => onUpdateStateField({ autoFailoverProfile: e.target.checked })}
+                />
+                <div>
+                  <div className="ds-toggle-title">{tr.failoverProfileTitle}</div>
+                  <div className="ds-toggle-desc">{tr.failoverProfileDesc}</div>
+                </div>
+              </label>
+              <label className="ds-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(state?.killSwitch)}
+                  disabled={stateLocked}
+                  onChange={(e) => onUpdateStateField({ killSwitch: e.target.checked })}
+                />
+                <div>
+                  <div className="ds-toggle-title">{tr.killSwitchTitle}</div>
+                  <div className="ds-toggle-desc">{tr.killSwitchDesc}</div>
+                </div>
+              </label>
             </div>
           </section>
 
@@ -781,7 +849,7 @@ export function VpnSettings(props: VpnSettingsProps) {
                 >
                   <AlertTriangle size={15} />
                   <span>
-                    Режим TUN использует strict_route (Kill Switch) и требует запуска приложения от имени администратора. Системный прокси ОС в этом режиме не включается.
+                    Режим TUN использует strict_route (Kill Switch). На Windows при запуске VPN один раз откроется запрос прав администратора только для сетевого движка — само приложение, профили и настройки останутся в вашей учётной записи.
                   </span>
                 </motion.div>
               )}
@@ -829,6 +897,44 @@ export function VpnSettings(props: VpnSettingsProps) {
                 Сохранить исключения
               </button>
             </div>
+
+            <div className="ds-divider" />
+
+            <div className="ds-form-grid">
+              <label className="ds-field ds-field-full">
+                <span className="ds-field-label">{tr.directAppsLabel}</span>
+                <span className="ds-note">{tr.directAppsHint}</span>
+                <textarea
+                  className="ds-textarea ds-mono"
+                  aria-label={tr.directAppsLabel}
+                  placeholder={'steam.exe\ndiscord.exe'}
+                  value={directAppsText}
+                  disabled={busy}
+                  onChange={(e) => onSetDirectAppsText?.(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="ds-actions">
+              {onPickDirectApp && (
+                <button className="ds-btn" disabled={busy} onClick={onPickDirectApp}>
+                  <Plus size={14} />
+                  {tr.pickApp}
+                </button>
+              )}
+              <button
+                className="ds-btn ds-btn-primary"
+                disabled={busy}
+                onClick={() => {
+                  const list = directAppsText
+                    .split(/[\r\n]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  onSecuritySetting({ directApps: list });
+                }}
+              >
+                {tr.saveApps}
+              </button>
+            </div>
           </section>
           </motion.div>
         </Tabs.Content>
@@ -847,8 +953,8 @@ export function VpnSettings(props: VpnSettingsProps) {
           <section className="ds-card">
             <div className="ds-card-header">
               <div>
-                <h2 className="ds-title">Приложение и обновления</h2>
-                <p className="ds-subtitle">Поведение окна в трее, автозапуск и проверка новых версий.</p>
+                <h2 className="ds-title">{tr.appSectionTitle}</h2>
+                <p className="ds-subtitle">{tr.appSectionSub}</p>
               </div>
               <div className="ds-actions">
                 <button
@@ -858,8 +964,71 @@ export function VpnSettings(props: VpnSettingsProps) {
                   onClick={onCheckUpdates}
                 >
                   <RefreshCw size={14} />
-                  {checkingUpdate ? 'Проверяем…' : 'Проверить обновления'}
+                  {checkingUpdate ? tr.checking : tr.checkUpdates}
                 </button>
+                {updateInfo?.updateAvailable && updateInfo.downloadAsset && onDownloadUpdate && (
+                  <button
+                    className="ds-btn ds-btn-primary"
+                    disabled={downloadingUpdate || busy}
+                    aria-busy={downloadingUpdate}
+                    onClick={onDownloadUpdate}
+                  >
+                    <Download size={14} />
+                    {downloadingUpdate ? tr.downloading : tr.installUpdate}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="ds-form-grid">
+              <div className="ds-field">
+                <span className="ds-field-label">{tr.languageLabel}</span>
+                <DsSelect
+                  ariaLabel={tr.languageLabel}
+                  value={state?.language || 'auto'}
+                  disabled={busy}
+                  onValueChange={(v) => onUpdateStateField({ language: v as 'auto' | 'ru' | 'en' })}
+                  options={[
+                    { value: 'auto', label: tr.langAuto },
+                    { value: 'ru', label: tr.langRu },
+                    { value: 'en', label: tr.langEn },
+                  ]}
+                />
+              </div>
+              <div className="ds-field">
+                <span className="ds-field-label">{tr.themeLabel}</span>
+                <DsSelect
+                  ariaLabel={tr.themeLabel}
+                  value={state?.theme || 'dark'}
+                  disabled={busy}
+                  onValueChange={(v) => onUpdateStateField({ theme: v as 'dark' | 'light' | 'system' })}
+                  options={[
+                    { value: 'dark', label: tr.themeDark },
+                    { value: 'light', label: tr.themeLight },
+                    { value: 'system', label: tr.themeSystem },
+                  ]}
+                />
+              </div>
+              <div className="ds-field ds-field-full">
+                <span className="ds-field-label">{tr.hotkeyLabel}</span>
+                <div className="ds-add-ip-bar">
+                  <input
+                    type="text"
+                    className="ds-input ds-mono"
+                    aria-label={tr.hotkeyLabel}
+                    placeholder={tr.hotkeyPlaceholder}
+                    value={hotkeyDraft}
+                    disabled={busy}
+                    onChange={(e) => setHotkeyDraft(e.target.value)}
+                  />
+                  <button
+                    className="ds-btn"
+                    disabled={busy}
+                    onClick={() => onUpdateStateField({ hotkey: hotkeyDraft.trim() })}
+                  >
+                    OK
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -872,8 +1041,8 @@ export function VpnSettings(props: VpnSettingsProps) {
                   onChange={(e) => onUpdateStateField({ minimizeToTray: e.target.checked })}
                 />
                 <div>
-                  <div className="ds-toggle-title">Сворачивать в системный трей при закрытии окна</div>
-                  <div className="ds-toggle-desc">VPN продолжит работать в фоне при закрытии главного окна.</div>
+                  <div className="ds-toggle-title">{tr.minimizeToTrayTitle}</div>
+                  <div className="ds-toggle-desc">{tr.minimizeToTrayDesc}</div>
                 </div>
               </label>
 
@@ -885,8 +1054,21 @@ export function VpnSettings(props: VpnSettingsProps) {
                   onChange={(e) => onUpdateStateField({ autoStart: e.target.checked })}
                 />
                 <div>
-                  <div className="ds-toggle-title">Запускать вместе с системой (свёрнутым в трей)</div>
-                  <div className="ds-toggle-desc">Автоматический старт приложения при входе в ОС.</div>
+                  <div className="ds-toggle-title">{tr.autoStartTitle}</div>
+                  <div className="ds-toggle-desc">{tr.autoStartDesc}</div>
+                </div>
+              </label>
+
+              <label className="ds-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={state?.notifications !== false}
+                  disabled={busy}
+                  onChange={(e) => onUpdateStateField({ notifications: e.target.checked })}
+                />
+                <div>
+                  <div className="ds-toggle-title">{tr.notificationsTitle}</div>
+                  <div className="ds-toggle-desc">{tr.notificationsDesc}</div>
                 </div>
               </label>
             </div>
@@ -907,6 +1089,45 @@ export function VpnSettings(props: VpnSettingsProps) {
               </motion.p>
             )}
             </AnimatePresence>
+          </section>
+
+          <section className="ds-card">
+            <div className="ds-card-header">
+              <div>
+                <h2 className="ds-title">{tr.bpbCardTitle}</h2>
+                <p className="ds-subtitle">{tr.bpbCardDesc}</p>
+              </div>
+              <div className="ds-actions">
+                {onUpgradeBpb && (
+                  <button
+                    className="ds-btn ds-btn-primary"
+                    disabled={upgradingBpb || busy || !oauthLoggedIn}
+                    aria-busy={upgradingBpb}
+                    onClick={onUpgradeBpb}
+                  >
+                    <RefreshCw size={14} />
+                    {upgradingBpb ? tr.upgradingBpb : tr.upgradeBpb}
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className="ds-card">
+            <div className="ds-card-header">
+              <div>
+                <h2 className="ds-title">{tr.diagCardTitle}</h2>
+                <p className="ds-subtitle">{tr.diagCardDesc}</p>
+              </div>
+              <div className="ds-actions">
+                {onExportDiagnostics && (
+                  <button className="ds-btn" disabled={busy} onClick={onExportDiagnostics}>
+                    <Download size={14} />
+                    {tr.exportDiag}
+                  </button>
+                )}
+              </div>
+            </div>
           </section>
 
           <section className="ds-card">

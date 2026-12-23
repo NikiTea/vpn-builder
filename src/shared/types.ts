@@ -8,6 +8,16 @@ export type TlsFragmentMode = 'off' | 'fragment' | 'record';
 export type SplitTunnelMode = 'all' | 'foreign';
 export type ConnectionMode = 'proxy' | 'tun';
 export type UpdateSeverity = 'normal' | 'important' | 'critical';
+export type LanguagePref = 'auto' | 'ru' | 'en';
+export type ThemePref = 'dark' | 'light' | 'system';
+export type AppLocale = 'ru' | 'en';
+
+export interface UpdateAssetInfo {
+  name: string;
+  url: string;
+  size: number;
+  sha256?: string;
+}
 
 export interface UpdateInfo {
   ok: boolean;
@@ -19,7 +29,31 @@ export interface UpdateInfo {
   changelog?: string;
   releaseUrl?: string;
   sha256Summary?: string;
+  downloadAsset?: UpdateAssetInfo;
   checkedAt: number;
+  error?: string;
+}
+
+export interface UpdateDownloadResult {
+  ok: boolean;
+  filePath?: string;
+  sha256Verified?: boolean;
+  launched?: boolean;
+  error?: string;
+}
+
+export interface BpbUpgradeResult {
+  ok: boolean;
+  version?: string;
+  previousVersion?: string;
+  rolledBack?: boolean;
+  error?: string;
+}
+
+export interface DiagnosticBundleResult {
+  ok: boolean;
+  canceled?: boolean;
+  path?: string;
   error?: string;
 }
 
@@ -55,6 +89,14 @@ export interface BuilderState {
   lastUpdateCheck?: number;
   minimizeToTray?: boolean;
   autoStart?: boolean;
+  directApps?: string[];
+  autoFailoverIp?: boolean;
+  autoFailoverProfile?: boolean;
+  killSwitch?: boolean;
+  notifications?: boolean;
+  hotkey?: string;
+  language?: LanguagePref;
+  theme?: ThemePref;
 }
 
 export interface ProxyStatus {
@@ -73,6 +115,7 @@ export interface ProxyStatus {
   reconnecting?: boolean;
   proxyProtectionActive?: boolean;
   tunActive?: boolean;
+  killSwitchActive?: boolean;
 }
 
 export interface GcoreNodeTestResult {

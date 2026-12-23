@@ -6,7 +6,10 @@ export function stripAnsi(text: string): string {
 
 export function explainError(raw: string): string | null {
   const clean = stripAnsi(raw);
-  const lower = clean.toLowerCase();
+  const withoutSingboxPrefix = clean
+    .replace(/\b(?:ERROR|WARN|INFO|DEBUG|FATAL)\[\d+\]/gi, ' ')
+    .replace(/\[\d+\s+[\d.]+(?:ms|s|m)\]/gi, ' ');
+  const lower = withoutSingboxPrefix.toLowerCase();
 
   if (lower.includes('8000077') || lower.includes('email must be') || lower.includes('email must been verified') || lower.includes('verify your email')) {
     return 'Подтвердите email в Cloudflare: откройте письмо от Cloudflare и перейдите по ссылке (баннер сверху в панели должен пропасть). Одноразовые почты (temp-mail) Cloudflare часто не подтверждает — лучше использовать Proton Mail (proton.me), Google или GitHub.';
@@ -29,10 +32,10 @@ export function explainError(raw: string): string | null {
   if ((lower.includes('outbound/vless') || lower.includes('outbound/trojan')) && (lower.includes('eof') || lower.includes('reset'))) {
     return 'Узел Gcore оборвал туннель. Проверьте, что в Gcore отключена защита WAAP (Disabled), просканируйте Clean IP и обновите воркер.';
   }
-  if (lower.includes('403') || lower.includes('503')) {
+  if (/\b(403|503)\b/.test(lower)) {
     return 'Gcore или Cloudflare отклонил запрос. Убедитесь, что в Gcore отключён WAAP, включены WebSockets и настроен заголовок Host.';
   }
-  if (lower.includes('etimedout') || lower.includes('timeout') || lower.includes('таймаут') || lower.includes('econnrefused')) {
+  if (lower.includes('context deadline exceeded') || lower.includes('etimedout') || lower.includes('timeout') || lower.includes('таймаут') || lower.includes('econnrefused')) {
     return 'Сервер не ответил вовремя. Проверьте интернет, выберите другой Clean IP или включите обход DPI (TLS Fragment).';
   }
   if (lower.includes('tls') || lower.includes('handshake') || lower.includes('certificate')) {

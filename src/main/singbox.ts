@@ -6,6 +6,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { BuilderState, DnsUpstream, TlsFragmentMode, UtlsFingerprint } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
+import type { ElevatedTunProcess } from './elevatedTun';
 
 function runtimeBootstrapConfig(): BootstrapConfig {
   const server = process.env.BOOTSTRAP_SERVER?.trim();
@@ -311,6 +312,17 @@ export function buildPersonalSingboxConfig(
   if (useRemoteRuleSets && adBlockEnabled) {
     rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
   }
+  const customDirectApps = Array.isArray(state.directApps)
+    ? state.directApps.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
+    : [];
+  const directProcessNames = customDirectApps.filter((a) => !a.includes('/') && !a.includes('\\'));
+  const directProcessPaths = customDirectApps.filter((a) => a.includes('/') || a.includes('\\'));
+  if (directProcessNames.length > 0) {
+    rules.push({ process_name: directProcessNames, action: 'route', outbound: 'direct' });
+  }
+  if (directProcessPaths.length > 0) {
+    rules.push({ process_path: directProcessPaths, action: 'route', outbound: 'direct' });
+  }
   rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
   const directSuffixes = Array.from(
     new Set([
@@ -354,7 +366,8 @@ export function buildPersonalSingboxConfig(
     const tunInbound: Record<string, unknown> = {
       type: 'tun',
       tag: 'tun-in',
-      address: ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+      interface_name: 'vpnb-tun',
+      address: ['172.29.42.1/30', 'fdfe:dcba:9876:42::1/126'],
       auto_route: true,
       strict_route: true,
     };
@@ -374,7 +387,7 @@ export function buildPersonalSingboxConfig(
         tag: 'auto',
         outbounds: tags,
         url: 'https://www.gstatic.com/generate_204',
-        interval: '3m',
+        interval: '1m',
         tolerance: 50,
       },
       ...vlessOutbounds,
@@ -454,7 +467,7 @@ export function buildTelegramSocksConfig(
         tag: 'auto',
         outbounds: tags,
         url: 'https://www.gstatic.com/generate_204',
-        interval: '3m',
+        interval: '1m',
         tolerance: 50,
       },
       ...vlessOutbounds,
@@ -473,6 +486,7 @@ export function buildTelegramSocksConfig(
 
 class SingboxProcess {
   private proc: ChildProcess | null = null;
+  private elevatedProc: ElevatedTunProcess | null = null;
   private generation = 0;
   private readonly stoppedChildren = new WeakSet<ChildProcess>();
   public port: number | null = null;
@@ -484,6 +498,7 @@ class SingboxProcess {
   ) {}
 
   get isRunning(): boolean {
+    if (this.elevatedProc?.isRunning) return true;
     return this.proc !== null && !this.proc.killed && this.proc.exitCode === null && this.proc.signalCode === null;
   }
 
@@ -709,11 +724,78 @@ class SingboxProcess {
     return port;
   }
 
+  async startElevated(
+    config: Record<string, unknown>,
+    port: number,
+    killSwitchIps: string[] = []
+  ): Promise<number> {
+    const myGen = ++this.generation;
+    const prevChild = this.proc;
+    const prevElev = this.elevatedProc;
+    this.proc = null;
+    this.elevatedProc = null;
+    this.port = null;
+    if (prevChild) await this.terminateChild(prevChild);
+    if (prevElev) await prevElev.stop();
+    if (myGen !== this.generation) {
+      throw new StartCancelledError(this.name);
+    }
+
+    const binPath = getSingboxBinaryPath();
+    if (!fs.existsSync(binPath)) {
+      throw new Error(
+        `Не найден бинарник sing-box: ${binPath}. Выполните "node scripts/fetch-singbox.mjs".`
+      );
+    }
+
+    const { ElevatedTunProcess } = await import('./elevatedTun');
+    const helper = new ElevatedTunProcess();
+    this.elevatedProc = helper;
+    try {
+      const startedPort = await helper.start({
+        binPath,
+        config,
+        listenPort: port,
+        killSwitchIps,
+        onLog: this.onLog,
+        onUnexpectedExit: (code) => {
+          if (this.elevatedProc === helper) {
+            this.elevatedProc = null;
+            this.port = null;
+            this.onUnexpectedExit?.(this.name, code, null);
+          }
+        },
+        waitForListener: (p, running) => waitForListener(p, () => myGen === this.generation && running()),
+      });
+      if (myGen !== this.generation) {
+        await helper.stop();
+        if (this.elevatedProc === helper) {
+          this.elevatedProc = null;
+          this.port = null;
+        }
+        throw new StartCancelledError(this.name);
+      }
+      this.port = startedPort;
+      return startedPort;
+    } catch (err) {
+      if (this.elevatedProc === helper) {
+        this.elevatedProc = null;
+        this.port = null;
+      }
+      throw err;
+    }
+  }
+
   async stop(): Promise<void> {
     this.generation++;
     const child = this.proc;
+    const elev = this.elevatedProc;
     this.proc = null;
+    this.elevatedProc = null;
     this.port = null;
+    if (elev) {
+      await elev.stop();
+    }
     if (!child) {
       return;
     }
@@ -765,7 +847,31 @@ export class SingboxManager {
     await this.bootstrap.stop();
   }
 
-  async startPersonal(state: BuilderState, preferredPort?: number): Promise<number> {
+  supportsElevatedTunHelper(): boolean {
+    return process.platform === 'win32';
+  }
+
+  async startPersonal(
+    state: BuilderState,
+    preferredPort?: number,
+    opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
+  ): Promise<number> {
+    if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
+      const port = await getFreePort();
+      const clashPort = await getFreePort();
+      const clashSecret = crypto.randomBytes(32).toString('hex');
+      const cfg = buildPersonalSingboxConfig(port, state, { port: clashPort, secret: clashSecret });
+      try {
+        const startedPort = await this.personal.startElevated(cfg, port, opts.killSwitchIps || []);
+        this.personalClashPort = clashPort;
+        this.personalClashSecret = clashSecret;
+        return startedPort;
+      } catch (err) {
+        this.personalClashPort = null;
+        this.personalClashSecret = null;
+        throw err;
+      }
+    }
     const hasValidPreferred =
       typeof preferredPort === 'number' &&
       Number.isInteger(preferredPort) &&

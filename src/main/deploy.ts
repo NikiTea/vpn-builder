@@ -85,6 +85,12 @@ function generatePadding(): string {
 }
 
 export function getRawWorkerPath(): string {
+  try {
+    const override = path.join(app.getPath('userData'), 'raw-worker.override.js');
+    if (fs.existsSync(override)) return override;
+  } catch {
+    // Fallback to bundled raw-worker.js
+  }
   if (app.isPackaged) {
     return path.join(process.resourcesPath, 'raw-worker.js');
   }

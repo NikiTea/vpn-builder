@@ -1,7 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppLogEvent,
+  BpbUpgradeResult,
   BuilderState,
+  DiagnosticBundleResult,
   GcoreNodeTestResult,
   ProxyStatus,
   ProfileSummary,
@@ -11,6 +13,7 @@ import type {
   SpeedTestResult,
   SubTestResult,
   TrafficStats,
+  UpdateDownloadResult,
   UpdateInfo,
 } from '../shared/types';
 
@@ -22,6 +25,7 @@ export interface InitResponse {
   browserName: string;
   profiles: ProfileSummary[];
   activeProfileId: string;
+  elevated?: boolean;
 }
 
 const api = {
@@ -72,6 +76,7 @@ const api = {
     adBlock?: boolean;
     splitMode?: 'all' | 'foreign';
     directDomains?: string[];
+    directApps?: string[];
     connectionMode?: 'proxy' | 'tun';
   }): Promise<BuilderState> => ipcRenderer.invoke('security:update-settings', patch),
   rotateProfileKeys: (): Promise<{ ok: boolean; state?: BuilderState; error?: string }> =>
@@ -84,7 +89,7 @@ const api = {
     passphrase: string
   ): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> =>
     ipcRenderer.invoke('security:import-portable-backup', passphrase),
-  startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
+  startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus; state?: BuilderState }> =>
     ipcRenderer.invoke('myvpn:start'),
   stopMyVpn: (): Promise<ProxyStatus> => ipcRenderer.invoke('myvpn:stop'),
   startTgProxy: (
@@ -95,6 +100,12 @@ const api = {
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('app:readClipboard'),
   checkUpdates: (): Promise<UpdateInfo> => ipcRenderer.invoke('updates:check'),
+  downloadUpdate: (): Promise<UpdateDownloadResult> => ipcRenderer.invoke('updates:download'),
+  upgradeBpbWorker: (): Promise<BpbUpgradeResult> => ipcRenderer.invoke('bpb:upgrade'),
+  pickDirectApp: (): Promise<{ ok: boolean; canceled?: boolean; name?: string; filePath?: string }> =>
+    ipcRenderer.invoke('apps:pick'),
+  exportDiagnostics: (): Promise<DiagnosticBundleResult> => ipcRenderer.invoke('diagnostics:export'),
+  relaunchElevated: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('app:relaunchElevated'),
   runLeakTest: (): Promise<LeakTestReport> => ipcRenderer.invoke('net:leak-test'),
   runSpeedTest: (options: SpeedTestOptions): Promise<SpeedTestResult> => ipcRenderer.invoke('net:speed-test', options),
   cancelSpeedTest: (): Promise<boolean> => ipcRenderer.invoke('net:speed-test-cancel'),

@@ -11,6 +11,7 @@ import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
 import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription } from './MyVpn';
 import { VpnSettings } from './VpnSettings';
+import { resolveLocale, resolveTheme } from './lib/i18n';
 import { ConsoleDrawer } from './ConsoleDrawer';
 import ElectricLogo, { VPN_LOGO_SVG } from './components/ElectricLogo';
 import GradientWaves from './components/GradientWaves';
@@ -182,6 +183,8 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [upgradingBpb, setUpgradingBpb] = useState(false);
   const [traffic, setTraffic] = useState<TrafficStats | null>(null);
   const [leakReport, setLeakReport] = useState<LeakTestReport | null>(null);
   const [checkingLeak, setCheckingLeak] = useState(false);
@@ -195,6 +198,8 @@ export default function App() {
   const [selectedScanIps, setSelectedScanIps] = useState<Set<string>>(new Set());
   const [scanSkipped, setScanSkipped] = useState(0);
   const [directDomainsText, setDirectDomainsText] = useState('');
+  const [directAppsText, setDirectAppsText] = useState('');
+  const [isElevated, setIsElevated] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimer = React.useRef<number | undefined>(undefined);
   const [action, setAction] = useState('');
@@ -294,6 +299,8 @@ export default function App() {
       setGcoreInput(init.state.pendingGcoreDomain || init.state.gcoreDomain || '');
       setTgLan(Boolean(init.state.tgProxyLan));
       setDirectDomainsText((init.state.directDomains || []).join('\n'));
+      setDirectAppsText((init.state.directApps || []).join('\n'));
+      setIsElevated(init.elevated !== false);
 
       const resume: WizardStep = isVpnReady(init.state) ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
       setStep(resume);
@@ -834,6 +841,26 @@ export default function App() {
     }
   };
 
+  const handleRelaunchElevated = async () => {
+    setAction('elevate');
+    setBanner(null);
+    setBusy(true);
+    try {
+      const res = await window.vpnApi.relaunchElevated();
+      if (!res.ok) {
+        setBanner({
+          type: res.canceled ? 'info' : 'err',
+          text: res.error || 'Не удалось перезапустить с правами администратора.',
+        });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setAction('');
+      setBusy(false);
+    }
+  };
+
   const handleToggleMyVpn = async () => {
     setAction('vpn');
     setBanner(null);
@@ -846,6 +873,9 @@ export default function App() {
       } else {
         const res = await window.vpnApi.startMyVpn();
         setStatus(res.status);
+        if (res.state) {
+          setState(res.state);
+        }
         if (!res.ok) {
           setBanner({ type: 'err', text: res.error || 'Не удалось запустить VPN' });
         }
@@ -891,6 +921,94 @@ export default function App() {
     } finally {
       setAction('');
       setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const theme = resolveTheme(state?.theme || 'dark');
+    document.documentElement.dataset.theme = theme;
+    const loc = resolveLocale(state?.language || 'auto');
+    document.documentElement.lang = loc;
+  }, [state?.theme, state?.language]);
+
+  useEffect(() => {
+    if (!banner || (banner.type !== 'ok' && banner.type !== 'info')) return;
+    const timer = window.setTimeout(() => {
+      setBanner((prev) => (prev === banner ? null : prev));
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [banner]);
+
+  const handleDownloadUpdate = async () => {
+    if (downloadingUpdate) return;
+    setDownloadingUpdate(true);
+    try {
+      const res = await window.vpnApi.downloadUpdate();
+      if (res.ok) {
+        toast.success(
+          res.sha256Verified
+            ? 'Обновление скачано и проверено (SHA-256)'
+            : 'Обновление скачано'
+        );
+      } else {
+        setBanner({ type: 'err', text: res.error || 'Не удалось скачать обновление.' });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const handleUpgradeBpb = async () => {
+    if (upgradingBpb) return;
+    setUpgradingBpb(true);
+    try {
+      const res = await window.vpnApi.upgradeBpbWorker();
+      if (res.ok) {
+        toast.success(`BPB Worker обновлён до ${res.version || 'последней версии'}`);
+      } else {
+        setBanner({
+          type: 'err',
+          text: res.rolledBack
+            ? `Ошибка обновления BPB (выполнен откат): ${res.error}`
+            : res.error || 'Не удалось обновить BPB Worker.',
+        });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setUpgradingBpb(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    try {
+      const res = await window.vpnApi.exportDiagnostics();
+      if (res.ok) {
+        toast.success('Диагностический бандл сохранён');
+      } else if (!res.canceled && res.error) {
+        setBanner({ type: 'err', text: res.error });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    }
+  };
+
+  const handlePickDirectApp = async () => {
+    try {
+      const res = await window.vpnApi.pickDirectApp();
+      if (res.ok && res.name) {
+        setDirectAppsText((prev) => {
+          const lines = prev.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+          if (!lines.some((l) => l.toLowerCase() === res.name!.toLowerCase())) {
+            lines.push(res.name!);
+          }
+          return lines.join('\n');
+        });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
     }
   };
 
@@ -1161,9 +1279,18 @@ export default function App() {
               </details>
             )}
             <div className="row-wrap">
-              {updateInfo.releaseUrl && (
+              {updateInfo.downloadAsset && (
                 <button
                   className="sm primary"
+                  disabled={downloadingUpdate}
+                  onClick={() => void handleDownloadUpdate()}
+                >
+                  {downloadingUpdate ? 'Скачиваем…' : 'Скачать и установить'}
+                </button>
+              )}
+              {updateInfo.releaseUrl && (
+                <button
+                  className={updateInfo.downloadAsset ? 'sm' : 'sm primary'}
                   onClick={() => {
                     void window.vpnApi.openExternal(updateInfo.releaseUrl!).catch(() => {});
                   }}
@@ -1206,6 +1333,11 @@ export default function App() {
           transition={MOTION_TAB}
         >
         {step === 1 && <div className="panel">
+          <div className="ds-callout-info" role="note" style={{ marginBottom: 14 }}>
+            <span>
+              Приложение поддерживает режим <strong>TUN + Kill Switch</strong> (весь трафик ОС) и обычный <strong>Proxy</strong>. В режиме TUN при включении VPN Windows один раз запросит права администратора только для сетевого туннеля — все ваши профили и настройки остаются в вашей учётной записи.
+            </span>
+          </div>
           <div className="hero">
             <div className="wizard-card-top">
               <div className="eyebrow">Шаг 1 из 4</div>
@@ -1431,7 +1563,12 @@ export default function App() {
               >
                 <div className="vpn-overview" data-desktop="">
                   <VpnConnection ready={vpnReady} noNodes={noNodes} status={status} busy={busy}
-                    toggling={busy && action === 'vpn'} traffic={traffic} onToggle={() => void handleToggleMyVpn()} />
+                    toggling={busy && action === 'vpn'} traffic={traffic}
+                    connectionMode={state?.connectionMode || 'proxy'}
+                    elevated={isElevated}
+                    onChangeMode={(mode) => void handleSecuritySetting({ connectionMode: mode })}
+                    onRelaunchElevated={() => void handleRelaunchElevated()}
+                    onToggle={() => void handleToggleMyVpn()} />
                   <VpnSubscription url={subUrl} qr={subscriptionQr?.url === subUrl ? subscriptionQr.data : null}
                     copied={copiedKey === 'sub'} onCopy={() => void copy('sub', subUrl)} />
                   <VpnDiagnostics ready={vpnReady} busy={busy} checking={busy && action === 'diagnose'}
@@ -1559,6 +1696,10 @@ export default function App() {
                 selectedScanIps={selectedScanIps}
                 scanSkipped={scanSkipped}
                 directDomainsText={directDomainsText}
+                directAppsText={directAppsText}
+                downloadingUpdate={downloadingUpdate}
+                upgradingBpb={upgradingBpb}
+                elevated={isElevated}
                 onCopy={(key, val) => void copy(key, val)}
                 onUpdateStateField={(patch) => {
                   void window.vpnApi
@@ -1580,7 +1721,13 @@ export default function App() {
                 onBackup={() => void handleBackup()}
                 onRestore={() => void handleRestore()}
                 onCheckUpdates={() => void handleCheckUpdates()}
+                onDownloadUpdate={() => void handleDownloadUpdate()}
+                onUpgradeBpb={() => void handleUpgradeBpb()}
+                onExportDiagnostics={() => void handleExportDiagnostics()}
+                onPickDirectApp={() => void handlePickDirectApp()}
+                onRelaunchElevated={() => void handleRelaunchElevated()}
                 onSetDirectDomainsText={setDirectDomainsText}
+                onSetDirectAppsText={setDirectAppsText}
                 onRunNodePing={() => void handleRunDiagnostics(false)}
                 onRedeployWithIps={() => void handleRedeployWithIps()}
                 onSetNewIp={(val) => {

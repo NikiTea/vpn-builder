@@ -1,33 +1,31 @@
 # Roadmap
 
-## Implemented in 1.2.0 candidate
+## Implemented (up to v1.3.2)
 
 - [x] Resume wizard and pending Gcore deployment
-- [x] Local state encryption with safeStorage where available
-- [x] Encrypted local backup and restore
+- [x] Local state encryption with async Electron `safeStorage` where available
+- [x] Encrypted local backup/restore & portable password-encrypted `.vpnbak` (`scrypt` + `AES-256-GCM`)
+- [x] Multi-profile management with isolated OAuth and one active local VPN
 - [x] Bounded process reconnect and optional system proxy retention
-- [x] Proxy connectivity diagnostic and listener readiness
-- [x] Sandboxed renderer and basic IPC validation
-- [x] Pinned component versions and download digest verification
-- [x] CI and dependency update configuration
-- [x] English overview, changelog, security documentation
-- [x] Preserve existing Linux builds, Gcore API, QR and Telegram proxy
+- [x] Automatic Gcore Clean-IP failover on degradation (`403`/`502`/`503`/`EOF`)
+- [x] Optional automatic profile failover when the active profile cannot recover
+- [x] Proxy connectivity diagnostic, listener readiness, Leak Test, Speedtest, Clean IP Scanner
+- [x] DoH DNS (`cloudflare`/`quad9`/`adguard`), strict TLS 1.3, uTLS fingerprint, TLS Fragment, AdBlock (`rule_set`)
+- [x] Split tunneling by domain **and** by application (`directApps` process name/path)
+- [x] TUN mode (`strict_route`) + opt-in OS Firewall Kill Switch (`netsh`/`pfctl`/`nft`)
+- [x] One-click update download & SHA-256 verification (`updates.ts`)
+- [x] One-click BPB Worker upgrade with automatic backup & rollback (`bpbUpdate.ts`)
+- [x] Redacted diagnostic bundle ZIP export (`diagnostics.ts`)
+- [x] System tray with live status/IP/traffic tooltip, global toggle hotkey (`CommandOrControl+Shift+V`) and native OS notifications
+- [x] RU/EN interface language with device auto-detection (`auto`/`ru`/`en`) and light/dark/system themes
+- [x] Sandboxed renderer, strict IPC validation, CSP hardening, log redaction
+- [x] Pinned component versions and SHA-256 download digest verification
+- [x] Cross-platform CI builds (Windows, macOS, Linux) and GitHub Releases
 
-## Requires real-platform or external-service integration
+## Remaining / Optional
 
-- [ ] TUN mode and true Windows WFP/macOS/Linux firewall kill switch, including IPv6, DNS, crash, sleep, boot, recovery and local LAN tests
-- [ ] Full split tunneling by application
-- [ ] Short-lived bootstrap token issuer, revocation and individual credentials
-- [ ] Wrangler OAuth vault integration with safeStorage and safe refresh lifecycle
-- [ ] Versioned BPB upgrades and tested remote deployment rollback; validate upstream's supported deployment method
-- [ ] Multi-profile management and portable password-encrypted backups
-- [ ] Tray and native connection notifications
-- [ ] Accurate bandwidth measurements, full localization and light theme
-- [ ] Code signing/notarization (requires maintainer credentials) and signed updates
-- [ ] Full OS integration tests and live provider deployment test
-
-## Implemented in 1.2.1 candidate
-
-- Multiple local profiles with isolated OAuth and one active local VPN.
-- Original CSS and compact settings.
-- Remaining: selecting among multiple accounts within a single OAuth identity, live integration testing and profile management improvements.
+- [ ] Code signing / notarization — skipped because OV/EV and Apple Developer ID certificates are paid (free OSS option: SignPath Foundation)
+- [ ] Wrangler OAuth vault integration inside `safeStorage`
+- [ ] Selecting among multiple Cloudflare accounts within a single OAuth login
+- [ ] External subscription export presets (v2rayNG / Shadowrocket / Happ / Clash Meta)
+- [ ] Live end-to-end OS integration tests across Windows WFP, macOS pf and Linux nftables

@@ -123,13 +123,21 @@ export function createInitialState(): BuilderState {
     dnsUpstream: 'cloudflare',
     strictTls13: true,
     utlsFingerprint: 'chrome',
-    tlsFragment: 'off',
-    adBlock: false,
+    tlsFragment: 'record',
+    adBlock: true,
     splitMode: 'all',
     directDomains: [],
     connectionMode: 'proxy',
     minimizeToTray: true,
     autoStart: false,
+    directApps: [],
+    autoFailoverIp: true,
+    autoFailoverProfile: false,
+    killSwitch: false,
+    notifications: true,
+    hotkey: 'CommandOrControl+Shift+V',
+    language: 'auto',
+    theme: 'dark',
   };
 }
 
@@ -216,6 +224,14 @@ const ALLOWED_STATE_KEYS = new Set<string>([
   'lastUpdateCheck',
   'minimizeToTray',
   'autoStart',
+  'directApps',
+  'autoFailoverIp',
+  'autoFailoverProfile',
+  'killSwitch',
+  'notifications',
+  'hotkey',
+  'language',
+  'theme',
   'nameServers',
   ...OPTIONAL_STRING_FIELDS,
 ]);
@@ -225,7 +241,26 @@ const VALID_UTLS_FINGERPRINTS = new Set(['chrome', 'firefox', 'safari', 'randomi
 const VALID_TLS_FRAGMENTS = new Set(['off', 'fragment', 'record']);
 const VALID_SPLIT_MODES = new Set(['all', 'foreign']);
 const VALID_CONNECTION_MODES = new Set(['proxy', 'tun']);
+const VALID_LANGUAGES = new Set(['auto', 'ru', 'en']);
+const VALID_THEMES = new Set(['dark', 'light', 'system']);
 const DIRECT_DOMAIN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+export function normalizeDirectApps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().replace(/[\r\n\0]+/g, '');
+    if (!cleaned || cleaned.length > 260) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 100) break;
+  }
+  return out;
+}
 
 export function normalizeDirectDomains(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -278,7 +313,18 @@ function normalizeBuilderState(
   };
 
   const pickBoolean = (
-    key: 'autoReconnect' | 'protectSystemProxy' | 'tgProxyLan' | 'strictTls13' | 'adBlock' | 'minimizeToTray' | 'autoStart'
+    key:
+      | 'autoReconnect'
+      | 'protectSystemProxy'
+      | 'tgProxyLan'
+      | 'strictTls13'
+      | 'adBlock'
+      | 'minimizeToTray'
+      | 'autoStart'
+      | 'autoFailoverIp'
+      | 'autoFailoverProfile'
+      | 'killSwitch'
+      | 'notifications'
   ): boolean => {
     const val = hasOwn(raw, key) ? raw[key] : undefined;
     if (typeof val === 'boolean') return val;
@@ -318,6 +364,22 @@ function normalizeBuilderState(
   const normalizedDirect = normalizeDirectDomains(rawDirect);
   if (!Array.isArray(rawDirect) || normalizedDirect.length !== rawDirect.length) migrated = true;
 
+  const rawDirectApps = hasOwn(raw, 'directApps') ? raw.directApps : undefined;
+  const normalizedDirectApps = normalizeDirectApps(rawDirectApps);
+  if (!Array.isArray(rawDirectApps) || normalizedDirectApps.length !== rawDirectApps.length) migrated = true;
+
+  const rawLanguage = hasOwn(raw, 'language') ? raw.language : undefined;
+  const validLanguage = typeof rawLanguage === 'string' && VALID_LANGUAGES.has(rawLanguage);
+  if (!validLanguage) migrated = true;
+
+  const rawTheme = hasOwn(raw, 'theme') ? raw.theme : undefined;
+  const validTheme = typeof rawTheme === 'string' && VALID_THEMES.has(rawTheme);
+  if (!validTheme) migrated = true;
+
+  const rawHotkey = hasOwn(raw, 'hotkey') ? raw.hotkey : undefined;
+  const validHotkey = typeof rawHotkey === 'string' && rawHotkey.length <= 64 && !/[\r\n\0]/.test(rawHotkey);
+  if (!validHotkey) migrated = true;
+
   const state: BuilderState = {
     projectName: pickRequiredString('projectName'),
     vlUUID: pickRequiredString('vlUUID'),
@@ -340,6 +402,14 @@ function normalizeBuilderState(
     connectionMode: validConnMode ? (rawConnMode as BuilderState['connectionMode']) : initial.connectionMode,
     minimizeToTray: pickBoolean('minimizeToTray'),
     autoStart: pickBoolean('autoStart'),
+    directApps: Array.isArray(rawDirectApps) ? normalizedDirectApps : initial.directApps,
+    autoFailoverIp: pickBoolean('autoFailoverIp'),
+    autoFailoverProfile: pickBoolean('autoFailoverProfile'),
+    killSwitch: pickBoolean('killSwitch'),
+    notifications: pickBoolean('notifications'),
+    hotkey: validHotkey ? rawHotkey.trim() : initial.hotkey,
+    language: validLanguage ? (rawLanguage as BuilderState['language']) : initial.language,
+    theme: validTheme ? (rawTheme as BuilderState['theme']) : initial.theme,
   };
 
   if (hasOwn(raw, 'lastUpdateCheck') && raw.lastUpdateCheck !== undefined) {

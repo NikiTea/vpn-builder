@@ -33,10 +33,26 @@ interface ConnectionProps {
   busy: boolean;
   toggling: boolean;
   traffic?: TrafficStats | null;
+  connectionMode?: 'proxy' | 'tun';
+  elevated?: boolean;
+  onChangeMode?: (mode: 'proxy' | 'tun') => void;
+  onRelaunchElevated?: () => void;
   onToggle: () => void;
 }
 
-export function VpnConnection({ ready, noNodes, status, busy, toggling, traffic, onToggle }: ConnectionProps) {
+export function VpnConnection({
+  ready,
+  noNodes,
+  status,
+  busy,
+  toggling,
+  traffic,
+  connectionMode = 'proxy',
+  elevated = true,
+  onChangeMode,
+  onRelaunchElevated,
+  onToggle,
+}: ConnectionProps) {
   const { myVpnRunning, reconnecting, proxyProtectionActive, systemProxyEnabled, myVpnPort, tunActive } = status ?? {};
   const canStop = Boolean(myVpnRunning || reconnecting || systemProxyEnabled || proxyProtectionActive);
   const connection = reconnecting
@@ -101,6 +117,41 @@ export function VpnConnection({ ready, noNodes, status, busy, toggling, traffic,
       </AnimatePresence>
       {!ready && <p className="warn">Завершите настройку Cloudflare и Gcore в мастере.</p>}
       {ready && noNodes && <p className="warn">Для запуска добавьте IP-адрес Gcore в разделе «Настройки и IP».</p>}
+      {onChangeMode && (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <div className="ds-segmented" role="radiogroup" aria-label="Режим подключения VPN">
+            {(
+              [
+                { id: 'proxy', label: 'Proxy (прокси)' },
+                { id: 'tun', label: 'TUN + Kill Switch' },
+              ] as const
+            ).map((m) => {
+              const active = connectionMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={busy || canStop}
+                  className={`ds-segmented-item ${active ? 'is-active' : ''}`}
+                  onClick={() => onChangeMode(m.id)}
+                >
+                  {active && <span className="ds-segmented-bg" />}
+                  <span className="ds-segmented-label">{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.4 }}>
+            {connectionMode === 'tun'
+              ? elevated
+                ? 'TUN: перехватывает весь трафик ОС (игры, терминал, Discord, UDP) и защищает от утечек через Kill Switch.'
+                : 'TUN: перехватывает весь трафик ОС (игры, терминал, Discord, UDP) и защищает от утечек. При нажатии «Запустить мой VPN» Windows один раз запросит пароль администратора — ваши профили и настройки останутся на месте.'
+              : 'Proxy: подходит для браузеров и большинства программ без прав администратора. Не перехватывает системный UDP и игры.'}
+          </p>
+        </div>
+      )}
       <div className="row-wrap">
         <motion.button
           className={canStop ? 'danger' : 'primary'}

@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import path from 'node:path';
 import tls from 'node:tls';
-import type { UpdateInfo, UpdateSeverity } from '../shared/types';
+import type { UpdateAssetInfo, UpdateDownloadResult, UpdateInfo, UpdateSeverity } from '../shared/types';
 
 export const DEFAULT_REPO_SLUG = 'NikiTea/vpn-builder';
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -118,11 +121,70 @@ function isAllowedGithubUrl(rawUrl: string): boolean {
   }
 }
 
+export function parseSha256Map(rawText?: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (typeof rawText !== 'string' || !rawText.trim()) return map;
+  for (const rawLine of rawText.replace(/\r\n?/g, '\n').split('\n')) {
+    const match = rawLine.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+    if (match) {
+      map.set(match[2].trim().toLowerCase(), match[1].toLowerCase());
+    }
+  }
+  return map;
+}
+
+export function selectAssetForPlatform(
+  assets: unknown,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  sha256Text?: string
+): UpdateAssetInfo | undefined {
+  if (!Array.isArray(assets)) return undefined;
+  const shaMap = parseSha256Map(sha256Text);
+  const candidates = assets
+    .filter(
+      (a): a is { name: string; browser_download_url: string; size?: number } =>
+        Boolean(a) &&
+        typeof a === 'object' &&
+        typeof (a as Record<string, unknown>).name === 'string' &&
+        typeof (a as Record<string, unknown>).browser_download_url === 'string' &&
+        isAllowedGithubUrl((a as Record<string, unknown>).browser_download_url as string)
+    )
+    .map((a) => ({
+      name: a.name,
+      url: a.browser_download_url,
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+    }));
+
+  const pick = (re: RegExp) => candidates.find((c) => re.test(c.name));
+  let chosen: { name: string; url: string; size: number } | undefined;
+  if (platform === 'win32') {
+    chosen = pick(/Setup.*\.exe$/i) || pick(/Portable.*\.exe$/i) || pick(/\.exe$/i);
+  } else if (platform === 'darwin') {
+    chosen =
+      arch === 'arm64'
+        ? pick(/arm64.*\.dmg$/i) || pick(/\.dmg$/i)
+        : pick(/(x64|intel|amd64).*\.dmg$/i) || pick(/\.dmg$/i);
+  } else if (platform === 'linux') {
+    chosen =
+      arch === 'arm64'
+        ? pick(/(arm64|aarch64).*\.AppImage$/i) || pick(/\.AppImage$/i)
+        : pick(/(x86_64|amd64|x64).*\.AppImage$/i) || pick(/\.AppImage$/i);
+  }
+  if (!chosen) return undefined;
+  return {
+    ...chosen,
+    sha256: shaMap.get(chosen.name.toLowerCase()),
+  };
+}
+
 export function parseReleasePayload(
   raw: unknown,
   currentVersion: string,
   sha256Text?: string,
-  checkedAt = Date.now()
+  checkedAt = Date.now(),
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
 ): UpdateInfo {
   const safeCurrent = normalizeVersion(currentVersion || '0.0.0');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -156,6 +218,7 @@ export function parseReleasePayload(
     typeof obj.html_url === 'string' && isAllowedGithubUrl(obj.html_url) ? obj.html_url : undefined;
   const updateAvailable = compareSemver(latestVersion, safeCurrent) > 0;
   const sha256Summary = sha256Text ? extractSha256Summary(sha256Text) : '';
+  const downloadAsset = selectAssetForPlatform(obj.assets, platform, arch, sha256Text);
 
   return {
     ok: true,
@@ -167,6 +230,7 @@ export function parseReleasePayload(
     changelog,
     releaseUrl: htmlUrl,
     sha256Summary: sha256Summary || undefined,
+    downloadAsset,
     checkedAt,
   };
 }
@@ -443,6 +507,169 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
       severity: 'normal',
       checkedAt,
       error: err instanceof Error ? err.message : 'Не удалось проверить обновления.',
+    };
+  }
+}
+
+const MAX_UPDATE_BYTES = 450 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 180_000;
+
+function downloadBinaryOnce(
+  urlStr: string,
+  destPath: string,
+  timeoutMs: number
+): Promise<{ status: number; location?: string; sha256?: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    let settled = false;
+    let out: fs.WriteStream | null = null;
+    const hash = crypto.createHash('sha256');
+    let total = 0;
+
+    const finish = (err: Error | null, res?: { status: number; location?: string; sha256?: string }) => {
+      if (settled) return;
+      settled = true;
+      if (out) {
+        try {
+          out.destroy();
+        } catch {
+          // ignore
+        }
+      }
+      if (err) {
+        fs.rmSync(destPath, { force: true });
+        reject(err);
+      } else {
+        resolve(res!);
+      }
+    };
+
+    const req = https.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'vpn-builder-updater',
+          Accept: 'application/octet-stream',
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
+          res.resume();
+          finish(null, { status, location: res.headers.location });
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finish(new Error(`Сервер вернул HTTP ${status} при скачивании обновления.`));
+          return;
+        }
+        out = fs.createWriteStream(destPath, { mode: 0o600 });
+        out.on('error', (err) => {
+          req.destroy();
+          finish(err);
+        });
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > MAX_UPDATE_BYTES) {
+            req.destroy();
+            res.destroy();
+            finish(new Error('Файл обновления превышает допустимый размер (450 МБ).'));
+            return;
+          }
+          hash.update(chunk);
+          if (out && !out.write(chunk)) {
+            res.pause();
+            out.once('drain', () => res.resume());
+          }
+        });
+        res.on('end', () => {
+          if (!out) {
+            finish(new Error('Ошибка записи файла обновления.'));
+            return;
+          }
+          const stream = out;
+          out = null;
+          stream.end(() => {
+            if (!settled) {
+              settled = true;
+              resolve({ status, sha256: hash.digest('hex') });
+            }
+          });
+        });
+        res.on('error', (err) => finish(err));
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('Таймаут скачивания обновления.'));
+    });
+    req.on('error', (err) => finish(err));
+    req.end();
+  });
+}
+
+export async function downloadAndVerifyUpdate(
+  asset: UpdateAssetInfo,
+  destDir: string,
+  maxRedirects = 5
+): Promise<UpdateDownloadResult> {
+  if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url)) {
+    return { ok: false, error: 'Недопустимый URL файла обновления.' };
+  }
+  const safeName = path.basename(asset.name || '').replace(/[^\w.\- ]+/g, '_');
+  if (!safeName || safeName === '.' || safeName === '..') {
+    return { ok: false, error: 'Некорректное имя файла обновления.' };
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  const tmpPath = path.join(destDir, `${safeName}.part`);
+  const finalPath = path.join(destDir, safeName);
+
+  try {
+    let current = asset.url;
+    let downloadedHash = '';
+    let gotFile = false;
+    for (let i = 0; i <= maxRedirects; i++) {
+      if (!isAllowedGithubUrl(current)) {
+        return { ok: false, error: 'Запрещённый адрес перенаправления при скачивании.' };
+      }
+      const res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+      if (res.status >= 300 && res.status < 400 && res.location) {
+        current = new URL(res.location, current).toString();
+        continue;
+      }
+      downloadedHash = res.sha256 || '';
+      gotFile = true;
+      break;
+    }
+    if (!gotFile) {
+      fs.rmSync(tmpPath, { force: true });
+      return { ok: false, error: 'Слишком много перенаправлений при скачивании обновления.' };
+    }
+    let sha256Verified = false;
+    if (asset.sha256 && /^[a-f0-9]{64}$/i.test(asset.sha256)) {
+      if (downloadedHash.toLowerCase() !== asset.sha256.toLowerCase()) {
+        fs.rmSync(tmpPath, { force: true });
+        return { ok: false, error: 'Контрольная сумма SHA-256 не совпала! Установка отменена.' };
+      }
+      sha256Verified = true;
+    }
+    fs.renameSync(tmpPath, finalPath);
+    if (process.platform === 'linux' && finalPath.toLowerCase().endsWith('.appimage')) {
+      try {
+        fs.chmodSync(finalPath, 0o755);
+      } catch {
+        // Best-effort
+      }
+    }
+    return { ok: true, filePath: finalPath, sha256Verified };
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Не удалось скачать обновление.',
     };
   }
 }

@@ -449,7 +449,10 @@ function createMainHarness({ bootstrapDelayMs = 0, personalFail = false } = {}) 
       },
       './systemProxy': { SystemProxyManager },
       './tray': { TrayController: class { init() {} update() {} destroy() {} } },
-      './updates': { UPDATE_CHECK_INTERVAL_MS: 21600000, checkForUpdates: async () => ({ ok: true, currentVersion: '1.2.2', updateAvailable: false, severity: 'normal', checkedAt: 0 }) },
+      './updates': { UPDATE_CHECK_INTERVAL_MS: 21600000, checkForUpdates: async () => ({ ok: true, currentVersion: '1.2.2', updateAvailable: false, severity: 'normal', checkedAt: 0 }), downloadAndVerifyUpdate: async () => ({ ok: false, error: 'stub' }) },
+      './killSwitch': { KillSwitchManager: class { constructor() { this.active = false; } async enable() { return false; } async disable() {} } },
+      './bpbUpdate': { upgradeBpbWorker: async () => ({ ok: true, version: 'v5.1.1' }) },
+      './diagnostics': { buildZipBuffer: () => Buffer.alloc(0) },
       './netTests': {
         TrafficMonitor: class { start() {} stop() {} getStats() { return { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: false }; } },
         runLeakTest: async () => ({ ok: true, checkedAt: 0, items: [] }),

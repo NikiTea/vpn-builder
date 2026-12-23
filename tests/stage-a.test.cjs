@@ -23,6 +23,7 @@ function loadTsModule(relPath, { mocks = {} } = {}) {
     require(id) {
       if (id in mocks) return mocks[id];
       if (id in defaults) return defaults[id];
+      if (id === 'node:crypto' || id === 'node:fs' || id === 'node:path') return require(id);
       throw new Error(`Missing mock for ${id} in ${relPath}`);
     },
     process,
