@@ -201,3 +201,116 @@ test('v1.3.2 elevatedTun: real PowerShell helper starts real sing-box via stdin 
   assert.equal(helper.isRunning, false);
   assert.equal(helper.hasActiveHelper, false);
 });
+
+test('installer auto-closes running app and preserves userData configs', () => {
+  const rootDir = path.join(__dirname, '..');
+  const nsh = fs.readFileSync(path.join(rootDir, 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customCheckAppRunning/);
+  assert.match(nsh, /taskkill\.exe.*\/IM "\$\{APP_EXECUTABLE_FILENAME\}" \/T/);
+  assert.match(nsh, /taskkill\.exe.*\/F \/IM "\$\{APP_EXECUTABLE_FILENAME\}" \/T/);
+  assert.match(nsh, /nsProcess::_KillProcess "\$\{APP_EXECUTABLE_FILENAME\}"/);
+  // Installer must never delete userData/AppData configs
+  assert.doesNotMatch(nsh, /RMDir.*\$APPDATA|Delete.*\$APPDATA/i);
+
+  const builderYml = fs.readFileSync(path.join(rootDir, 'electron-builder.yml'), 'utf8');
+  assert.match(builderYml, /deleteAppDataOnUninstall:\s*false/);
+
+  const mainSrc = fs.readFileSync(path.join(rootDir, 'src', 'main', 'index.ts'), 'utf8');
+  assert.match(mainSrc, /updates:download[\s\S]*?downloadAndVerifyUpdate\([^)]*proxyPort\)/);
+  assert.match(mainSrc, /updates:download[\s\S]*?isQuitting = true[\s\S]*?releaseSingleInstanceLock\(\)[\s\S]*?app\.quit\(\)/);
+});
+
+test('updates: downloadAndVerifyUpdate falls back to proxy on TLS socket disconnect', async () => {
+  const { EventEmitter } = require('node:events');
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  const payload = Buffer.from('mock-installer-binary');
+  const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
+
+  let directCalls = 0;
+  let proxyConnectCalls = 0;
+  let proxiedHttpsCalls = 0;
+
+  const mockHttps = {
+    request: (opts, cb) => {
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      req.destroy = () => {};
+      req.end = () => {
+        if (typeof opts.createConnection === 'function') {
+          proxiedHttpsCalls++;
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.headers = {};
+          res.complete = true;
+          res.resume = () => {};
+          res.pause = () => {};
+          res.destroy = () => {};
+          process.nextTick(() => {
+            cb(res);
+            res.emit('data', payload);
+            res.emit('end');
+          });
+        } else {
+          directCalls++;
+          process.nextTick(() => {
+            req.emit('error', new Error('Client network socket disconnected before secure TLS connection was established'));
+          });
+        }
+      };
+      return req;
+    },
+  };
+
+  const mockHttp = {
+    request: () => {
+      const req = new EventEmitter();
+      req.end = () => {
+        proxyConnectCalls++;
+        const fakeSock = new EventEmitter();
+        fakeSock.destroy = () => {};
+        process.nextTick(() => {
+          req.emit('connect', { statusCode: 200 }, fakeSock);
+        });
+      };
+      return req;
+    },
+  };
+
+  const mockTls = {
+    connect: () => {
+      const sock = new EventEmitter();
+      sock.destroy = () => {};
+      return sock;
+    },
+  };
+
+  const updates = loadTsModule('src/main/updates.ts', {
+    'node:https': mockHttps,
+    'node:http': mockHttp,
+    'node:tls': mockTls,
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vpnb-upd-'));
+  try {
+    const res = await updates.downloadAndVerifyUpdate(
+      {
+        name: 'VPN-Builder-Setup-1.3.4.exe',
+        url: 'https://github.com/NikiTea/vpn-builder/releases/download/v1.3.4/VPN-Builder-Setup-1.3.4.exe',
+        size: payload.length,
+        sha256: expectedSha,
+      },
+      tmpDir,
+      5,
+      10809
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.sha256Verified, true);
+    assert.equal(directCalls, 1);
+    assert.equal(proxyConnectCalls, 1);
+    assert.equal(proxiedHttpsCalls, 1);
+    assert.equal(fs.readFileSync(res.filePath).toString(), payload.toString());
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

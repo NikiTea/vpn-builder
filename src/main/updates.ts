@@ -482,13 +482,28 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
       if (sumsAsset) {
         const assetUrl = sumsAsset.browser_download_url as string;
         try {
-          const sumsRes = await fetchGithubUrl(
-            assetUrl,
-            options.proxyPort ?? null,
-            { 'User-Agent': headers['User-Agent'], Accept: 'text/plain' },
-            timeoutMs,
-            3
-          );
+          let sumsRes: HttpResult;
+          try {
+            sumsRes = await fetchGithubUrl(
+              assetUrl,
+              null,
+              { 'User-Agent': headers['User-Agent'], Accept: 'text/plain' },
+              timeoutMs,
+              3
+            );
+          } catch (directSumsErr) {
+            if (options.proxyPort) {
+              sumsRes = await fetchGithubUrl(
+                assetUrl,
+                options.proxyPort,
+                { 'User-Agent': headers['User-Agent'], Accept: 'text/plain' },
+                timeoutMs,
+                3
+              );
+            } else {
+              throw directSumsErr;
+            }
+          }
           if (sumsRes.status >= 200 && sumsRes.status < 300) {
             sha256Text = sumsRes.body;
           }
@@ -514,6 +529,90 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
 const MAX_UPDATE_BYTES = 450 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 
+function isValidProxyPort(port: number | null | undefined): port is number {
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function isTransientDownloadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /socket disconnected|TLS|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Таймаут|Соединение закрыто/i.test(
+    msg
+  );
+}
+
+function pipeBinaryResponse(
+  res: http.IncomingMessage,
+  destPath: string,
+  onAbort: () => void,
+  finish: (err: Error | null, value?: { status: number; location?: string; sha256?: string }) => void
+): void {
+  const status = res.statusCode ?? 0;
+  if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
+    res.resume();
+    finish(null, { status, location: res.headers.location });
+    return;
+  }
+  if (status < 200 || status >= 300) {
+    res.resume();
+    finish(new Error(`Сервер вернул HTTP ${status} при скачивании обновления.`));
+    return;
+  }
+  const hash = crypto.createHash('sha256');
+  let total = 0;
+  let out: fs.WriteStream | null = fs.createWriteStream(destPath, { mode: 0o600 });
+  const destroyOut = () => {
+    if (out) {
+      try {
+        out.destroy();
+      } catch {
+        // ignore
+      }
+      out = null;
+    }
+  };
+  out.on('error', (err) => {
+    destroyOut();
+    onAbort();
+    finish(err);
+  });
+  res.on('data', (chunk: Buffer) => {
+    total += chunk.length;
+    if (total > MAX_UPDATE_BYTES) {
+      destroyOut();
+      onAbort();
+      res.destroy();
+      finish(new Error('Файл обновления превышает допустимый размер (450 МБ).'));
+      return;
+    }
+    hash.update(chunk);
+    if (out && !out.write(chunk)) {
+      res.pause();
+      out.once('drain', () => res.resume());
+    }
+  });
+  res.on('end', () => {
+    if (!out) {
+      finish(new Error('Ошибка записи файла обновления.'));
+      return;
+    }
+    const stream = out;
+    out = null;
+    stream.end(() => {
+      finish(null, { status, sha256: hash.digest('hex') });
+    });
+  });
+  res.on('close', () => {
+    if (!res.complete) {
+      destroyOut();
+      finish(new Error('Соединение закрыто до завершения скачивания обновления.'));
+    }
+  });
+  res.on('error', (err) => {
+    destroyOut();
+    finish(err);
+  });
+}
+
 function downloadBinaryOnce(
   urlStr: string,
   destPath: string,
@@ -522,20 +621,10 @@ function downloadBinaryOnce(
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     let settled = false;
-    let out: fs.WriteStream | null = null;
-    const hash = crypto.createHash('sha256');
-    let total = 0;
 
     const finish = (err: Error | null, res?: { status: number; location?: string; sha256?: string }) => {
       if (settled) return;
       settled = true;
-      if (out) {
-        try {
-          out.destroy();
-        } catch {
-          // ignore
-        }
-      }
       if (err) {
         fs.rmSync(destPath, { force: true });
         reject(err);
@@ -556,51 +645,7 @@ function downloadBinaryOnce(
         },
       },
       (res) => {
-        const status = res.statusCode ?? 0;
-        if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
-          res.resume();
-          finish(null, { status, location: res.headers.location });
-          return;
-        }
-        if (status < 200 || status >= 300) {
-          res.resume();
-          finish(new Error(`Сервер вернул HTTP ${status} при скачивании обновления.`));
-          return;
-        }
-        out = fs.createWriteStream(destPath, { mode: 0o600 });
-        out.on('error', (err) => {
-          req.destroy();
-          finish(err);
-        });
-        res.on('data', (chunk: Buffer) => {
-          total += chunk.length;
-          if (total > MAX_UPDATE_BYTES) {
-            req.destroy();
-            res.destroy();
-            finish(new Error('Файл обновления превышает допустимый размер (450 МБ).'));
-            return;
-          }
-          hash.update(chunk);
-          if (out && !out.write(chunk)) {
-            res.pause();
-            out.once('drain', () => res.resume());
-          }
-        });
-        res.on('end', () => {
-          if (!out) {
-            finish(new Error('Ошибка записи файла обновления.'));
-            return;
-          }
-          const stream = out;
-          out = null;
-          stream.end(() => {
-            if (!settled) {
-              settled = true;
-              resolve({ status, sha256: hash.digest('hex') });
-            }
-          });
-        });
-        res.on('error', (err) => finish(err));
+        pipeBinaryResponse(res, destPath, () => req.destroy(), finish);
       }
     );
     req.setTimeout(timeoutMs, () => {
@@ -611,10 +656,92 @@ function downloadBinaryOnce(
   });
 }
 
+function downloadBinaryViaProxy(
+  urlStr: string,
+  proxyPort: number,
+  destPath: string,
+  timeoutMs: number
+): Promise<{ status: number; location?: string; sha256?: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const targetPort = parsed.port ? Number(parsed.port) : 443;
+    let settled = false;
+    let tlsSocket: tls.TLSSocket | null = null;
+    let req: http.ClientRequest | null = null;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (req) req.destroy();
+      if (tlsSocket) tlsSocket.destroy();
+    };
+
+    const finish = (err: Error | null, res?: { status: number; location?: string; sha256?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        cleanup();
+        fs.rmSync(destPath, { force: true });
+        reject(err);
+      } else {
+        resolve(res!);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error('Таймаут скачивания обновления через прокси.'));
+    }, timeoutMs);
+
+    const connectReq = http.request({
+      host: '127.0.0.1',
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${parsed.hostname}:${targetPort}`,
+    });
+
+    connectReq.on('error', (err) => finish(err));
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        finish(new Error(`Прокси отклонил CONNECT: HTTP ${res.statusCode ?? 0}`));
+        return;
+      }
+      tlsSocket = tls.connect({
+        socket,
+        servername: parsed.hostname,
+        rejectUnauthorized: true,
+      });
+      tlsSocket.on('error', (err) => finish(err));
+
+      req = https.request(
+        {
+          hostname: parsed.hostname,
+          port: targetPort,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: 'GET',
+          headers: {
+            'User-Agent': 'vpn-builder-updater',
+            Accept: 'application/octet-stream',
+            Connection: 'close',
+          },
+          createConnection: () => tlsSocket!,
+        },
+        (resp) => {
+          pipeBinaryResponse(resp, destPath, cleanup, finish);
+        }
+      );
+      req.on('error', (err) => finish(err));
+      req.end();
+    });
+    connectReq.end();
+  });
+}
+
 export async function downloadAndVerifyUpdate(
   asset: UpdateAssetInfo,
   destDir: string,
-  maxRedirects = 5
+  maxRedirects = 5,
+  proxyPort?: number | null
 ): Promise<UpdateDownloadResult> {
   if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url)) {
     return { ok: false, error: 'Недопустимый URL файла обновления.' };
@@ -631,11 +758,45 @@ export async function downloadAndVerifyUpdate(
     let current = asset.url;
     let downloadedHash = '';
     let gotFile = false;
+    let preferProxy = false;
     for (let i = 0; i <= maxRedirects; i++) {
       if (!isAllowedGithubUrl(current)) {
         return { ok: false, error: 'Запрещённый адрес перенаправления при скачивании.' };
       }
-      const res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+      let res: { status: number; location?: string; sha256?: string };
+      if (preferProxy && isValidProxyPort(proxyPort)) {
+        try {
+          res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+        } catch (proxyErr) {
+          if (isTransientDownloadError(proxyErr)) {
+            res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+          } else {
+            throw proxyErr;
+          }
+        }
+      } else {
+        try {
+          res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+        } catch (directErr) {
+          if (isValidProxyPort(proxyPort)) {
+            preferProxy = true;
+            try {
+              res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+            } catch (proxyErr) {
+              if (isTransientDownloadError(proxyErr)) {
+                res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+              } else {
+                throw proxyErr;
+              }
+            }
+          } else if (isTransientDownloadError(directErr)) {
+            await new Promise((r) => setTimeout(r, 800));
+            res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+          } else {
+            throw directErr;
+          }
+        }
+      }
       if (res.status >= 300 && res.status < 400 && res.location) {
         current = new URL(res.location, current).toString();
         continue;

@@ -563,7 +563,7 @@ async function attemptTunnelFailover(codeHint: string): Promise<void> {
       if (liveAlt) {
         const rest = state.nodes.filter(([ip]) => ip !== liveAlt.ip);
         const reordered: Array<[string, string]> = [[liveAlt.ip, liveAlt.name || liveAlt.ip], ...rest];
-        const updated = await updateState({ nodes: reordered });
+        const updated = await updateState({ nodes: reordered, selectedNodeTag: 'node-1' });
         syncLogSecrets(updated);
         personalHandshakeErrors = [];
         autoStopTriggered = false;
@@ -1728,8 +1728,9 @@ function registerIpcHandlers(): void {
       return { ok: false, error: info.error || 'Нет доступного файла обновления для вашей ОС.' };
     }
     const destDir = path.join(app.getPath('userData'), 'updates');
+    const proxyPort = singbox.personal.isRunning ? singbox.personal.port : singbox.bootstrap.port;
     emitLog('app', `Скачиваем обновление ${info.downloadAsset.name}…`, 'info');
-    const res = await downloadAndVerifyUpdate(info.downloadAsset, destDir);
+    const res = await downloadAndVerifyUpdate(info.downloadAsset, destDir, 5, proxyPort);
     if (!res.ok || !res.filePath) {
       emitLog('app', `Ошибка скачивания обновления: ${res.error}`, 'error');
       return res;
@@ -1750,6 +1751,23 @@ function registerIpcHandlers(): void {
       }
     } catch {
       shell.showItemInFolder(res.filePath);
+    }
+    if (launched && process.platform === 'win32' && res.filePath.toLowerCase().endsWith('.exe')) {
+      emitLog('app', 'Установщик запущен — закрываем VPN Builder для установки обновления…', 'info');
+      isQuitting = true;
+      try {
+        app.releaseSingleInstanceLock();
+      } catch {
+        // ignore
+      }
+      const quitTimer = setTimeout(() => {
+        app.quit();
+        const hardExitTimer = setTimeout(() => {
+          app.exit(0);
+        }, 4000);
+        hardExitTimer.unref?.();
+      }, 300);
+      quitTimer.unref?.();
     }
     return { ...res, launched };
   });

@@ -35,11 +35,17 @@ export function explainError(raw: string): string | null {
   if (/\b(403|503)\b/.test(lower)) {
     return 'Gcore или Cloudflare отклонил запрос. Убедитесь, что в Gcore отключён WAAP, включены WebSockets и настроен заголовок Host.';
   }
+  if (lower.includes('outbound/direct') && (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('context deadline exceeded'))) {
+    return 'Прямое соединение (в обход VPN) не ответило вовремя. Сам VPN-туннель при этом работает — этот адрес или приложение идёт напрямую по правилам маршрутизации.';
+  }
   if (lower.includes('context deadline exceeded') || lower.includes('etimedout') || lower.includes('timeout') || lower.includes('таймаут') || lower.includes('econnrefused')) {
     return 'Сервер не ответил вовремя. Проверьте интернет, выберите другой Clean IP или включите обход DPI (TLS Fragment).';
   }
-  if (lower.includes('dns: exchange failed') || lower.includes('ip sans') || lower.includes('cannot validate certificate for')) {
+  if (lower.includes('ip sans') || lower.includes('cannot validate certificate for') || (lower.includes('dns: exchange failed') && lower.includes('x509:'))) {
     return 'Ошибка DoH DNS (несовпадение TLS-сертификата DNS-сервера). Перезапустите VPN после обновления или смените DNS-провайдер в настройках безопасности (Cloudflare / Quad9 / AdGuard).';
+  }
+  if (lower.includes('dns: exchange failed')) {
+    return 'DNS-запрос не прошёл через VPN-туннель (узел Gcore оборвал соединение). Проверьте, что выбран рабочий Gcore IP, либо отключите TLS Fragment в настройках безопасности.';
   }
   if (lower.includes('tls') || lower.includes('handshake') || lower.includes('certificate')) {
     return 'Ошибка TLS-рукопожатия. Проверьте домен Gcore, смените IP-адрес узла или включите TLS Fragment в настройках безопасности.';

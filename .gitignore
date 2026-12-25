@@ -10,3 +10,12 @@ src/main/bootstrap.generated.ts
 MEMORY.md
 *.log
 *.tsbuildinfo
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+!.env.example
+worker-bot/.env.local
+worker-bot/local-db.json
+worker-bot/.tmp-build/

@@ -123,7 +123,7 @@ export function createInitialState(): BuilderState {
     dnsUpstream: 'cloudflare',
     strictTls13: true,
     utlsFingerprint: 'chrome',
-    tlsFragment: 'record',
+    tlsFragment: 'off',
     adBlock: true,
     splitMode: 'all',
     directDomains: [],

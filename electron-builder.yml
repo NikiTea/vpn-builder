@@ -29,6 +29,7 @@ nsis:
   include: build/installer.nsh
   oneClick: false
   allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
   artifactName: "VPN-Builder-Setup-${version}.${ext}"
 portable:
   artifactName: "VPN-Builder-Portable-${version}.${ext}"
