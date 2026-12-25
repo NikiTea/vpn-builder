@@ -94,7 +94,7 @@ export function buildKillSwitchCommands(
       'pass out quick on lo0 all',
       'pass out quick to { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fe80::/10 }',
       ...safeIps.map((ip) => `pass out quick to ${ip}`),
-      'pass out quick on utun+ all',
+      'pass out quick from { 172.29.42.0/30, fdfe:dcba:9876:42::/126 } all',
       'block drop out all',
     ];
     return [
@@ -118,7 +118,7 @@ export function buildKillSwitchCommands(
       '    ip6 daddr { ::1, fe80::/10 } accept',
       ...(v4Ips.length > 0 ? [`    ip daddr { ${v4Ips.join(', ')} } accept`] : []),
       ...(v6Ips.length > 0 ? [`    ip6 daddr { ${v6Ips.join(', ')} } accept`] : []),
-      '    oifname "tun*" accept',
+      '    oifname { "tun*", "vpnb-tun" } accept',
       '  }',
       '}',
     ].join('\n');

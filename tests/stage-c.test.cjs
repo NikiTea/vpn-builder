@@ -112,7 +112,7 @@ test('real sing-box.exe validates full 3x2x2 matrix of tlsFragment x adBlock x s
           idx++;
           assert.deepEqual(Array.from(rules[idx].rule_set), ['geoip-ru']);
         }
-        assert.equal(cfg.route.final, 'auto');
+        assert.equal(cfg.route.final, 'proxy');
 
         // Verify AdGuard DNS and TLS fragment flags
         if (adBlock) {
@@ -132,7 +132,7 @@ test('real sing-box.exe validates full 3x2x2 matrix of tlsFragment x adBlock x s
         // Verify sing-box 1.14 http_clients used (no deprecated download_detour)
         if (adBlock || splitMode === 'foreign') {
           assert.equal(cfg.route.default_http_client, 'proxy-http');
-          assert.equal(cfg.http_clients[0].detour, 'auto');
+          assert.equal(cfg.http_clients[0].detour, 'proxy');
           for (const rs of cfg.route.rule_set) {
             assert.equal(rs.http_client, 'proxy-http');
             assert.equal('download_detour' in rs, false);

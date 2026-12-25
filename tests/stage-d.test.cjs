@@ -97,6 +97,7 @@ test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy 
         const label = `tun,split=${splitMode},adBlock=${adBlock},fragment=${tlsFragment}`;
         const tunInbound = cfg.inbounds.find((i) => i.type === 'tun');
         assert.ok(tunInbound, 'expected tun inbound');
+        assert.equal(tunInbound.interface_name, 'vpnb-tun');
         assert.equal(tunInbound.auto_route, true);
         assert.equal(tunInbound.strict_route, true);
         assert.equal('stack' in tunInbound, false, 'stack must be omitted for sing-box 1.14');
@@ -112,6 +113,29 @@ test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy 
       }
     }
   }
+});
+
+test('macOS (darwin) TUN config omits interface_name so Darwin kernel auto-assigns utunN', () => {
+  const sbMac = loadTsModule('src/main/singbox.ts', {
+    platform: 'darwin',
+    mocks: {
+      electron: { app: { isPackaged: false, getPath: () => '.', getAppPath: () => '.' } },
+      './bootstrap.generated': { BOOTSTRAP_CONFIG: { enabled: false } },
+    },
+  });
+  const cfg = sbMac.buildPersonalSingboxConfig(18302, {
+    projectName: 'mac-tun',
+    vlUUID: '11111111-2222-4333-8444-555555555555',
+    trPass: 'pass',
+    securePath: 'path1234',
+    gcoreDomain: 'cdn.example.org',
+    nodes: [['185.158.211.186', 'PL']],
+    connectionMode: 'tun',
+  });
+  const tunInbound = cfg.inbounds.find((i) => i.type === 'tun');
+  assert.ok(tunInbound, 'expected tun inbound on darwin');
+  assert.equal('interface_name' in tunInbound, false, 'darwin must omit interface_name to avoid bad tun name');
+  checkWithSingbox(cfg, 'darwin-tun');
 });
 
 function createIndexHarness({ elevated, initialMode = 'tun' }) {

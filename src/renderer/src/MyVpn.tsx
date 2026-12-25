@@ -35,6 +35,10 @@ interface ConnectionProps {
   traffic?: TrafficStats | null;
   connectionMode?: 'proxy' | 'tun';
   elevated?: boolean;
+  nodes?: Array<[string, string]>;
+  selectedNodeTag?: string;
+  nodeDelays?: Record<string, number | null>;
+  onSelectNode?: (tag: string) => void;
   onChangeMode?: (mode: 'proxy' | 'tun') => void;
   onRelaunchElevated?: () => void;
   onToggle: () => void;
@@ -49,6 +53,10 @@ export function VpnConnection({
   traffic,
   connectionMode = 'proxy',
   elevated = true,
+  nodes = [],
+  selectedNodeTag = 'auto',
+  nodeDelays = {},
+  onSelectNode,
   onChangeMode,
   onRelaunchElevated,
   onToggle,
@@ -150,6 +158,40 @@ export function VpnConnection({
                 : 'TUN: перехватывает весь трафик ОС (игры, терминал, Discord, UDP) и защищает от утечек. При нажатии «Запустить мой VPN» Windows один раз запросит пароль администратора — ваши профили и настройки останутся на месте.'
               : 'Proxy: подходит для браузеров и большинства программ без прав администратора. Не перехватывает системный UDP и игры.'}
           </p>
+        </div>
+      )}
+      {onSelectNode && nodes.length > 0 && (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <label style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+            Сервер Gcore
+          </label>
+          <DsSelect
+            value={
+              selectedNodeTag && nodes.some((_, i) => `node-${i + 1}` === selectedNodeTag)
+                ? selectedNodeTag
+                : 'auto'
+            }
+            onValueChange={(val) => onSelectNode(val)}
+            disabled={busy}
+            ariaLabel="Выбор сервера Gcore"
+            options={[
+              {
+                value: 'auto',
+                label: nodeDelays.auto
+                  ? `Авто (лучший пинг) · ${nodeDelays.auto} мс`
+                  : 'Авто (лучший пинг)',
+              },
+              ...nodes.map(([ip, name], idx) => {
+                const tag = `node-${idx + 1}`;
+                const delay = nodeDelays[tag];
+                const base = name ? `${name} (${ip})` : ip;
+                return {
+                  value: tag,
+                  label: delay ? `${base} · ${delay} мс` : base,
+                };
+              }),
+            ]}
+          />
         </div>
       )}
       <div className="row-wrap">

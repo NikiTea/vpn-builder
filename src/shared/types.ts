@@ -97,6 +97,14 @@ export interface BuilderState {
   hotkey?: string;
   language?: LanguagePref;
   theme?: ThemePref;
+  selectedNodeTag?: string;
+}
+
+export interface NodeDelayInfo {
+  ok: boolean;
+  now?: string;
+  delays?: Record<string, number | null>;
+  error?: string;
 }
 
 export interface ProxyStatus {

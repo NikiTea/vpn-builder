@@ -117,12 +117,12 @@ const ADS_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geosite
 const GEOIP_RU_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs';
 
 function buildDnsConfig(detour: string, upstream?: DnsUpstream): Record<string, unknown> {
-  const server =
+  const { server, serverName } =
     upstream === 'quad9'
-      ? '9.9.9.9'
+      ? { server: '9.9.9.9', serverName: 'dns.quad9.net' }
       : upstream === 'adguard'
-        ? '94.140.14.14'
-        : '1.1.1.1';
+        ? { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' }
+        : { server: '1.1.1.1', serverName: 'cloudflare-dns.com' };
   return {
     servers: [
       {
@@ -130,6 +130,10 @@ function buildDnsConfig(detour: string, upstream?: DnsUpstream): Record<string, 
         tag: 'remote',
         server,
         path: '/dns-query',
+        tls: {
+          enabled: true,
+          server_name: serverName,
+        },
         detour,
       },
       { type: 'local', tag: 'local' },
@@ -244,7 +248,7 @@ export function buildPersonalSingboxConfig(
   listenPort: number,
   state: BuilderState,
   clashApi?: ClashApiConfig,
-  opts?: { disableRemoteRuleSets?: boolean }
+  opts?: { disableRemoteRuleSets?: boolean; cacheFilePath?: string }
 ): Record<string, unknown> {
   const gcoreHost = state.gcoreDomain?.trim() || '';
   if (!gcoreHost) {
@@ -340,7 +344,7 @@ export function buildPersonalSingboxConfig(
   const route: Record<string, unknown> = {
     default_domain_resolver: 'local',
     rules,
-    final: 'auto',
+    final: 'proxy',
   };
   if (tunEnabled) {
     route.auto_detect_interface = true;
@@ -366,7 +370,8 @@ export function buildPersonalSingboxConfig(
     const tunInbound: Record<string, unknown> = {
       type: 'tun',
       tag: 'tun-in',
-      interface_name: 'vpnb-tun',
+      // macOS (Darwin) only accepts utun[0-9]* names; omitting interface_name lets the kernel allocate a free utunN
+      ...(process.platform === 'darwin' ? {} : { interface_name: 'vpnb-tun' }),
       address: ['172.29.42.1/30', 'fdfe:dcba:9876:42::1/126'],
       auto_route: true,
       strict_route: true,
@@ -377,11 +382,22 @@ export function buildPersonalSingboxConfig(
     inbounds.push(tunInbound);
   }
 
+  const defaultSelected =
+    state.selectedNodeTag && tags.includes(state.selectedNodeTag)
+      ? state.selectedNodeTag
+      : 'auto';
+
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: false },
-    dns: buildDnsConfig('auto', state.dnsUpstream),
+    dns: buildDnsConfig('proxy', state.dnsUpstream),
     inbounds,
     outbounds: [
+      {
+        type: 'selector',
+        tag: 'proxy',
+        outbounds: ['auto', ...tags],
+        default: defaultSelected,
+      },
       {
         type: 'urltest',
         tag: 'auto',
@@ -396,15 +412,23 @@ export function buildPersonalSingboxConfig(
     route,
   };
   if (ruleSets.length > 0) {
-    config.http_clients = [{ tag: 'proxy-http', detour: 'auto' }];
+    config.http_clients = [{ tag: 'proxy-http', detour: 'proxy' }];
+  }
+  const experimental: Record<string, unknown> = {};
+  if (opts?.cacheFilePath) {
+    experimental.cache_file = {
+      enabled: true,
+      path: opts.cacheFilePath,
+    };
   }
   if (clashApi && Number.isInteger(clashApi.port) && clashApi.port > 0 && clashApi.port <= 65535 && clashApi.secret) {
-    config.experimental = {
-      clash_api: {
-        external_controller: `127.0.0.1:${clashApi.port}`,
-        secret: clashApi.secret,
-      },
+    experimental.clash_api = {
+      external_controller: `127.0.0.1:${clashApi.port}`,
+      secret: clashApi.secret,
     };
+  }
+  if (Object.keys(experimental).length > 0) {
+    config.experimental = experimental;
   }
   return config;
 }
@@ -731,12 +755,9 @@ class SingboxProcess {
   ): Promise<number> {
     const myGen = ++this.generation;
     const prevChild = this.proc;
-    const prevElev = this.elevatedProc;
     this.proc = null;
-    this.elevatedProc = null;
     this.port = null;
     if (prevChild) await this.terminateChild(prevChild);
-    if (prevElev) await prevElev.stop();
     if (myGen !== this.generation) {
       throw new StartCancelledError(this.name);
     }
@@ -748,9 +769,13 @@ class SingboxProcess {
       );
     }
 
-    const { ElevatedTunProcess } = await import('./elevatedTun');
-    const helper = new ElevatedTunProcess();
-    this.elevatedProc = helper;
+    let helper = this.elevatedProc;
+    if (!helper || !helper.hasActiveHelper) {
+      if (helper) await helper.dispose().catch(() => {});
+      const { ElevatedTunProcess } = await import('./elevatedTun');
+      helper = new ElevatedTunProcess();
+      this.elevatedProc = helper;
+    }
     try {
       const startedPort = await helper.start({
         binPath,
@@ -760,7 +785,6 @@ class SingboxProcess {
         onLog: this.onLog,
         onUnexpectedExit: (code) => {
           if (this.elevatedProc === helper) {
-            this.elevatedProc = null;
             this.port = null;
             this.onUnexpectedExit?.(this.name, code, null);
           }
@@ -770,7 +794,6 @@ class SingboxProcess {
       if (myGen !== this.generation) {
         await helper.stop();
         if (this.elevatedProc === helper) {
-          this.elevatedProc = null;
           this.port = null;
         }
         throw new StartCancelledError(this.name);
@@ -778,10 +801,10 @@ class SingboxProcess {
       this.port = startedPort;
       return startedPort;
     } catch (err) {
-      if (this.elevatedProc === helper) {
+      if (this.elevatedProc === helper && !helper.hasActiveHelper) {
         this.elevatedProc = null;
-        this.port = null;
       }
+      this.port = null;
       throw err;
     }
   }
@@ -791,15 +814,20 @@ class SingboxProcess {
     const child = this.proc;
     const elev = this.elevatedProc;
     this.proc = null;
+    this.port = null;
+    if (child) await this.terminateChild(child);
+    if (elev) await elev.stop();
+  }
+
+  async dispose(): Promise<void> {
+    this.generation++;
+    const child = this.proc;
+    const elev = this.elevatedProc;
+    this.proc = null;
     this.elevatedProc = null;
     this.port = null;
-    if (elev) {
-      await elev.stop();
-    }
-    if (!child) {
-      return;
-    }
-    await this.terminateChild(child);
+    if (child) await this.terminateChild(child);
+    if (elev) await elev.dispose();
   }
 }
 
@@ -856,11 +884,18 @@ export class SingboxManager {
     preferredPort?: number,
     opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
   ): Promise<number> {
+    const usesRemoteRules = Boolean(state.adBlock || state.splitMode === 'foreign');
+    const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
     if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
       const port = await getFreePort();
       const clashPort = await getFreePort();
       const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildPersonalSingboxConfig(port, state, { port: clashPort, secret: clashSecret });
+      const cfg = buildPersonalSingboxConfig(
+        port,
+        state,
+        { port: clashPort, secret: clashSecret },
+        { cacheFilePath }
+      );
       try {
         const startedPort = await this.personal.startElevated(cfg, port, opts.killSwitchIps || []);
         this.personalClashPort = clashPort;
@@ -869,6 +904,37 @@ export class SingboxManager {
       } catch (err) {
         this.personalClashPort = null;
         this.personalClashSecret = null;
+        if (err instanceof StartCancelledError) throw err;
+        const uacCancelled = err instanceof Error && /прав администратора отмен/i.test(err.message);
+        if (usesRemoteRules && !uacCancelled) {
+          this.onLog(
+            '[personal] Не удалось загрузить удалённые списки правил (rule_set) в TUN-режиме — запускаем без них (AdGuard DoH и списки доменов сохраняются).',
+            'warn'
+          );
+          const fallbackPort = await getFreePort();
+          const fallbackClashPort = await getFreePort();
+          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
+          const fallbackCfg = buildPersonalSingboxConfig(
+            fallbackPort,
+            state,
+            { port: fallbackClashPort, secret: fallbackClashSecret },
+            { disableRemoteRuleSets: true, cacheFilePath }
+          );
+          try {
+            const startedPort = await this.personal.startElevated(
+              fallbackCfg,
+              fallbackPort,
+              opts.killSwitchIps || []
+            );
+            this.personalClashPort = fallbackClashPort;
+            this.personalClashSecret = fallbackClashSecret;
+            return startedPort;
+          } catch (fbErr) {
+            this.personalClashPort = null;
+            this.personalClashSecret = null;
+            throw fbErr;
+          }
+        }
         throw err;
       }
     }
@@ -877,13 +943,17 @@ export class SingboxManager {
       Number.isInteger(preferredPort) &&
       preferredPort > 0 &&
       preferredPort <= 65535;
-    const usesRemoteRules = Boolean(state.adBlock || state.splitMode === 'foreign');
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       const port = attempt === 0 && hasValidPreferred ? preferredPort! : await getFreePort();
       const clashPort = await getFreePort();
       const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildPersonalSingboxConfig(port, state, { port: clashPort, secret: clashSecret });
+      const cfg = buildPersonalSingboxConfig(
+        port,
+        state,
+        { port: clashPort, secret: clashSecret },
+        { cacheFilePath }
+      );
       try {
         const startedPort = await this.personal.start(cfg, port);
         this.personalClashPort = clashPort;
@@ -906,7 +976,7 @@ export class SingboxManager {
             fallbackPort,
             state,
             { port: fallbackClashPort, secret: fallbackClashSecret },
-            { disableRemoteRuleSets: true }
+            { disableRemoteRuleSets: true, cacheFilePath }
           );
           try {
             const startedPort = await this.personal.start(fallbackCfg, fallbackPort);
@@ -952,6 +1022,12 @@ export class SingboxManager {
 
   async stopTelegramProxy(): Promise<void> {
     await this.telegram.stop();
+  }
+
+  async disposeAll(): Promise<void> {
+    this.personalClashPort = null;
+    this.personalClashSecret = null;
+    await Promise.all([this.bootstrap.dispose(), this.personal.dispose(), this.telegram.dispose()]);
   }
 
   async stopAll(): Promise<void> {

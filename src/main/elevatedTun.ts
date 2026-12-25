@@ -24,6 +24,22 @@ export function buildTunHelperScript(): string {
     '    try { & netsh advfirewall firewall delete rule "name=$name" *> $null } catch {}',
     '  }',
     '}',
+    'function Stop-CurrentProc {',
+    '  if ($script:proc) {',
+    '    try {',
+    '      if (-not $script:proc.HasExited) {',
+    '        $script:proc.Kill()',
+    '        $script:proc.WaitForExit(2000) | Out-Null',
+    '      }',
+    '    } catch {}',
+    '    try { $script:proc.Dispose() } catch {}',
+    '    $script:proc = $null',
+    '  }',
+    '  if ($script:ksApplied) {',
+    '    Remove-KsRules',
+    '    $script:ksApplied = $false',
+    '  }',
+    '}',
     'try {',
     '  $utf8 = New-Object System.Text.UTF8Encoding($false)',
     '  $client = New-Object System.Net.Sockets.TcpClient',
@@ -34,74 +50,95 @@ export function buildTunHelperScript(): string {
     '  $writer.NewLine = "`n"',
     '  $writer.WriteLine("AUTH $Token")',
     '  $writer.Flush()',
-    '  $initLine = $reader.ReadLine()',
-    '  if ([string]::IsNullOrWhiteSpace($initLine)) { throw "Empty init payload" }',
-    '  $init = $initLine | ConvertFrom-Json',
-    '  $binPath = [string]$init.binPath',
-    '  $configJson = [string]$init.configJson',
-    '  if (-not (Test-Path -LiteralPath $binPath)) { throw "Binary not found: $binPath" }',
-    '  if ($init.killSwitchIps -and $init.killSwitchIps.Count -gt 0) {',
-    '    Remove-KsRules',
-    '    & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLoopback dir=out action=allow remoteip=127.0.0.0/8,::1 enable=yes *> $null',
-    '    & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLan dir=out action=allow remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10 enable=yes *> $null',
-    '    $ips = ($init.killSwitchIps -join ",")',
-    '    & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowNodes dir=out action=allow "remoteip=$ips" enable=yes *> $null',
-    '    & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_BlockOut dir=out action=block remoteip=0.0.0.0/0,::/0 enable=yes *> $null',
-    '    $ksApplied = $true',
-    '  }',
-    '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
-    '  $psi.FileName = $binPath',
-    '  $psi.Arguments = "run -c stdin"',
-    '  $psi.UseShellExecute = $false',
-    '  $psi.CreateNoWindow = $true',
-    '  $psi.RedirectStandardInput = $true',
-    '  $psi.RedirectStandardOutput = $true',
-    '  $psi.RedirectStandardError = $true',
-    '  $psi.StandardOutputEncoding = $utf8',
-    '  $psi.StandardErrorEncoding = $utf8',
-    '  $proc = [System.Diagnostics.Process]::Start($psi)',
-    '  $proc.StandardInput.Write($configJson)',
-    '  $proc.StandardInput.Close()',
-    '  $writer.WriteLine("STARTED")',
-    '  $writer.Flush()',
     '  $cmdTask = $reader.ReadLineAsync()',
-    '  $outTask = $proc.StandardOutput.ReadLineAsync()',
-    '  $errTask = $proc.StandardError.ReadLineAsync()',
-    '  $outOpen = $true',
-    '  $errOpen = $true',
+    '  $outTask = $null',
+    '  $errTask = $null',
+    '  $outOpen = $false',
+    '  $errOpen = $false',
     '  while ($true) {',
     '    $tasks = New-Object "System.Collections.Generic.List[System.Threading.Tasks.Task]"',
     '    $tasks.Add($cmdTask)',
-    '    if ($outOpen) { $tasks.Add($outTask) }',
-    '    if ($errOpen) { $tasks.Add($errTask) }',
+    '    if ($outOpen -and $outTask) { $tasks.Add($outTask) }',
+    '    if ($errOpen -and $errTask) { $tasks.Add($errTask) }',
     '    [System.Threading.Tasks.Task]::WaitAny($tasks.ToArray(), 250) | Out-Null',
-    '    if ($outOpen -and $outTask.IsCompleted) {',
+    '    if ($outOpen -and $outTask -and $outTask.IsCompleted) {',
     '      if ($outTask.IsFaulted -or $outTask.IsCanceled -or $null -eq $outTask.Result) {',
     '        $outOpen = $false',
     '      } else {',
     '        $b64 = [Convert]::ToBase64String($utf8.GetBytes($outTask.Result))',
     '        try { $writer.WriteLine("LOG $b64"); $writer.Flush() } catch { break }',
-    '        $outTask = $proc.StandardOutput.ReadLineAsync()',
+    '        $outTask = $script:proc.StandardOutput.ReadLineAsync()',
     '      }',
     '    }',
-    '    if ($errOpen -and $errTask.IsCompleted) {',
+    '    if ($errOpen -and $errTask -and $errTask.IsCompleted) {',
     '      if ($errTask.IsFaulted -or $errTask.IsCanceled -or $null -eq $errTask.Result) {',
     '        $errOpen = $false',
     '      } else {',
     '        $b64 = [Convert]::ToBase64String($utf8.GetBytes($errTask.Result))',
     '        try { $writer.WriteLine("ERR $b64"); $writer.Flush() } catch { break }',
-    '        $errTask = $proc.StandardError.ReadLineAsync()',
+    '        $errTask = $script:proc.StandardError.ReadLineAsync()',
     '      }',
     '    }',
     '    if ($cmdTask.IsCompleted) {',
     '      if ($cmdTask.IsFaulted -or $cmdTask.IsCanceled) { break }',
     '      $cmdLine = $cmdTask.Result',
-    '      if ($null -eq $cmdLine -or $cmdLine -eq "STOP") { break }',
+    '      if ($null -eq $cmdLine -or $cmdLine -eq "QUIT") { break }',
     '      $cmdTask = $reader.ReadLineAsync()',
+    '      if ($cmdLine -eq "STOP") {',
+    '        Stop-CurrentProc',
+    '        $outOpen = $false; $errOpen = $false; $outTask = $null; $errTask = $null',
+    '        try { $writer.WriteLine("STOPPED"); $writer.Flush() } catch { break }',
+    '        continue',
+    '      }',
+    '      if ($cmdLine.StartsWith("START ")) {',
+    '        try {',
+    '          Stop-CurrentProc',
+    '          $rawJson = $utf8.GetString([Convert]::FromBase64String($cmdLine.Substring(6)))',
+    '          $init = $rawJson | ConvertFrom-Json',
+    '          $binPath = [string]$init.binPath',
+    '          $configJson = [string]$init.configJson',
+    '          if (-not (Test-Path -LiteralPath $binPath)) { throw "Binary not found: $binPath" }',
+    '          if ($init.killSwitchIps -and $init.killSwitchIps.Count -gt 0) {',
+    '            Remove-KsRules',
+    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLoopback dir=out action=allow remoteip=127.0.0.0/8,::1 enable=yes *> $null',
+    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLan dir=out action=allow remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10 enable=yes *> $null',
+    '            $ips = ($init.killSwitchIps -join ",")',
+    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowNodes dir=out action=allow "remoteip=$ips" enable=yes *> $null',
+    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_BlockOut dir=out action=block remoteip=0.0.0.0/0,::/0 enable=yes *> $null',
+    '            $script:ksApplied = $true',
+    '          }',
+    '          $psi = New-Object System.Diagnostics.ProcessStartInfo',
+    '          $psi.FileName = $binPath',
+    '          $psi.Arguments = "run -c stdin"',
+    '          $psi.UseShellExecute = $false',
+    '          $psi.CreateNoWindow = $true',
+    '          $psi.RedirectStandardInput = $true',
+    '          $psi.RedirectStandardOutput = $true',
+    '          $psi.RedirectStandardError = $true',
+    '          $psi.StandardOutputEncoding = $utf8',
+    '          $psi.StandardErrorEncoding = $utf8',
+    '          $script:proc = [System.Diagnostics.Process]::Start($psi)',
+    '          $script:proc.StandardInput.Write($configJson)',
+    '          $script:proc.StandardInput.Close()',
+    '          $outTask = $script:proc.StandardOutput.ReadLineAsync()',
+    '          $errTask = $script:proc.StandardError.ReadLineAsync()',
+    '          $outOpen = $true',
+    '          $errOpen = $true',
+    '          $writer.WriteLine("STARTED")',
+    '          $writer.Flush()',
+    '        } catch {',
+    '          Stop-CurrentProc',
+    '          $b64 = [Convert]::ToBase64String($utf8.GetBytes($_.Exception.Message))',
+    '          try { $writer.WriteLine("FATAL $b64"); $writer.Flush() } catch { break }',
+    '        }',
+    '        continue',
+    '      }',
     '    }',
-    '    if ($proc.HasExited) {',
-    '      try { $writer.WriteLine("EXIT $($proc.ExitCode)"); $writer.Flush() } catch {}',
-    '      break',
+    '    if ($script:proc -and $script:proc.HasExited) {',
+    '      $exitCode = $script:proc.ExitCode',
+    '      Stop-CurrentProc',
+    '      $outOpen = $false; $errOpen = $false; $outTask = $null; $errTask = $null',
+    '      try { $writer.WriteLine("EXIT $exitCode"); $writer.Flush() } catch { break }',
     '    }',
     '  }',
     '} catch {',
@@ -116,16 +153,7 @@ export function buildTunHelperScript(): string {
     '    } catch {}',
     '  }',
     '} finally {',
-    '  if ($proc) {',
-    '    try {',
-    '      if (-not $proc.HasExited) {',
-    '        $proc.Kill()',
-    '        $proc.WaitForExit(2000) | Out-Null',
-    '      }',
-    '    } catch {}',
-    '    try { $proc.Dispose() } catch {}',
-    '  }',
-    '  if ($ksApplied) { Remove-KsRules }',
+    '  Stop-CurrentProc',
     '  if ($client) { try { $client.Close() } catch {} }',
     '}',
   ].join('\r\n') + '\r\n';
@@ -154,10 +182,19 @@ export class ElevatedTunProcess {
   private helperScriptPath: string | null = null;
   private stopping = false;
   private started = false;
+  private ready = false;
+  private activeOpts: ElevatedTunStartOptions | null = null;
+  private lastStderr = '';
+  private pendingStart: { resolve: () => void; reject: (err: Error) => void } | null = null;
+  private pendingStop: { resolve: () => void } | null = null;
   public port: number | null = null;
 
   get isRunning(): boolean {
     return this.started && this.socket !== null && !this.socket.destroyed && !this.stopping;
+  }
+
+  get hasActiveHelper(): boolean {
+    return this.socket !== null && !this.socket.destroyed;
   }
 
   private cleanupFiles(): void {
@@ -171,30 +208,79 @@ export class ElevatedTunProcess {
     }
   }
 
-  async start(opts: ElevatedTunStartOptions): Promise<number> {
-    await this.stop();
-    this.stopping = false;
-    this.started = false;
+  private handleLine(line: string): void {
+    const opts = this.activeOpts;
+    if (line === 'STARTED') {
+      const p = this.pendingStart;
+      this.pendingStart = null;
+      p?.resolve();
+      return;
+    }
+    if (line === 'STOPPED') {
+      const p = this.pendingStop;
+      this.pendingStop = null;
+      p?.resolve();
+      return;
+    }
+    if (line.startsWith('LOG ')) {
+      const txt = Buffer.from(line.slice(4), 'base64').toString('utf8').trim();
+      if (txt) opts?.onLog(`[personal] ${txt}`, 'info');
+      return;
+    }
+    if (line.startsWith('ERR ')) {
+      const txt = Buffer.from(line.slice(4), 'base64').toString('utf8').trim();
+      if (txt) {
+        this.lastStderr = txt;
+        opts?.onLog(`[personal] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
+      }
+      return;
+    }
+    if (line.startsWith('FATAL ')) {
+      const txt = Buffer.from(line.slice(6), 'base64').toString('utf8').trim();
+      this.lastStderr = txt;
+      const p = this.pendingStart;
+      this.pendingStart = null;
+      p?.reject(new Error(txt || 'Ошибка запуска elevated TUN helper'));
+      return;
+    }
+    if (line.startsWith('EXIT ')) {
+      const rawCode = Number(line.slice(5).trim());
+      const code = Number.isFinite(rawCode) ? rawCode : null;
+      if (this.pendingStart) {
+        const p = this.pendingStart;
+        this.pendingStart = null;
+        p.reject(
+          new Error(
+            `sing-box (TUN) завершился сразу (код ${code ?? 'unknown'})${this.lastStderr ? `: ${this.lastStderr}` : ''}`
+          )
+        );
+      } else if (this.started && !this.stopping) {
+        const wasReady = this.ready;
+        this.started = false;
+        this.ready = false;
+        this.port = null;
+        if (wasReady) {
+          opts?.onLog(`[personal] TUN-процесс неожиданно завершился (код ${code ?? 'unknown'})`, 'error');
+          opts?.onUnexpectedExit?.(code);
+        }
+      }
+    }
+  }
+
+  private async ensureHelperConnected(runAsAdmin: boolean): Promise<void> {
+    if (this.hasActiveHelper) return;
 
     const token = crypto.randomBytes(32).toString('hex');
     const helperPath = path.join(os.tmpdir(), `vpn-builder-tun-helper-${process.pid}-${Date.now()}.ps1`);
     fs.writeFileSync(helperPath, buildTunHelperScript(), { encoding: 'utf8', mode: 0o600 });
     this.helperScriptPath = helperPath;
 
-    const safeKsIps = opts.killSwitchIps ? sanitizeAllowIps(opts.killSwitchIps) : [];
-    const initPayload = JSON.stringify({
-      binPath: opts.binPath,
-      configJson: JSON.stringify(opts.config),
-      killSwitchIps: safeKsIps,
-    });
-
-    let lastStderr = '';
-    let settled = false;
-    let resolveStarted!: () => void;
-    let rejectStarted!: (err: Error) => void;
-    const startedPromise = new Promise<void>((resolve, reject) => {
-      resolveStarted = resolve;
-      rejectStarted = reject;
+    let authResolved = false;
+    let resolveAuth!: () => void;
+    let rejectAuth!: (err: Error) => void;
+    const authPromise = new Promise<void>((resolve, reject) => {
+      resolveAuth = resolve;
+      rejectAuth = reject;
     });
 
     const server = net.createServer((sock) => {
@@ -230,56 +316,13 @@ export class ElevatedTunProcess {
               // ignore
             }
             this.server = null;
-            sock.write(`${initPayload}\n`, 'utf8');
-            continue;
-          }
-
-          if (line === 'STARTED') {
-            if (!settled) {
-              settled = true;
-              resolveStarted();
+            if (!authResolved) {
+              authResolved = true;
+              resolveAuth();
             }
             continue;
           }
-          if (line.startsWith('LOG ')) {
-            const txt = Buffer.from(line.slice(4), 'base64').toString('utf8').trim();
-            if (txt) opts.onLog(`[personal] ${txt}`, 'info');
-            continue;
-          }
-          if (line.startsWith('ERR ')) {
-            const txt = Buffer.from(line.slice(4), 'base64').toString('utf8').trim();
-            if (txt) {
-              lastStderr = txt;
-              opts.onLog(`[personal] ${txt}`, txt.includes('FATAL') || txt.includes('ERROR') ? 'error' : 'warn');
-            }
-            continue;
-          }
-          if (line.startsWith('FATAL ')) {
-            const txt = Buffer.from(line.slice(6), 'base64').toString('utf8').trim();
-            lastStderr = txt;
-            if (!settled) {
-              settled = true;
-              rejectStarted(new Error(txt || 'Ошибка запуска elevated TUN helper'));
-            }
-            continue;
-          }
-          if (line.startsWith('EXIT ')) {
-            const rawCode = Number(line.slice(5).trim());
-            const code = Number.isFinite(rawCode) ? rawCode : null;
-            if (!settled) {
-              settled = true;
-              rejectStarted(
-                new Error(
-                  `sing-box (TUN) завершился сразу (код ${code ?? 'unknown'})${lastStderr ? `: ${lastStderr}` : ''}`
-                )
-              );
-            } else if (this.started && !this.stopping) {
-              this.started = false;
-              this.port = null;
-              opts.onLog(`[personal] TUN-процесс неожиданно завершился (код ${code ?? 'unknown'})`, 'error');
-              opts.onUnexpectedExit?.(code);
-            }
-          }
+          this.handleLine(line);
         }
       });
 
@@ -287,13 +330,28 @@ export class ElevatedTunProcess {
         if (this.socket === sock) {
           this.socket = null;
         }
-        if (!settled) {
-          settled = true;
-          rejectStarted(new Error(lastStderr || 'Соединение с TUN-хелпером закрылось до запуска.'));
-        } else if (this.started && !this.stopping) {
+        if (!authResolved) {
+          authResolved = true;
+          rejectAuth(new Error(this.lastStderr || 'Соединение с TUN-хелпером закрылось до авторизации.'));
+        }
+        if (this.pendingStart) {
+          const p = this.pendingStart;
+          this.pendingStart = null;
+          p.reject(new Error(this.lastStderr || 'Соединение с TUN-хелпером закрылось до запуска.'));
+        }
+        if (this.pendingStop) {
+          const p = this.pendingStop;
+          this.pendingStop = null;
+          p.resolve();
+        }
+        if (this.started && !this.stopping) {
+          const wasReady = this.ready;
           this.started = false;
+          this.ready = false;
           this.port = null;
-          opts.onUnexpectedExit?.(null);
+          if (wasReady) {
+            this.activeOpts?.onUnexpectedExit?.(null);
+          }
         }
       });
     });
@@ -309,7 +367,6 @@ export class ElevatedTunProcess {
     });
 
     const psExe = getPowershellExe();
-    const runAsAdmin = opts.runAsAdmin !== false;
     const launcherScript = runAsAdmin
       ? "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-Token',$env:VPN_HELPER_TOKEN); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a -Verb RunAs"
       : "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-Token',$env:VPN_HELPER_TOKEN); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a";
@@ -350,30 +407,123 @@ export class ElevatedTunProcess {
     try {
       await uacPromise;
       const connectTimeout = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          rejectStarted(new Error('Таймаут подключения к elevated TUN-хелперу (15 с).'));
+        if (!authResolved) {
+          authResolved = true;
+          rejectAuth(new Error('Таймаут подключения к elevated TUN-хелперу (15 с).'));
+        }
+      }, 15_000);
+      try {
+        await authPromise;
+      } finally {
+        clearTimeout(connectTimeout);
+      }
+      this.cleanupFiles();
+    } catch (err) {
+      await this.dispose();
+      throw err;
+    }
+  }
+
+  async start(opts: ElevatedTunStartOptions): Promise<number> {
+    if (this.started) {
+      await this.stop();
+    }
+    this.stopping = false;
+    this.started = false;
+    this.ready = false;
+    this.lastStderr = '';
+    this.activeOpts = opts;
+
+    const reused = this.hasActiveHelper;
+    await this.ensureHelperConnected(opts.runAsAdmin !== false);
+
+    const sock = this.socket;
+    if (!sock || sock.destroyed) {
+      throw new Error('Потеряно соединение с elevated TUN-хелпером.');
+    }
+
+    const safeKsIps = opts.killSwitchIps ? sanitizeAllowIps(opts.killSwitchIps) : [];
+    const initPayload = JSON.stringify({
+      binPath: opts.binPath,
+      configJson: JSON.stringify(opts.config),
+      killSwitchIps: safeKsIps,
+    });
+    const b64 = Buffer.from(initPayload, 'utf8').toString('base64');
+
+    const startedPromise = new Promise<void>((resolve, reject) => {
+      this.pendingStart = { resolve, reject };
+    });
+
+    try {
+      sock.write(`START ${b64}\n`, 'utf8');
+      const startTimeout = setTimeout(() => {
+        if (this.pendingStart) {
+          const p = this.pendingStart;
+          this.pendingStart = null;
+          p.reject(new Error('Таймаут запуска sing-box в elevated TUN-хелпере (15 с).'));
         }
       }, 15_000);
       try {
         await startedPromise;
       } finally {
-        clearTimeout(connectTimeout);
+        clearTimeout(startTimeout);
       }
 
       this.port = opts.listenPort;
       this.started = true;
       await opts.waitForListener(opts.listenPort, () => this.isRunning);
-      this.cleanupFiles();
-      opts.onLog(`[personal] TUN запущен с правами администратора (локальный mixed :${opts.listenPort})`, 'info');
+      this.ready = true;
+      opts.onLog(
+        reused
+          ? `[personal] TUN запущен без повторного UAC (локальный mixed :${opts.listenPort})`
+          : `[personal] TUN запущен с правами администратора (локальный mixed :${opts.listenPort})`,
+        'info'
+      );
       return opts.listenPort;
     } catch (err) {
+      const detail = this.lastStderr ? `: ${this.lastStderr}` : '';
       await this.stop();
+      if (detail && err instanceof Error && !err.message.includes(this.lastStderr)) {
+        throw new Error(`${err.message}${detail}`);
+      }
       throw err;
     }
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
+    this.started = false;
+    this.ready = false;
+    this.port = null;
+    if (this.pendingStart) {
+      const p = this.pendingStart;
+      this.pendingStart = null;
+      p.reject(new Error('Запуск TUN отменён.'));
+    }
+    const sock = this.socket;
+    if (sock && !sock.destroyed) {
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            this.pendingStop = null;
+            resolve();
+          }
+        };
+        const timer = setTimeout(finish, 2500);
+        this.pendingStop = { resolve: finish };
+        try {
+          sock.write('STOP\n', 'utf8');
+        } catch {
+          finish();
+        }
+      });
+    }
+  }
+
+  async dispose(): Promise<void> {
     this.stopping = true;
     this.started = false;
     this.port = null;
@@ -403,10 +553,10 @@ export class ElevatedTunProcess {
             resolve();
           }
         };
-        const timer = setTimeout(finish, 2500);
+        const timer = setTimeout(finish, 2000);
         sock.once('close', finish);
         try {
-          sock.write('STOP\n', 'utf8');
+          sock.write('QUIT\n', 'utf8');
         } catch {
           finish();
         }

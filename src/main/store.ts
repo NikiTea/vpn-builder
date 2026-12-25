@@ -199,6 +199,7 @@ const OPTIONAL_STRING_FIELDS = [
   'pendingGcoreDomain',
   'accEmail',
   'accId',
+  'selectedNodeTag',
 ] as const;
 
 const ALLOWED_STATE_KEYS = new Set<string>([

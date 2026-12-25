@@ -148,6 +148,10 @@ test('singbox config generation uses encrypted DoH with detour, local only as de
     tag: 'remote',
     server: '1.1.1.1',
     path: '/dns-query',
+    tls: {
+      enabled: true,
+      server_name: 'cloudflare-dns.com',
+    },
     detour: 'bootstrap-proxy',
   });
   assert.deepEqual(plain(bootstrapCf.dns.servers[1]), { type: 'local', tag: 'local' });
@@ -170,7 +174,11 @@ test('singbox config generation uses encrypted DoH with detour, local only as de
     tag: 'remote',
     server: '9.9.9.9',
     path: '/dns-query',
-    detour: 'auto',
+    tls: {
+      enabled: true,
+      server_name: 'dns.quad9.net',
+    },
+    detour: 'proxy',
   });
   assert.equal(personalQuad9.route.default_domain_resolver, 'local');
   const vlessOutbounds = personalQuad9.outbounds.filter((o) => o.type === 'vless');

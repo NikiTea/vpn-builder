@@ -136,7 +136,13 @@ function scheduleReconnect(): void {
         const state = await loadState();
         syncLogSecrets(state);
         const wantTun = state.connectionMode === 'tun';
-        if (wantTun && !isElevated()) {
+        const elevated = isElevated();
+        const canUseElevatedHelper =
+          wantTun &&
+          !elevated &&
+          typeof (singbox as unknown as { supportsElevatedTunHelper?: () => boolean }).supportsElevatedTunHelper === 'function' &&
+          (singbox as unknown as { supportsElevatedTunHelper: () => boolean }).supportsElevatedTunHelper();
+        if (wantTun && !elevated && !canUseElevatedHelper) {
           tunActive = false;
           desiredPersonal = false;
           reconnecting = false;
@@ -145,7 +151,10 @@ function scheduleReconnect(): void {
           emitProxyStatus();
           return;
         }
-        const port = await singbox.startPersonal(state, wantTun ? undefined : personalPort);
+        const killSwitchIps = state.killSwitch ? state.nodes.map(([ip]) => ip) : [];
+        const port = canUseElevatedHelper
+          ? await singbox.startPersonal(state, undefined, { useElevatedHelper: true, killSwitchIps })
+          : await singbox.startPersonal(state, wantTun ? undefined : personalPort);
         if (!desiredPersonal || cleanupPromise || cleanupDone) {
           tunActive = false;
           await singbox.stopPersonal().catch(() => {});
@@ -605,29 +614,33 @@ const TUNNEL_EOF_WINDOW_MS = 15_000;
 const TUNNEL_EOF_THRESHOLD = 18;
 const TUNNEL_HTTP_FAIL_RE = /unexpected HTTP response status:\s*(?:403|502|503)/i;
 const TUNNEL_EOF_RE = /outbound\/(?:vless|trojan)[^\n]*:\s*EOF/i;
+const TUNNEL_DNS_TLS_FAIL_RE = /dns:\s*exchange failed.*x509:|cannot validate certificate for/i;
+const BENIGN_IPV6_DIRECT_RE = /outbound\/direct\[direct\]:\s*dial\s+(?:tcp|udp)\s+\[[^\]]+\]:\d+:.*(?:unreachable network|network is unreachable)/i;
 
 const singbox = new SingboxManager(
   (msg, level = 'info') => {
+    if (BENIGN_IPV6_DIRECT_RE.test(msg)) return;
     const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
     emitLog(src, msg, level);
     const isHttpFail = TUNNEL_HTTP_FAIL_RE.test(msg);
-    const isEofFail = !isHttpFail && TUNNEL_EOF_RE.test(msg);
+    const isDnsTlsFail = !isHttpFail && TUNNEL_DNS_TLS_FAIL_RE.test(msg);
+    const isEofFail = !isHttpFail && !isDnsTlsFail && TUNNEL_EOF_RE.test(msg);
     if (
       msg.startsWith('[personal]') &&
       desiredPersonal &&
       !cleanupPromise &&
       !cleanupDone &&
       !autoStopTriggered &&
-      (isHttpFail || isEofFail)
+      (isHttpFail || isDnsTlsFail || isEofFail)
     ) {
       const now = Date.now();
-      const windowMs = isHttpFail ? TUNNEL_FAIL_WINDOW_MS : TUNNEL_EOF_WINDOW_MS;
-      const threshold = isHttpFail ? TUNNEL_FAIL_THRESHOLD : TUNNEL_EOF_THRESHOLD;
+      const windowMs = isHttpFail || isDnsTlsFail ? TUNNEL_FAIL_WINDOW_MS : TUNNEL_EOF_WINDOW_MS;
+      const threshold = isHttpFail || isDnsTlsFail ? TUNNEL_FAIL_THRESHOLD : TUNNEL_EOF_THRESHOLD;
       personalHandshakeErrors = personalHandshakeErrors.filter((t) => now - t <= windowMs);
       personalHandshakeErrors.push(now);
       if (personalHandshakeErrors.length >= threshold) {
         autoStopTriggered = true;
-        const codeHint = /503/.test(msg) ? '503' : /403/.test(msg) ? '403' : 'EOF';
+        const codeHint = isDnsTlsFail ? 'DNS-TLS' : /503/.test(msg) ? '503' : /403/.test(msg) ? '403' : 'EOF';
         emitLog('myvpn', `Обнаружена деградация узла (${codeHint}).`, 'warn');
         notifyUser(
           cachedLocale === 'en' ? 'VPN node issue detected' : 'Обнаружен сбой узла VPN',
@@ -1923,6 +1936,68 @@ function registerIpcHandlers(): void {
 
   handle('net:get-traffic', () => trafficMonitor.getStats());
 
+  handle('myvpn:selectNode', async (_e, rawTag: unknown) => {
+    const tag = typeof rawTag === 'string' ? rawTag.trim() : '';
+    if (tag !== 'auto' && !/^node-\d+$/.test(tag)) {
+      return { ok: false, error: 'Недопустимый идентификатор узла' };
+    }
+    const updated = await updateState({ selectedNodeTag: tag });
+    syncLogSecrets(updated);
+    let appliedLive = false;
+    if (singbox.personal.isRunning && singbox.personalClashPort && singbox.personalClashSecret) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${singbox.personalClashPort}/proxies/proxy`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${singbox.personalClashSecret}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ name: tag }),
+          signal: AbortSignal.timeout(4000),
+        });
+        appliedLive = res.ok;
+        if (!res.ok) {
+          emitLog('myvpn', `Не удалось переключить узел на ${tag} (HTTP ${res.status})`, 'warn');
+        } else {
+          emitLog('myvpn', `Активный узел переключён на ${tag === 'auto' ? 'Авто (urltest)' : tag}`, 'info');
+        }
+      } catch (err) {
+        emitLog('myvpn', `Ошибка переключения узла через Clash API: ${err instanceof Error ? err.message : String(err)}`, 'warn');
+      }
+    }
+    return { ok: true, selectedNodeTag: tag, appliedLive, state: updated };
+  });
+
+  handle('myvpn:getNodeDelays', async () => {
+    if (!singbox.personal.isRunning || !singbox.personalClashPort || !singbox.personalClashSecret) {
+      return { ok: false, error: 'VPN не запущен' };
+    }
+    try {
+      const headers = { Authorization: `Bearer ${singbox.personalClashSecret}` };
+      const res = await fetch(`http://127.0.0.1:${singbox.personalClashPort}/proxies`, {
+        headers,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = (await res.json()) as {
+        proxies?: Record<string, { now?: string; history?: Array<{ delay?: number }> }>;
+      };
+      const proxies = data.proxies ?? {};
+      const delays: Record<string, number | null> = {};
+      for (const [k, v] of Object.entries(proxies)) {
+        if (k === 'auto' || /^node-\d+$/.test(k)) {
+          const hist = Array.isArray(v?.history) ? v.history : [];
+          const last = hist.length > 0 ? hist[hist.length - 1]?.delay : undefined;
+          delays[k] = typeof last === 'number' && last > 0 ? last : null;
+        }
+      }
+      const now = typeof proxies.proxy?.now === 'string' ? proxies.proxy.now : undefined;
+      return { ok: true, now, delays };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   handle('net:leak-test', async () => {
     const port = singbox.personal.isRunning ? singbox.personal.port : null;
     const state = await loadState();
@@ -2017,7 +2092,10 @@ function cleanupAll(): Promise<void> {
       await sysProxy.disable().then(() => {
         appliedSysProxyPort = null;
       }, reportRestoreFailure);
-      await singbox.stopAll().catch(() => {});
+      await (typeof (singbox as unknown as { disposeAll?: () => Promise<void> }).disposeAll === 'function'
+        ? (singbox as unknown as { disposeAll: () => Promise<void> }).disposeAll()
+        : singbox.stopAll()
+      ).catch(() => {});
       await killSwitch.disable().catch(() => {});
       if (registeredHotkey) {
         try {

@@ -222,6 +222,44 @@ export default function App() {
   const vpnReady = isVpnReady(state);
   const subUrl = vpnReady && state ? `https://${state.gcoreDomain}/${state.securePath}/gcore` : '';
   const nodeTests = useMemo(() => Object.fromEntries(directChecks?.nodes?.map(node => [node.ip, node]) ?? []), [directChecks]);
+  const [nodeDelays, setNodeDelays] = useState<Record<string, number | null>>({});
+
+  useEffect(() => {
+    if (!status?.myVpnRunning) {
+      setNodeDelays({});
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      void window.vpnApi.getMyVpnNodeDelays().then((res) => {
+        if (!cancelled && res?.ok && res.delays) setNodeDelays(res.delays);
+      }).catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [status?.myVpnRunning]);
+
+  const handleSelectNode = async (tag: string) => {
+    try {
+      const res = await window.vpnApi.selectMyVpnNode(tag);
+      if (res.ok && res.state) {
+        setState(res.state);
+        if (res.appliedLive) {
+          toast.success(tag === 'auto' ? 'Режим: Авто (лучший пинг)' : `Сервер переключён: ${tag}`);
+        } else {
+          toast.info(tag === 'auto' ? 'Выбран режим Авто (применится при запуске)' : `Выбран ${tag} (применится при запуске)`);
+        }
+      } else if (!res.ok) {
+        toast.error(res.error || 'Не удалось переключить сервер');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   useEffect(() => {
     connectionRevision.current += 1;
@@ -1566,6 +1604,10 @@ export default function App() {
                     toggling={busy && action === 'vpn'} traffic={traffic}
                     connectionMode={state?.connectionMode || 'proxy'}
                     elevated={isElevated}
+                    nodes={state?.nodes || []}
+                    selectedNodeTag={state?.selectedNodeTag || 'auto'}
+                    nodeDelays={nodeDelays}
+                    onSelectNode={(tag) => void handleSelectNode(tag)}
                     onChangeMode={(mode) => void handleSecuritySetting({ connectionMode: mode })}
                     onRelaunchElevated={() => void handleRelaunchElevated()}
                     onToggle={() => void handleToggleMyVpn()} />

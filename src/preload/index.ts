@@ -5,6 +5,7 @@ import type {
   BuilderState,
   DiagnosticBundleResult,
   GcoreNodeTestResult,
+  NodeDelayInfo,
   ProxyStatus,
   ProfileSummary,
   CleanIpScanResult,
@@ -66,6 +67,9 @@ const api = {
     ipcRenderer.invoke('gcore:autoSetup', apiToken),
 
   diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => ipcRenderer.invoke('myvpn:diagnose'),
+  selectMyVpnNode: (tag: string): Promise<{ ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string }> =>
+    ipcRenderer.invoke('myvpn:selectNode', tag),
+  getMyVpnNodeDelays: (): Promise<NodeDelayInfo> => ipcRenderer.invoke('myvpn:getNodeDelays'),
   restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
   backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
   updateSecuritySettings: (patch: {

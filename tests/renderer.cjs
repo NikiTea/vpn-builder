@@ -31,6 +31,11 @@ function setup() {
     }),
     startMyVpn: async () => ({ ok: true, status: { myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true } }),
     stopMyVpn: async () => ({ myVpnRunning: false }),
+    getMyVpnNodeDelays: async () => ({ ok: true, now: 'auto', delays: { auto: 42, 'node-1': 42, 'node-2': 55 } }),
+    selectMyVpnNode: async (tag) => {
+      state = { ...state, selectedNodeTag: tag };
+      return { ok: true, selectedNodeTag: tag, appliedLive: true, state };
+    },
     updateState: async patch => {
       window.nodeWrites++;
       state = { ...state, ...patch };

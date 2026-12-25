@@ -236,6 +236,13 @@ function requestViaOptionalProxy(
   });
 }
 
+function isTransientGcoreNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Client network socket disconnected|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|socket hang up|TLS|таймаут/i.test(
+    msg
+  );
+}
+
 async function gcoreApi<T = unknown>(
   token: string,
   method: string,
@@ -245,13 +252,32 @@ async function gcoreApi<T = unknown>(
 ): Promise<HttpJsonResponse<T>> {
   const cleanToken = token.trim().replace(/^APIKey\s+/i, '');
   const body = payload !== undefined ? JSON.stringify(payload) : undefined;
-  const resp = await requestViaOptionalProxy(
-    method,
-    `${GCORE_API_BASE}${apiPath}`,
-    { Authorization: `APIKey ${cleanToken}` },
-    body,
-    bootstrapPort
-  );
+  const url = `${GCORE_API_BASE}${apiPath}`;
+  const headers = { Authorization: `APIKey ${cleanToken}` };
+
+  const attemptPorts: Array<number | null> =
+    bootstrapPort !== null ? [null, bootstrapPort, bootstrapPort] : [null, null];
+
+  let lastErr: unknown;
+  let resp: { status: number; body: string } | null = null;
+  for (let i = 0; i < attemptPorts.length; i += 1) {
+    try {
+      resp = await requestViaOptionalProxy(method, url, headers, body, attemptPorts[i]);
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientGcoreNetworkError(err) || i === attemptPorts.length - 1) {
+        throw err;
+      }
+      if (attemptPorts[i] === attemptPorts[i + 1]) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+  if (!resp) {
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'Ошибка Gcore API'));
+  }
+
   let data: T | null = null;
   try {
     data = resp.body ? (JSON.parse(resp.body) as T) : null;
@@ -350,7 +376,13 @@ export async function autoSetupGcoreCdn(
   originDomain: string,
   bootstrapPort: number | null,
   onLog?: GcoreLogFn
-): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  gcoreDomain?: string;
+  resourceId?: number;
+  originGroupId?: number;
+  error?: string;
+}> {
   const cleanToken =
     typeof apiToken === 'string' ? apiToken.trim().replace(/^APIKey\s+/i, '') : '';
   const cleanOrigin =
@@ -427,7 +459,12 @@ export async function autoSetupGcoreCdn(
         return { ok: false, error: `Не удалось обновить опции ресурса: ${extractApiError(patchResp)}` };
       }
       await tryDisableWaap(cleanToken, existingMatch.cname, bootstrapPort, onLog);
-      return { ok: true, gcoreDomain: existingMatch.cname };
+      return {
+        ok: true,
+        gcoreDomain: existingMatch.cname,
+        resourceId: existingMatch.id,
+        originGroupId: existingMatch.originGroup,
+      };
     }
 
     onLog?.(`Создаём origin-группу Gcore для ${cleanOrigin}...`, 'info');
@@ -473,9 +510,18 @@ export async function autoSetupGcoreCdn(
     const finalCname = createResp.data?.cname || cname;
     await tryDisableWaap(cleanToken, finalCname, bootstrapPort, onLog);
     onLog?.(`Gcore CDN настроен автоматически: ${finalCname}`, 'info');
-    return { ok: true, gcoreDomain: finalCname };
+    return {
+      ok: true,
+      gcoreDomain: finalCname,
+      resourceId: createResp.data?.id,
+      originGroupId: ogResp.data.id,
+    };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const hint = isTransientGcoreNetworkError(err)
+      ? ' Если Gcore API блокируется провайдером, включите «Мой VPN» на соседней вкладке и повторите.'
+      : '';
+    const msg = `${rawMsg}${hint}`;
     onLog?.(`Ошибка Gcore API: ${msg}`, 'error');
     return { ok: false, error: msg };
   }

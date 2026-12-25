@@ -169,6 +169,35 @@ test('v1.3.2 elevatedTun: real PowerShell helper starts real sing-box via stdin 
 
   assert.equal(startedPort, freePort);
   assert.equal(helper.isRunning, true);
+  assert.equal(helper.hasActiveHelper, true);
   await helper.stop();
   assert.equal(helper.isRunning, false);
+  // Helper stays alive across stop() so subsequent starts need no second UAC prompt
+  assert.equal(helper.hasActiveHelper, true);
+  const restartedPort = await helper.start({
+    binPath: singboxBin,
+    config: cfg,
+    listenPort: freePort,
+    killSwitchIps: [],
+    runAsAdmin: false,
+    onLog: (m) => logs.push(m),
+    waitForListener: async (port, running) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && running()) {
+        const ok = await new Promise((res) => {
+          const s = net.createConnection({ host: '127.0.0.1', port });
+          s.once('connect', () => { s.destroy(); res(true); });
+          s.once('error', () => { s.destroy(); res(false); });
+        });
+        if (ok) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('listener timeout');
+    },
+  });
+  assert.equal(restartedPort, freePort);
+  assert.equal(helper.isRunning, true);
+  await helper.dispose();
+  assert.equal(helper.isRunning, false);
+  assert.equal(helper.hasActiveHelper, false);
 });

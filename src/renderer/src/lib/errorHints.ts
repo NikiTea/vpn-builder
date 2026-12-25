@@ -38,6 +38,9 @@ export function explainError(raw: string): string | null {
   if (lower.includes('context deadline exceeded') || lower.includes('etimedout') || lower.includes('timeout') || lower.includes('таймаут') || lower.includes('econnrefused')) {
     return 'Сервер не ответил вовремя. Проверьте интернет, выберите другой Clean IP или включите обход DPI (TLS Fragment).';
   }
+  if (lower.includes('dns: exchange failed') || lower.includes('ip sans') || lower.includes('cannot validate certificate for')) {
+    return 'Ошибка DoH DNS (несовпадение TLS-сертификата DNS-сервера). Перезапустите VPN после обновления или смените DNS-провайдер в настройках безопасности (Cloudflare / Quad9 / AdGuard).';
+  }
   if (lower.includes('tls') || lower.includes('handshake') || lower.includes('certificate')) {
     return 'Ошибка TLS-рукопожатия. Проверьте домен Gcore, смените IP-адрес узла или включите TLS Fragment в настройках безопасности.';
   }
