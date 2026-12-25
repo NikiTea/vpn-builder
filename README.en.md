@@ -2,7 +2,11 @@
 
 **[Choose a download and check SHA-256](https://nikitea.github.io/vpn-builder/en/)** · [Latest release](https://github.com/NikiTea/vpn-builder/releases/latest) · [Manual setup in Russian](https://github.com/NikiTea/cloudflare-vpn) · [Русский](README.md)
 
-Deploy BPB Worker Panel to your own Cloudflare Pages account, configure Gcore CDN and scan a subscription QR code on your phone. You need accounts with both providers. No VPS is required. Provider limits apply.
+**Create your own VPN for free in 4 simple steps.** No coding, no server rental, no paid VPN subscription. Just download the app and follow the instructions.
+
+VPN Builder is a free, open-source app for Windows, macOS and Linux. You can scan the subscription QR code on your phone with a compatible client.
+
+You need Cloudflare and Gcore accounts. The wizard helps deploy BPB Worker Panel to your own Cloudflare Pages account and configure Gcore CDN. Free usage depends on both providers' plan terms and limits; continued free access is not guaranteed.
 
 **New in [1.3.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.2)** — one-click update downloads with strict SHA-256 verification, **BPB Worker** upgrade with backup/rollback, **elevated TUN helper** on Windows (keeps user profiles intact without elevating the UI), **app-based Split Tunneling**, automatic Gcore Clean-IP & profile failover, optional OS Firewall **Kill Switch** (`netsh`/`pfctl`/`nft`), native OS notifications, global hotkey (`Ctrl+Shift+V`), **RU/EN UI** with device auto-detection, redesigned **light theme**, redacted `.zip` diagnostic bundles, and faster `urltest` failover (`1m`).
 
