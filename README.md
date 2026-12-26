@@ -25,7 +25,7 @@ The [verification page](https://nikitea.github.io/vpn-builder/en/verify/) includ
 ## Updating a release
 
 1. Run `node tools/release.mjs` to refresh the pinned release metadata from GitHub. Inspect the changed file names, sizes and checksums. Update the package mapping in `lib/product.ts` if needed.
-2. Produce updated versioned MP4, JPG and VTT files with the matching Portable build before changing the live verifier. Check the copy in both languages. Update the gallery if the desktop UI changes. The current screenshots show the 1.3.3 renderer with synthetic profile and subscription data. Never publish real keys or subscription links.
+2. The recording is pinned independently of the live verifier. When replacing it, update demoVersion, the transcript, the movie test, and the matching MP4, JPG and VTT files. Check the copy in both languages. Update the gallery if the desktop UI changes. The current screenshots show the 1.3.3 renderer with synthetic profile and subscription data. Never publish real keys or subscription links.
 3. Run `npm run build`, then `node tools/cards.mjs` to refresh the two social previews. Run the checks above and review the rendered pages before publishing. Include `.nojekyll` in the Pages branch.
 4. Keep unversioned links to the rolling release page for visitors who have disabled JavaScript or want a newer version.
 

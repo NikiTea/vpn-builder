@@ -79,7 +79,7 @@ for(const locale of ['ru','en']){
       await main.locator('.size').waitFor();
       for(const s of await page.locator('.terminal dd code').allTextContents())assert.ok(assets.some(a=>s.includes(a.name)));
       const movie=page.locator('.check-movie video');
-      assert.equal(await movie.getAttribute('src'),'/vpn-builder/verify-'+version+'-'+locale+'.mp4');
+      assert.equal(await movie.getAttribute('src'),'/vpn-builder/verify-1.3.3-'+locale+'.mp4');
       assert.equal(await movie.getAttribute('preload'),'none');
       assert.equal(await movie.getAttribute('autoplay'),null);
       await movie.evaluate(async el=>{el.textTracks[0].mode='hidden';el.muted=true;await el.play()});
@@ -88,7 +88,7 @@ for(const locale of ['ru','en']){
       assert.deepEqual(data,[24,1080,1920,6]);
       await page.locator('.check-movie summary').click();
       assert.equal(await page.locator('#movie-text').isVisible(),true);
-      const sample=assets.find(a=>a.name.includes('Portable'));
+      const sample={size:155633746}; // Recorded v1.3.3 Portable example
       const transcript=(await page.locator('#movie-text').innerText()).replace(/[ ,\u00a0]/g,'');
       assert.ok(transcript.includes(String(sample.size)));
       const caption=await movie.evaluate(el=>el.textTracks[0].cues[0].text);
