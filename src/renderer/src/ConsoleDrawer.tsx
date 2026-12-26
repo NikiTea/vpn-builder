@@ -1,18 +1,34 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
 import type { AppLogEvent } from '../../shared/types';
 import { MOTION_DISCLOSURE } from './lib/motionTokens';
 import { explainError, stripAnsi } from './lib/errorHints';
 
+export type LogEntry = AppLogEvent & { id?: number };
+
 interface ConsoleDrawerProps {
-  logs: AppLogEvent[];
+  logs: LogEntry[];
 }
 
-export function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
+export const ConsoleDrawer = React.memo(function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
   const [open, setOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
-  const errorCount = logs.filter((l) => l.level === 'error').length;
+  const errorCount = useMemo(() => logs.filter((l) => l.level === 'error').length, [logs]);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!open || !el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [open, logs]);
+
+  const handleScroll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
 
   return (
     <section className="console-drawer" aria-label="Лог работы">
@@ -49,7 +65,7 @@ export function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
             transition={MOTION_DISCLOSURE}
             className="console-drawer-motion"
           >
-            <div className="console-drawer-body ds-mono">
+            <div ref={bodyRef} className="console-drawer-body ds-mono" onScroll={handleScroll}>
               {logs.length === 0 ? (
                 <div className="muted">Логи операций появятся здесь...</div>
               ) : (
@@ -57,7 +73,7 @@ export function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
                   const cleanMsg = stripAnsi(l.message);
                   const hint = l.level === 'error' || l.level === 'warn' ? explainError(cleanMsg) : null;
                   return (
-                    <div key={idx} className={`log-line ${l.level}`}>
+                    <div key={l.id ?? idx} className={`log-line ${l.level}`}>
                       <div>
                         [{l.time}] [{l.source}] {cleanMsg}
                       </div>
@@ -72,4 +88,4 @@ export function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
       </AnimatePresence>
     </section>
   );
-}
+});

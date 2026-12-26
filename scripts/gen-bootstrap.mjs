@@ -24,7 +24,10 @@ function parseDotEnv(content) {
 
 function main() {
   const fileEnv = fs.existsSync(ENV_PATH) ? parseDotEnv(fs.readFileSync(ENV_PATH, 'utf8')) : {};
-  const get = (k, fallback = '') => String(process.env[k] || fileEnv[k] || fallback).trim();
+  const get = (k, fallback = '') => {
+    const raw = process.env[k] !== undefined ? process.env[k] : fileEnv[k];
+    return String(raw !== undefined ? raw : fallback).trim();
+  };
 
   const server = get('BOOTSTRAP_SERVER');
   const rawPort = get('BOOTSTRAP_PORT', '443');
@@ -37,7 +40,11 @@ function main() {
   const host = get('BOOTSTRAP_HOST') || sni;
   const wsPath = get('BOOTSTRAP_PATH', '/vl/gcore');
 
-  const enabled = get('BOOTSTRAP_ALLOW_EMBEDDED') === '1' && Boolean(server && uuid && sni);
+  const allowEmbedded = get('BOOTSTRAP_ALLOW_EMBEDDED') === '1';
+  if (allowEmbedded && process.env.CI === 'true' && get('BOOTSTRAP_CI_OVERRIDE') !== '1') {
+    throw new Error('Refusing BOOTSTRAP_ALLOW_EMBEDDED=1 in CI without BOOTSTRAP_CI_OVERRIDE=1');
+  }
+  const enabled = allowEmbedded && Boolean(server && uuid && sni);
   if (!enabled && server && uuid && sni) console.warn('Bootstrap credentials not embedded: set BOOTSTRAP_ALLOW_EMBEDDED=1 only for private builds.');
   const config = enabled
     ? {

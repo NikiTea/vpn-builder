@@ -19,6 +19,7 @@ function setup() {
     securePath: 'test',
   };
   let status = { myVpnRunning: false };
+  let trials = null;
   let notifyProxyStatus;
   window.nodeWrites = 0;
   window.emitProxyStatus = next => notifyProxyStatus(status = next);

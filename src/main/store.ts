@@ -60,11 +60,48 @@ function readProfileIndex(): ProfileIndex {
   }
   return data as ProfileIndex;
 }
+function safeRemoveFile(filePath: string): void {
+  try {
+    if (typeof fs.rmSync === 'function') {
+      fs.rmSync(filePath, { force: true });
+    } else if (typeof fs.unlinkSync === 'function') {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Best-effort temp cleanup
+  }
+}
+
+function makeUniqueTmpPath(filePath: string): string {
+  return `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+const storeQueues = new Map<string, Promise<unknown>>();
+function serializeStore<T>(profileId: string, action: () => Promise<T>): Promise<T> {
+  const prev = storeQueues.get(profileId) ?? Promise.resolve();
+  const result = prev.then(action, action);
+  const tail = result.catch(() => {});
+  storeQueues.set(profileId, tail);
+  void tail.finally(() => {
+    if (storeQueues.get(profileId) === tail) {
+      storeQueues.delete(profileId);
+    }
+  });
+  return result;
+}
+
 function writeProfileIndex(index: ProfileIndex): void {
   const file = profileIndexPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file + '.tmp', JSON.stringify(index, null, 2), { mode: 0o600 });
-  fs.renameSync(file + '.tmp', file);
+  const tmpPath = makeUniqueTmpPath(file);
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(index, null, 2), { mode: 0o600 });
+    fs.renameSync(tmpPath, file);
+    renamed = true;
+  } finally {
+    if (!renamed) safeRemoveFile(tmpPath);
+  }
 }
 export function getActiveProfileId(): string { return readProfileIndex().activeId; }
 export function getUserDataDir(id = getActiveProfileId()): string {
@@ -234,6 +271,13 @@ function backupCorruptStateFile(filePath: string): string | null {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const backupPath = path.join(path.dirname(filePath), `state.corrupt.${stamp}.json`);
     fs.copyFileSync(filePath, backupPath);
+    if (process.platform !== 'win32' && typeof fs.chmodSync === 'function') {
+      try {
+        fs.chmodSync(backupPath, 0o600);
+      } catch {
+        // Best-effort permission hardening
+      }
+    }
     return backupPath;
   } catch {
     return null;
@@ -375,14 +419,25 @@ function isValidPort(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
-function isValidNodeList(value: unknown): value is Array<[string, string]> {
+function isValidNodeEntry(item: unknown): item is [string, string] {
   return (
-    Array.isArray(value) &&
-    value.every(
-      (item) => Array.isArray(item) && item.length === 2 && typeof item[0] === 'string' && typeof item[1] === 'string'
-    )
+    Array.isArray(item) &&
+    item.length === 2 &&
+    typeof item[0] === 'string' &&
+    typeof item[1] === 'string' &&
+    item[0].trim().length > 0 &&
+    item[0].trim().length <= 253 &&
+    !/[\r\n\0\s]/.test(item[0].trim()) &&
+    !/[\r\n\0]/.test(item[1])
   );
 }
+
+function isValidNodeList(value: unknown): value is Array<[string, string]> {
+  return Array.isArray(value) && value.every(isValidNodeEntry);
+}
+
+const VALID_PROJECT_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?$/;
+const VALID_DOMAIN_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 function normalizeBuilderState(
   raw: Record<string, unknown>,
@@ -392,7 +447,13 @@ function normalizeBuilderState(
 
   const pickRequiredString = (key: 'projectName' | 'vlUUID' | 'trPass' | 'securePath' | 'tgProxyUser' | 'tgProxyPass'): string => {
     const val = hasOwn(raw, key) ? raw[key] : undefined;
-    if (isNonEmptyString(val)) return val;
+    if (isNonEmptyString(val)) {
+      if (key === 'projectName' && !VALID_PROJECT_NAME_RE.test(val)) {
+        migrated = true;
+        return initial.projectName;
+      }
+      return val;
+    }
     migrated = true;
     return initial[key]!;
   };
@@ -418,8 +479,23 @@ function normalizeBuilderState(
   };
 
   const rawNodes = hasOwn(raw, 'nodes') ? raw.nodes : undefined;
-  const hasValidNodes = isValidNodeList(rawNodes);
-  if (!hasValidNodes) migrated = true;
+  let normalizedNodes: Array<[string, string]>;
+  if (Array.isArray(rawNodes)) {
+    if (rawNodes.length === 0) {
+      normalizedNodes = [];
+    } else {
+      const validEntries = rawNodes
+        .filter(isValidNodeEntry)
+        .map(([ip, name]) => [ip.trim(), name] as [string, string]);
+      if (validEntries.length !== rawNodes.length) {
+        migrated = true;
+      }
+      normalizedNodes = validEntries.length > 0 ? validEntries : initial.nodes;
+    }
+  } else {
+    migrated = true;
+    normalizedNodes = initial.nodes;
+  }
 
   const rawPort = hasOwn(raw, 'tgProxyPort') ? raw.tgProxyPort : undefined;
   const validPort = isValidPort(rawPort);
@@ -474,7 +550,7 @@ function normalizeBuilderState(
     vlUUID: pickRequiredString('vlUUID'),
     trPass: pickRequiredString('trPass'),
     securePath: pickRequiredString('securePath'),
-    nodes: hasValidNodes ? rawNodes.map(([ip, name]) => [ip, name] as [string, string]) : initial.nodes,
+    nodes: normalizedNodes,
     autoReconnect: pickBoolean('autoReconnect'),
     protectSystemProxy: pickBoolean('protectSystemProxy'),
     tgProxyPort: validPort ? rawPort : initial.tgProxyPort,
@@ -515,7 +591,20 @@ function normalizeBuilderState(
     if (!hasOwn(raw, key) || raw[key] === undefined) continue;
     const val = raw[key];
     if (typeof val === 'string') {
-      state[key] = val;
+      if (key === 'gcoreDomain' || key === 'pendingGcoreDomain') {
+        const trimmed = val.trim();
+        if (trimmed === '') {
+          state[key] = '';
+          if (trimmed !== val) migrated = true;
+        } else if (trimmed.length <= 253 && VALID_DOMAIN_HOST_RE.test(trimmed)) {
+          state[key] = trimmed;
+          if (trimmed !== val) migrated = true;
+        } else {
+          migrated = true;
+        }
+      } else {
+        state[key] = val;
+      }
     } else {
       migrated = true;
     }
@@ -545,52 +634,100 @@ function hasRequiredBackupFields(value: unknown): value is Record<string, unknow
   );
 }
 
-export async function loadState(): Promise<BuilderState> {
-  const filePath = getStatePath();
-  if (fs.existsSync(filePath)) {
-    try {
-      const disk = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
-      const { data: raw, shouldReEncrypt } = await decodeState(disk);
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        if (isEncryptedState(disk)) throw new StateDecryptionError('Повреждена защищённая конфигурация; исходный файл сохранён.');
-        throw new Error('Invalid state root object');
-      }
-      const { state: merged, migrated } = normalizeBuilderState(raw as Record<string, unknown>);
-      const canEncrypt = await canEncryptState();
-      if (migrated || shouldReEncrypt || (canEncrypt && !isEncryptedState(disk))) {
-        try { await saveState(merged); } catch { throw new StateDecryptionError('Не удалось сохранить миграцию конфигурации. Исходный файл сохранён.'); }
-      }
-      return merged;
-    } catch (error) {
-      if (error instanceof StateDecryptionError) throw error;
-      lastCorruptBackupPath = backupCorruptStateFile(filePath);
-    }
-  }
-  const fresh = createInitialState();
-  await saveState(fresh);
-  return fresh;
-}
-
-export async function saveState(state: BuilderState, id = getActiveProfileId()): Promise<void> {
+async function saveStateUnlocked(state: BuilderState, id: string): Promise<void> {
   const filePath = getStatePath(id);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
+  const tmpPath = makeUniqueTmpPath(filePath);
   const canEncrypt = await canEncryptState();
   const payload = canEncrypt
     ? { encrypted: true, data: (await safeStorage.encryptStringAsync(JSON.stringify(state))).toString('base64') }
     : state;
-  if (!canEncrypt && fs.existsSync(filePath) && isEncryptedState(readDiskState(filePath))) {
-    throw new StateDecryptionError('Защищённое хранилище недоступно; запись отменена.');
+  if (!canEncrypt && fs.existsSync(filePath)) {
+    let existingRaw: string;
+    try {
+      existingRaw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      throw new StateDecryptionError('Не удалось проверить существующий state.json; запись в открытом виде отменена.');
+    }
+    let existingDisk: unknown = null;
+    try {
+      existingDisk = JSON.parse(existingRaw);
+    } catch {
+      existingDisk = null;
+    }
+    if (isEncryptedState(existingDisk)) {
+      throw new StateDecryptionError('Защищённое хранилище недоступно; запись отменена.');
+    }
   }
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+    renamed = true;
+  } finally {
+    if (!renamed) safeRemoveFile(tmpPath);
+  }
+}
+
+async function loadStateUnlocked(id: string): Promise<BuilderState> {
+  const filePath = getStatePath(id);
+  if (fs.existsSync(filePath)) {
+    let rawText: string | null = null;
+    try {
+      rawText = fs.readFileSync(filePath, 'utf8');
+    } catch (readErr) {
+      const code = (readErr as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT') {
+        // Transient or permission FS error (EBUSY/EPERM/EACCES): never treat as corrupt or wipe state.json.
+        throw readErr;
+      }
+    }
+    if (rawText !== null) {
+      try {
+        const disk = JSON.parse(rawText) as unknown;
+        const { data: raw, shouldReEncrypt } = await decodeState(disk);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          if (isEncryptedState(disk)) throw new StateDecryptionError('Повреждена защищённая конфигурация; исходный файл сохранён.');
+          throw new Error('Invalid state root object');
+        }
+        const { state: merged, migrated } = normalizeBuilderState(raw as Record<string, unknown>);
+        const canEncrypt = await canEncryptState();
+        if (migrated || shouldReEncrypt || (canEncrypt && !isEncryptedState(disk))) {
+          try { await saveStateUnlocked(merged, id); } catch { throw new StateDecryptionError('Не удалось сохранить миграцию конфигурации. Исходный файл сохранён.'); }
+        }
+        return merged;
+      } catch (error) {
+        if (error instanceof StateDecryptionError) throw error;
+        const backupPath = backupCorruptStateFile(filePath);
+        if (!backupPath) {
+          throw new StateDecryptionError('Обнаружен повреждённый state.json, но не удалось создать его резервную копию; перезапись отменена.');
+        }
+        lastCorruptBackupPath = backupPath;
+      }
+    }
+  }
+  const fresh = createInitialState();
+  await saveStateUnlocked(fresh, id);
+  return fresh;
+}
+
+export async function loadState(): Promise<BuilderState> {
+  const id = getActiveProfileId();
+  return serializeStore(id, () => loadStateUnlocked(id));
+}
+
+export async function saveState(state: BuilderState, id = getActiveProfileId()): Promise<void> {
+  return serializeStore(id, () => saveStateUnlocked(state, id));
 }
 
 export async function updateState(patch: Partial<BuilderState>): Promise<BuilderState> {
-  const current = await loadState();
-  const next: BuilderState = { ...current, ...patch };
-  await saveState(next);
-  return next;
+  const id = getActiveProfileId();
+  return serializeStore(id, async () => {
+    const current = await loadStateUnlocked(id);
+    const next: BuilderState = { ...current, ...patch };
+    await saveStateUnlocked(next, id);
+    return next;
+  });
 }
 
 export async function rotateProfileSecrets(): Promise<BuilderState> {
@@ -620,12 +757,15 @@ export async function importPortableBackup(rawJson: string, passphrase: string):
     throw new Error('Резервная копия повреждена: некорректная структура профиля.');
   }
   const { state: restored } = normalizeBuilderState(decrypted);
-  const current = await loadState();
-  if (current.accId && restored.accId !== current.accId) {
-    throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
-  }
-  await saveState(restored);
-  return restored;
+  const id = getActiveProfileId();
+  return serializeStore(id, async () => {
+    const current = await loadStateUnlocked(id);
+    if (current.accId && restored.accId !== current.accId) {
+      throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
+    }
+    await saveStateUnlocked(restored, id);
+    return restored;
+  });
 }
 
 // Same-account backup restore; validate before replacing the current file.
@@ -645,8 +785,11 @@ export async function restoreStateBackup(file: string): Promise<BuilderState> {
   const { data: rawRestored } = await decodeState(disk);
   if (!hasRequiredBackupFields(rawRestored)) throw new Error('Некорректная резервная копия.');
   const { state: restored } = normalizeBuilderState(rawRestored);
-  const current = await loadState();
-  if (current.accId && restored.accId !== current.accId) throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
-  await saveState(restored);
-  return restored;
+  const id = getActiveProfileId();
+  return serializeStore(id, async () => {
+    const current = await loadStateUnlocked(id);
+    if (current.accId && restored.accId !== current.accId) throw new Error('Копия принадлежит другому аккаунту Cloudflare. Восстановите её в отдельном профиле.');
+    await saveStateUnlocked(restored, id);
+    return restored;
+  });
 }

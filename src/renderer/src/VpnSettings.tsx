@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -6,6 +6,8 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   HardDriveDownload,
   KeyRound,
   Plus,
@@ -228,6 +230,12 @@ export function VpnSettings(props: VpnSettingsProps) {
 
   const [activeTab, setActiveTab] = useState<SettingsSection>('nodes');
   const [hotkeyDraft, setHotkeyDraft] = useState<string>(state?.hotkey ?? 'CommandOrControl+Shift+V');
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [showChainProxy, setShowChainProxy] = useState(false);
+
+  useEffect(() => {
+    setHotkeyDraft(state?.hotkey ?? 'CommandOrControl+Shift+V');
+  }, [state?.hotkey]);
   const locale = resolveLocale(state?.language || 'auto');
   const tr = I18N[locale];
   const localizedNav = [
@@ -281,8 +289,7 @@ export function VpnSettings(props: VpnSettingsProps) {
 
       <div className="settings-content">
         {/* 1. Подключение и Gcore IP */}
-        {activeTab === 'nodes' && (
-        <Tabs.Content value="nodes" forceMount asChild>
+        <Tabs.Content value="nodes" asChild>
           <motion.div
             key="tab-nodes"
             className="settings-pane"
@@ -507,6 +514,7 @@ export function VpnSettings(props: VpnSettingsProps) {
                         <td>
                           <input
                             type="checkbox"
+                            aria-label={`Выбрать ${r.ip}`}
                             disabled={!r.ok || busy}
                             checked={selectedScanIps.has(r.ip)}
                             onChange={(e) => onToggleScanIp(r.ip, e.target.checked)}
@@ -527,11 +535,9 @@ export function VpnSettings(props: VpnSettingsProps) {
           </section>
           </motion.div>
         </Tabs.Content>
-        )}
 
         {/* 2. Данные и доступы */}
-        {activeTab === 'access' && (
-        <Tabs.Content value="access" forceMount asChild>
+        <Tabs.Content value="access" asChild>
           <motion.div
             key="tab-access"
             className="settings-pane"
@@ -553,30 +559,47 @@ export function VpnSettings(props: VpnSettingsProps) {
               <div className="ds-kv-list">
                 {(
                   [
-                    ['Панель BPB', panelUrl],
-                    ['Логин панели', state.accEmail || '—'],
-                    ['VLESS UUID', state.vlUUID],
-                    ['Trojan пароль', state.trPass],
-                    ['Pages домен', state.mainDomain || '—'],
-                    ['Gcore домен', state.gcoreDomain || '—'],
-                    ['Secure Path', state.securePath],
-                  ] as Array<[string, string]>
-                ).map(([label, val]) => {
+                    ['Панель BPB', panelUrl, false],
+                    ['Логин панели', state.accEmail || '—', false],
+                    ['VLESS UUID', state.vlUUID, true],
+                    ['Trojan пароль', state.trPass, true],
+                    ['Pages домен', state.mainDomain || '—', false],
+                    ['Gcore домен', state.gcoreDomain || '—', false],
+                    ['Secure Path', state.securePath, true],
+                  ] as Array<[string, string, boolean]>
+                ).map(([label, val, sensitive]) => {
                   const isCopied = copiedKey === label;
+                  const isRevealed = !sensitive || Boolean(revealedSecrets[label]);
+                  const displayVal = !val ? '—' : isRevealed ? val : '••••••••••••••••';
                   return (
                     <div key={label} className="ds-kv-item">
                       <div className="ds-kv-meta">
                         <span className="ds-kv-label">{label}</span>
-                        <span className="ds-kv-value ds-mono">{val || '—'}</span>
+                        <span className="ds-kv-value ds-mono">{displayVal}</span>
                       </div>
-                      <button
-                        className="ds-btn ds-btn-ghost"
-                        disabled={!val || val === '—'}
-                        onClick={() => onCopy(label, val)}
-                      >
-                        {isCopied ? <Check size={14} /> : <Copy size={14} />}
-                        {isCopied ? 'Скопировано' : 'Копировать'}
-                      </button>
+                      <div className="ds-actions">
+                        {sensitive && val && (
+                          <button
+                            type="button"
+                            className="ds-icon-btn"
+                            aria-label={isRevealed ? `Скрыть ${label}` : `Показать ${label}`}
+                            title={isRevealed ? 'Скрыть' : 'Показать'}
+                            onClick={() =>
+                              setRevealedSecrets((prev) => ({ ...prev, [label]: !prev[label] }))
+                            }
+                          >
+                            {isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        )}
+                        <button
+                          className="ds-btn ds-btn-ghost"
+                          disabled={!val || val === '—'}
+                          onClick={() => onCopy(label, val)}
+                        >
+                          {isCopied ? <Check size={14} /> : <Copy size={14} />}
+                          {isCopied ? 'Скопировано' : 'Копировать'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -628,11 +651,9 @@ export function VpnSettings(props: VpnSettingsProps) {
           )}
           </motion.div>
         </Tabs.Content>
-        )}
 
         {/* 3. Безопасность и шифрование */}
-        {activeTab === 'security' && (
-        <Tabs.Content value="security" forceMount asChild>
+        <Tabs.Content value="security" asChild>
           <motion.div
             key="tab-security"
             className="settings-pane"
@@ -853,10 +874,12 @@ export function VpnSettings(props: VpnSettingsProps) {
               </div>
               <div
                 className="ds-add-ip-bar"
-                style={{ gridTemplateColumns: state?.chainProxyUrl ? '1fr auto auto' : '1fr auto' }}
+                style={{ gridTemplateColumns: state?.chainProxyUrl ? '1fr auto auto auto' : '1fr auto auto' }}
               >
                 <input
-                  type="text"
+                  type={showChainProxy ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
                   className="ds-input ds-mono"
                   aria-label="Ссылка Chain Proxy"
                   placeholder="socks5://user:pass@host:1080 или http://host:8080 (пусто = выкл)"
@@ -864,6 +887,15 @@ export function VpnSettings(props: VpnSettingsProps) {
                   disabled={busy}
                   onChange={(e) => onSetChainProxyDraft(e.target.value)}
                 />
+                <button
+                  type="button"
+                  className="ds-icon-btn"
+                  aria-label={showChainProxy ? 'Скрыть ссылку Chain Proxy' : 'Показать ссылку Chain Proxy'}
+                  title={showChainProxy ? 'Скрыть' : 'Показать'}
+                  onClick={() => setShowChainProxy((v) => !v)}
+                >
+                  {showChainProxy ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
                 <button
                   className="ds-btn ds-btn-primary"
                   disabled={busy}
@@ -932,11 +964,9 @@ export function VpnSettings(props: VpnSettingsProps) {
           </section>
           </motion.div>
         </Tabs.Content>
-        )}
 
         {/* 4. Маршрутизация */}
-        {activeTab === 'routing' && (
-        <Tabs.Content value="routing" forceMount asChild>
+        <Tabs.Content value="routing" asChild>
           <motion.div
             key="tab-routing"
             className="settings-pane"
@@ -1132,11 +1162,9 @@ export function VpnSettings(props: VpnSettingsProps) {
           </section>
           </motion.div>
         </Tabs.Content>
-        )}
 
         {/* 5. Резервная копия и обновления */}
-        {activeTab === 'backup' && (
-        <Tabs.Content value="backup" forceMount asChild>
+        <Tabs.Content value="backup" asChild>
           <motion.div
             key="tab-backup"
             className="settings-pane"
@@ -1383,10 +1411,14 @@ export function VpnSettings(props: VpnSettingsProps) {
                 Импорт .vpnbak
               </button>
             </div>
+            {portablePass.length > 0 && portablePass.length < 8 && (
+              <p className="ds-note ds-note-warn">
+                Введите ещё {8 - portablePass.length} симв. (минимум 8 символов для шифрования).
+              </p>
+            )}
           </section>
           </motion.div>
         </Tabs.Content>
-        )}
       </div>
     </Tabs.Root>
   );

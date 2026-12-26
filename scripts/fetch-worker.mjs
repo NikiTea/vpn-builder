@@ -6,8 +6,18 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const OUT_PATH = path.join(ROOT, 'resources', 'raw-worker.js');
-const BPB_RELEASE_URL = 'https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/v5.1.1/worker.js';
-const BPB_ZIP_URL = 'https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/v5.1.1/worker.zip';
+const BPB_RELEASE_URL = `https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/${BPB_TAG}/worker.js`;
+const BPB_ZIP_URL = `https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/${BPB_TAG}/worker.zip`;
+
+function writeFileAtomic(destPath, content) {
+  const stagedPath = `${destPath}.tmp`;
+  try {
+    fs.writeFileSync(stagedPath, content);
+    fs.renameSync(stagedPath, destPath);
+  } finally {
+    fs.rmSync(stagedPath, { force: true });
+  }
+}
 
 async function downloadBuffer(url, digest) {
   const res = await fetch(url, {
@@ -36,7 +46,7 @@ async function main() {
     console.log('Downloading BPB Worker Panel v5.1.1 worker.js...');
     const buf = await downloadBuffer(BPB_RELEASE_URL, process.env.BPB_WORKER_SHA256 || digest('worker.js'));
     if (buf.toString('utf8').includes('export{Bo as default};')) {
-      fs.writeFileSync(OUT_PATH, buf);
+      writeFileAtomic(OUT_PATH, buf);
       markCache(OUT_PATH, BPB_TAG);
       console.log('Saved raw-worker.js from GitHub release');
       return;
@@ -64,8 +74,17 @@ async function main() {
     }
     const candidate = path.join(tmpDir, 'worker.js');
     if (fs.existsSync(candidate)) {
-      if (fs.readFileSync(candidate, 'utf8').includes('export{Bo as default};')) {
-        fs.copyFileSync(candidate, OUT_PATH);
+      if (!fs.lstatSync(candidate).isFile()) {
+        throw new Error('Extracted worker.js is not a regular file');
+      }
+      const realTmpDir = fs.realpathSync(tmpDir);
+      const realCandidate = fs.realpathSync(candidate);
+      if (!realCandidate.startsWith(realTmpDir + path.sep)) {
+        throw new Error('Extracted worker.js escapes temporary directory');
+      }
+      const workerBuf = fs.readFileSync(realCandidate);
+      if (workerBuf.toString('utf8').includes('export{Bo as default};')) {
+        writeFileAtomic(OUT_PATH, workerBuf);
         markCache(OUT_PATH, BPB_TAG);
         console.log('Saved raw-worker.js from worker.zip');
         return;

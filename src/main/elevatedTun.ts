@@ -1,10 +1,65 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { sanitizeAllowIps } from './killSwitch';
+import { buildWindowsBlockChunks, buildWindowsScopedBlockRules } from './killSwitch';
+
+const MAX_SOCK_BUFFER_BYTES = 512 * 1024;
+const STOP_TIMEOUT_MS = 6000;
+const DISPOSE_TIMEOUT_MS = 6000;
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function resolveExpectedBinaryIntegrity(binPath: string): { expectedBinPath: string; expectedBinSha256: string } {
+  const expectedBinPath = fs.realpathSync(binPath);
+  const integrityFile = `${expectedBinPath}.integrity.json`;
+  let expectedBinSha256 = '';
+  if (fs.existsSync(integrityFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(integrityFile, 'utf8')) as { sha256?: unknown };
+      if (typeof parsed.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(parsed.sha256.trim())) {
+        expectedBinSha256 = parsed.sha256.trim().toLowerCase();
+      }
+    } catch {
+      // Fall back to hashing the verified binary directly
+    }
+  }
+  if (!expectedBinSha256) {
+    expectedBinSha256 = crypto.createHash('sha256').update(fs.readFileSync(expectedBinPath)).digest('hex').toLowerCase();
+  }
+  return { expectedBinPath, expectedBinSha256 };
+}
+
+function lockDownHelperDir(helperDir: string): void {
+  if (process.platform !== 'win32') return;
+  try {
+    const args = [
+      helperDir,
+      '/inheritance:r',
+      '/grant:r',
+      '*S-1-5-32-544:(OI)(CI)F',
+      '*S-1-5-18:(OI)(CI)F',
+    ];
+    try {
+      const user = os.userInfo().username;
+      if (user && !/[\r\n\0]/.test(user)) {
+        args.push(`${user}:(OI)(CI)F`);
+      }
+    } catch {
+      // ignore userInfo errors
+    }
+    execFileSync('icacls', args, { windowsHide: true, timeout: 5000, stdio: 'ignore' });
+  } catch {
+    // Best-effort ACL tightening
+  }
+}
 
 export type ElevatedTunLogFn = (msg: string, level?: 'info' | 'warn' | 'error') => void;
 export type ElevatedTunExitFn = (code: number | null) => void;
@@ -13,16 +68,47 @@ export function buildTunHelperScript(): string {
   return [
     'param(',
     '  [Parameter(Mandatory=$true)][int]$Port,',
-    '  [Parameter(Mandatory=$true)][string]$Token',
+    '  [Parameter(Mandatory=$true)][string]$TokenFile',
     ')',
     "$ErrorActionPreference = 'Stop'",
     '$client = $null',
     '$proc = $null',
     '$ksApplied = $false',
+    '$ksRuleNames = @()',
+    '$token = ""',
+    '$expectedBinPath = ""',
+    '$expectedBinSha256 = ""',
+    'try {',
+    '  if (-not (Test-Path -LiteralPath $TokenFile)) { throw "Token file missing" }',
+    '  $rawInit = ([System.IO.File]::ReadAllText($TokenFile, [System.Text.Encoding]::UTF8)).Trim()',
+    '  if ($rawInit.StartsWith("{")) {',
+    '    $initMeta = $rawInit | ConvertFrom-Json',
+    '    $token = ([string]$initMeta.token).Trim()',
+    '    $expectedBinPath = ([string]$initMeta.expectedBinPath).Trim()',
+    '    $expectedBinSha256 = ([string]$initMeta.expectedBinSha256).Trim().ToLowerInvariant()',
+    '  } else {',
+    '    $token = $rawInit',
+    '  }',
+    '} finally {',
+    '  try { Remove-Item -LiteralPath $TokenFile -Force -ErrorAction SilentlyContinue } catch {}',
+    '}',
+    'if (-not $token) { throw "Empty auth token" }',
+    'if (-not $expectedBinPath -or $expectedBinSha256 -notmatch "^[0-9a-f]{64}$") { throw "Missing pinned binary integrity metadata" }',
     'function Remove-KsRules {',
-    '  foreach ($name in @("VPNBuilderKillSwitch_BlockOut","VPNBuilderKillSwitch_AllowLoopback","VPNBuilderKillSwitch_AllowLan","VPNBuilderKillSwitch_AllowNodes")) {',
+    '  try {',
+    '    Get-NetFirewallRule -DisplayName "VPNBuilderKillSwitch_*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue',
+    '  } catch {}',
+    '  $names = New-Object "System.Collections.Generic.HashSet[string]"',
+    '  foreach ($n in @("VPNBuilderKillSwitch_BlockOut","VPNBuilderKillSwitch_AllowLoopback","VPNBuilderKillSwitch_AllowLan","VPNBuilderKillSwitch_AllowNodes")) {',
+    '    $names.Add($n) | Out-Null',
+    '  }',
+    '  foreach ($n in $script:ksRuleNames) {',
+    '    if ($n) { $names.Add([string]$n) | Out-Null }',
+    '  }',
+    '  foreach ($name in $names) {',
     '    try { & netsh advfirewall firewall delete rule "name=$name" *> $null } catch {}',
     '  }',
+    '  $script:ksRuleNames = @()',
     '}',
     'function Stop-CurrentProc {',
     '  if ($script:proc) {',
@@ -48,8 +134,9 @@ export function buildTunHelperScript(): string {
     '  $reader = New-Object System.IO.StreamReader($stream, $utf8, $false, 65536, $true)',
     '  $writer = New-Object System.IO.StreamWriter($stream, $utf8, 4096, $true)',
     '  $writer.NewLine = "`n"',
-    '  $writer.WriteLine("AUTH $Token")',
+    '  $writer.WriteLine("AUTH $token")',
     '  $writer.Flush()',
+    '  $token = $null',
     '  $cmdTask = $reader.ReadLineAsync()',
     '  $outTask = $null',
     '  $errTask = $null',
@@ -98,17 +185,41 @@ export function buildTunHelperScript(): string {
     '          $binPath = [string]$init.binPath',
     '          $configJson = [string]$init.configJson',
     '          if (-not (Test-Path -LiteralPath $binPath)) { throw "Binary not found: $binPath" }',
-    '          if ($init.killSwitchIps -and $init.killSwitchIps.Count -gt 0) {',
+    '          $resolvedBinPath = [System.IO.Path]::GetFullPath($binPath)',
+    '          if (-not [string]::Equals($resolvedBinPath, $expectedBinPath, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Refused untrusted binary path" }',
+    '          $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedBinPath).Hash.ToLowerInvariant()',
+    '          if ($actualHash -ne $expectedBinSha256) { throw "Binary SHA-256 verification failed" }',
+    '          if ($init.killSwitchBlockRules -and $init.killSwitchBlockRules.Count -gt 0) {',
     '            Remove-KsRules',
-    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLoopback dir=out action=allow remoteip=127.0.0.0/8,::1 enable=yes *> $null',
-    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowLan dir=out action=allow remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fe80::/10 enable=yes *> $null',
-    '            $ips = ($init.killSwitchIps -join ",")',
-    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_AllowNodes dir=out action=allow "remoteip=$ips" enable=yes *> $null',
-    '            & netsh advfirewall firewall add rule name=VPNBuilderKillSwitch_BlockOut dir=out action=block remoteip=0.0.0.0/0,::/0 enable=yes *> $null',
+    '            $appliedNames = @()',
+    '            for ($i = 0; $i -lt $init.killSwitchBlockRules.Count; $i++) {',
+    '              $rule = $init.killSwitchBlockRules[$i]',
+    '              $localIp = [string]$rule.localip',
+    '              $remoteIp = [string]$rule.remoteip',
+    '              if ($localIp -notmatch "^[0-9a-fA-F:.,/]+$" -or $remoteIp -notmatch "^[0-9a-fA-F:.,/]+$") { throw "Invalid killSwitch CIDR rule" }',
+    '              $ruleName = "VPNBuilderKillSwitch_BlockOut_$i"',
+    '              & netsh advfirewall firewall add rule "name=$ruleName" dir=out action=block "localip=$localIp" "remoteip=$remoteIp" enable=yes *> $null',
+    '              if ($LASTEXITCODE -ne 0) { throw "netsh add rule failed with exit code $LASTEXITCODE" }',
+    '              $appliedNames += $ruleName',
+    '            }',
+    '            $script:ksRuleNames = $appliedNames',
+    '            $script:ksApplied = $true',
+    '          } elseif ($init.killSwitchBlockChunks -and $init.killSwitchBlockChunks.Count -gt 0) {',
+    '            Remove-KsRules',
+    '            $appliedNames = @()',
+    '            for ($i = 0; $i -lt $init.killSwitchBlockChunks.Count; $i++) {',
+    '              $chunk = [string]$init.killSwitchBlockChunks[$i]',
+    '              if ($chunk -notmatch "^[0-9a-fA-F:.,/]+$") { throw "Invalid killSwitch CIDR chunk" }',
+    '              $ruleName = "VPNBuilderKillSwitch_BlockOut_$i"',
+    '              & netsh advfirewall firewall add rule "name=$ruleName" dir=out action=block "remoteip=$chunk" enable=yes *> $null',
+    '              if ($LASTEXITCODE -ne 0) { throw "netsh add rule failed with exit code $LASTEXITCODE" }',
+    '              $appliedNames += $ruleName',
+    '            }',
+    '            $script:ksRuleNames = $appliedNames',
     '            $script:ksApplied = $true',
     '          }',
     '          $psi = New-Object System.Diagnostics.ProcessStartInfo',
-    '          $psi.FileName = $binPath',
+    '          $psi.FileName = $resolvedBinPath',
     '          $psi.Arguments = "run -c stdin"',
     '          $psi.UseShellExecute = $false',
     '          $psi.CreateNoWindow = $true',
@@ -136,6 +247,28 @@ export function buildTunHelperScript(): string {
     '    }',
     '    if ($script:proc -and $script:proc.HasExited) {',
     '      $exitCode = $script:proc.ExitCode',
+    '      try {',
+    '        if ($outOpen -and $outTask) {',
+    '          if ($outTask.Wait(200) -and -not $outTask.IsFaulted -and -not $outTask.IsCanceled -and $null -ne $outTask.Result) {',
+    '            $b64 = [Convert]::ToBase64String($utf8.GetBytes($outTask.Result))',
+    '            try { $writer.WriteLine("LOG $b64"); $writer.Flush() } catch {}',
+    '          }',
+    '        }',
+    '        if ($errOpen -and $errTask) {',
+    '          if ($errTask.Wait(200) -and -not $errTask.IsFaulted -and -not $errTask.IsCanceled -and $null -ne $errTask.Result) {',
+    '            $b64 = [Convert]::ToBase64String($utf8.GetBytes($errTask.Result))',
+    '            try { $writer.WriteLine("ERR $b64"); $writer.Flush() } catch {}',
+    '          }',
+    '        }',
+    '        while ($null -ne ($remOut = $script:proc.StandardOutput.ReadLine())) {',
+    '          $b64 = [Convert]::ToBase64String($utf8.GetBytes($remOut))',
+    '          try { $writer.WriteLine("LOG $b64"); $writer.Flush() } catch { break }',
+    '        }',
+    '        while ($null -ne ($remErr = $script:proc.StandardError.ReadLine())) {',
+    '          $b64 = [Convert]::ToBase64String($utf8.GetBytes($remErr))',
+    '          try { $writer.WriteLine("ERR $b64"); $writer.Flush() } catch { break }',
+    '        }',
+    '      } catch {}',
     '      Stop-CurrentProc',
     '      $outOpen = $false; $errOpen = $false; $outTask = $null; $errTask = $null',
     '      try { $writer.WriteLine("EXIT $exitCode"); $writer.Flush() } catch { break }',
@@ -179,7 +312,9 @@ export interface ElevatedTunStartOptions {
 export class ElevatedTunProcess {
   private socket: net.Socket | null = null;
   private server: net.Server | null = null;
+  private helperDir: string | null = null;
   private helperScriptPath: string | null = null;
+  private tokenFilePath: string | null = null;
   private stopping = false;
   private started = false;
   private ready = false;
@@ -198,6 +333,14 @@ export class ElevatedTunProcess {
   }
 
   private cleanupFiles(): void {
+    if (this.tokenFilePath) {
+      try {
+        fs.rmSync(this.tokenFilePath, { force: true });
+      } catch {
+        // Best-effort
+      }
+      this.tokenFilePath = null;
+    }
     if (this.helperScriptPath) {
       try {
         fs.rmSync(this.helperScriptPath, { force: true });
@@ -205,6 +348,14 @@ export class ElevatedTunProcess {
         // Best-effort
       }
       this.helperScriptPath = null;
+    }
+    if (this.helperDir) {
+      try {
+        fs.rmSync(this.helperDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort
+      }
+      this.helperDir = null;
     }
   }
 
@@ -267,13 +418,25 @@ export class ElevatedTunProcess {
     }
   }
 
-  private async ensureHelperConnected(runAsAdmin: boolean): Promise<void> {
+  private async ensureHelperConnected(runAsAdmin: boolean, binPath: string): Promise<void> {
     if (this.hasActiveHelper) return;
 
+    const { expectedBinPath, expectedBinSha256 } = resolveExpectedBinaryIntegrity(binPath);
     const token = crypto.randomBytes(32).toString('hex');
-    const helperPath = path.join(os.tmpdir(), `vpn-builder-tun-helper-${process.pid}-${Date.now()}.ps1`);
+    const helperDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vpnb-tun-'));
+    lockDownHelperDir(helperDir);
+    const helperPath = path.join(helperDir, 'helper.ps1');
+    const tokenFilePath = path.join(helperDir, 'token.txt');
+    const tokenPayload = JSON.stringify({
+      token,
+      expectedBinPath,
+      expectedBinSha256,
+    });
     fs.writeFileSync(helperPath, buildTunHelperScript(), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tokenFilePath, tokenPayload, { encoding: 'utf8', mode: 0o600 });
+    this.helperDir = helperDir;
     this.helperScriptPath = helperPath;
+    this.tokenFilePath = tokenFilePath;
 
     let authResolved = false;
     let resolveAuth!: () => void;
@@ -299,12 +462,16 @@ export class ElevatedTunProcess {
       sock.on('error', () => {});
       sock.on('data', (chunk: Buffer) => {
         buf += chunk.toString('utf8');
+        if (Buffer.byteLength(buf, 'utf8') > MAX_SOCK_BUFFER_BYTES) {
+          sock.destroy();
+          return;
+        }
         let idx: number;
         while ((idx = buf.indexOf('\n')) !== -1) {
           const line = buf.slice(0, idx).replace(/\r$/, '');
           buf = buf.slice(idx + 1);
           if (!authed) {
-            if (line !== `AUTH ${token}`) {
+            if (!timingSafeEqualStr(line, `AUTH ${token}`)) {
               sock.destroy();
               return;
             }
@@ -327,6 +494,10 @@ export class ElevatedTunProcess {
       });
 
       sock.on('close', () => {
+        if (!authed) {
+          // Ignore unauthenticated probes closing so they cannot abort the legitimate helper handshake
+          return;
+        }
         if (this.socket === sock) {
           this.socket = null;
         }
@@ -368,8 +539,8 @@ export class ElevatedTunProcess {
 
     const psExe = getPowershellExe();
     const launcherScript = runAsAdmin
-      ? "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-Token',$env:VPN_HELPER_TOKEN); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a -Verb RunAs"
-      : "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-Token',$env:VPN_HELPER_TOKEN); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a";
+      ? "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-TokenFile',('\"' + $env:VPN_HELPER_TOKEN_FILE + '\"')); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a -Verb RunAs"
+      : "$ErrorActionPreference='Stop'; $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',('\"' + $env:VPN_HELPER_PS1 + '\"'),'-Port',$env:VPN_HELPER_PORT,'-TokenFile',('\"' + $env:VPN_HELPER_TOKEN_FILE + '\"')); Start-Process -FilePath $env:VPN_PS_EXE -ArgumentList $a";
 
     const uacPromise = new Promise<void>((resolve, reject) => {
       execFile(
@@ -383,7 +554,7 @@ export class ElevatedTunProcess {
             VPN_PS_EXE: psExe,
             VPN_HELPER_PS1: helperPath,
             VPN_HELPER_PORT: String(ctrlPort),
-            VPN_HELPER_TOKEN: token,
+            VPN_HELPER_TOKEN_FILE: tokenFilePath,
           },
         },
         (err, _stdout, stderr) => {
@@ -435,18 +606,22 @@ export class ElevatedTunProcess {
     this.activeOpts = opts;
 
     const reused = this.hasActiveHelper;
-    await this.ensureHelperConnected(opts.runAsAdmin !== false);
+    await this.ensureHelperConnected(opts.runAsAdmin !== false, opts.binPath);
 
     const sock = this.socket;
     if (!sock || sock.destroyed) {
       throw new Error('Потеряно соединение с elevated TUN-хелпером.');
     }
 
-    const safeKsIps = opts.killSwitchIps ? sanitizeAllowIps(opts.killSwitchIps) : [];
+    const killSwitchBlockRules =
+      opts.killSwitchIps && opts.killSwitchIps.length > 0 ? buildWindowsScopedBlockRules(opts.killSwitchIps) : [];
+    const killSwitchBlockChunks =
+      opts.killSwitchIps && opts.killSwitchIps.length > 0 ? buildWindowsBlockChunks(opts.killSwitchIps) : [];
     const initPayload = JSON.stringify({
-      binPath: opts.binPath,
+      binPath: fs.realpathSync(opts.binPath),
       configJson: JSON.stringify(opts.config),
-      killSwitchIps: safeKsIps,
+      killSwitchBlockRules,
+      killSwitchBlockChunks,
     });
     const b64 = Buffer.from(initPayload, 'utf8').toString('base64');
 
@@ -512,7 +687,7 @@ export class ElevatedTunProcess {
             resolve();
           }
         };
-        const timer = setTimeout(finish, 2500);
+        const timer = setTimeout(finish, STOP_TIMEOUT_MS);
         this.pendingStop = { resolve: finish };
         try {
           sock.write('STOP\n', 'utf8');
@@ -553,7 +728,7 @@ export class ElevatedTunProcess {
             resolve();
           }
         };
-        const timer = setTimeout(finish, 2000);
+        const timer = setTimeout(finish, DISPOSE_TIMEOUT_MS);
         sock.once('close', finish);
         try {
           sock.write('QUIT\n', 'utf8');

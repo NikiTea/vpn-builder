@@ -531,6 +531,37 @@ test('store.loadState normalizes invalid/empty/null/out-of-range fields, strips 
   assert.deepEqual(plain(reloaded.nodes), []);
 });
 
+test('store.loadState replaces invalid projectName format and preserves valid names', async () => {
+  const { memFs, store } = createStoreFixture();
+  memFs.files.set(
+    'state.json',
+    JSON.stringify({
+      projectName: '../Bad Name!',
+      vlUUID: '00000000-0000-4000-8000-000000000000',
+      trPass: 'valid-password-123456',
+      securePath: 'valid-secure-path-1234',
+      tgProxyUser: 'tguser1',
+      tgProxyPass: 'tgpass123456',
+    })
+  );
+  const replaced = await store.loadState();
+  assert.ok(replaced.projectName.startsWith('weather-notes-'));
+
+  memFs.files.set(
+    'state.json',
+    JSON.stringify({
+      projectName: 'p',
+      vlUUID: '00000000-0000-4000-8000-000000000000',
+      trPass: 'valid-password-123456',
+      securePath: 'valid-secure-path-1234',
+      tgProxyUser: 'tguser1',
+      tgProxyPass: 'tgpass123456',
+    })
+  );
+  const preservedShort = await store.loadState();
+  assert.equal(preservedShort.projectName, 'p');
+});
+
 test('store.readProfileIndex rejects invalid JSON and non-object roots without modifying profiles.json', async () => {
   const { memFs, store } = createStoreFixture();
   for (const raw of ['{broken', 'null', '[]']) {

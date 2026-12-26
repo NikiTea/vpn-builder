@@ -67,6 +67,11 @@ const BLOCKED_INHERITED_ENV_KEYS: ReadonlySet<string> = new Set([
   'wrangler_home',
   'home',
   'userprofile',
+  'node_options',
+  'node_extra_ca_certs',
+  'node_tls_reject_unauthorized',
+  'ssl_cert_file',
+  'ssl_cert_dir',
 ]);
 
 export type CfLogFn = (msg: string, level?: 'info' | 'warn' | 'error') => void;
@@ -120,7 +125,14 @@ function ensureWranglerPreloadShim(): string {
   const content = "Object.defineProperty(process,'defaultApp',{value:true,configurable:true});\n";
   if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf8') !== content) {
     fs.mkdirSync(path.dirname(shimPath), { recursive: true });
-    fs.writeFileSync(shimPath, content, 'utf8');
+    fs.writeFileSync(shimPath, content, { encoding: 'utf8', mode: 0o600 });
+  }
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(shimPath, 0o600);
+    } catch {
+      // Best-effort permission tightening.
+    }
   }
   return shimPath;
 }
@@ -614,6 +626,55 @@ function httpsOverHttpProxy<T>(
   });
 }
 
+async function readBoundedCfJson<T>(res: Response): Promise<CfApiResponse<T>['data']> {
+  const contentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
+  if (contentLength !== null) {
+    const parsedLen = Number(contentLength);
+    if (Number.isFinite(parsedLen) && parsedLen > MAX_CF_RESPONSE_BYTES) {
+      throw new Error('Ответ Cloudflare API превысил допустимый размер (10 МБ).');
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_CF_RESPONSE_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Ответ Cloudflare API превысил допустимый размер (10 МБ).');
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    try {
+      return JSON.parse(raw) as CfApiResponse<T>['data'];
+    } catch {
+      return null;
+    }
+  }
+  if (typeof res.text === 'function') {
+    const raw = await res.text();
+    if (Buffer.byteLength(raw, 'utf8') > MAX_CF_RESPONSE_BYTES) {
+      throw new Error('Ответ Cloudflare API превысил допустимый размер (10 МБ).');
+    }
+    try {
+      return JSON.parse(raw) as CfApiResponse<T>['data'];
+    } catch {
+      return null;
+    }
+  }
+  return (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
+}
+
 async function sendCfRequestOnce<T = unknown>(
   token: string,
   endpoint: string,
@@ -643,10 +704,13 @@ async function sendCfRequestOnce<T = unknown>(
       body: payload,
       signal: AbortSignal.timeout(12_000),
     });
-    const data = (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
+    const data = await readBoundedCfJson<T>(res);
     return { status: res.status, ok: res.ok, data };
   } catch (directErr) {
-    if (!opts.bootstrapPort) {
+    if (
+      !opts.bootstrapPort ||
+      (directErr instanceof Error && directErr.message.includes('превысил допустимый размер'))
+    ) {
       throw directErr;
     }
     return httpsOverHttpProxy<T>(url, method, headers, payload, opts.bootstrapPort);

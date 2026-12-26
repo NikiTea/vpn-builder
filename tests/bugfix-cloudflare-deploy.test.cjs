@@ -178,6 +178,16 @@ function createDeployFixture({
   if (Object.keys(stateOverrides).length > 0) {
     seedPromise = store.updateState(stateOverrides);
   }
+  const deployStore =
+    typeof stateOverrides.projectName === 'string'
+      ? {
+          ...store,
+          loadState: async () => ({
+            ...(await store.loadState()),
+            projectName: stateOverrides.projectName,
+          }),
+        }
+      : store;
 
   const rawWorkerPath = path.join('/app', 'resources', 'raw-worker.js');
   memFs.files.set(rawWorkerPath, rawWorker);
@@ -246,7 +256,7 @@ function createDeployFixture({
     mocks: {
       'node:fs': memFs.fsMock,
       electron: { app: { isPackaged: false, getPath: () => '/user-data', getAppPath: () => '/app' } },
-      './store': store,
+      './store': deployStore,
       './cloudflare': cloudflare,
     },
   });

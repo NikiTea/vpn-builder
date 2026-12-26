@@ -52,6 +52,7 @@ function currentTargets() {
 
 function findFileRecursive(dir, filename) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       const found = findFileRecursive(full, filename);
@@ -137,7 +138,15 @@ async function main() {
       if (!foundBin) {
         throw new Error(`Extracted archive did not contain ${spec.binName}`);
       }
-      fs.copyFileSync(foundBin, stagedBin);
+      if (!fs.lstatSync(foundBin).isFile()) {
+        throw new Error(`Extracted ${spec.binName} is not a regular file`);
+      }
+      const realTmpDir = fs.realpathSync(tmpDir);
+      const realFoundBin = fs.realpathSync(foundBin);
+      if (!realFoundBin.startsWith(realTmpDir + path.sep)) {
+        throw new Error(`Extracted ${spec.binName} escapes temporary directory`);
+      }
+      fs.copyFileSync(realFoundBin, stagedBin);
       if (process.platform !== 'win32') {
         fs.chmodSync(stagedBin, 0o755);
       }

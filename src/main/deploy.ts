@@ -165,6 +165,7 @@ export async function deployBpbPages(
 
   const { accId, accEmail, token } = await ensureAccountInfo(bootstrapPort, onLog);
   const state = await loadState();
+  const useExplicitToken = Boolean(state.cfApiToken?.trim());
   const rawTargetDomain =
     gcoreDomain !== undefined && gcoreDomain.trim() !== '' ? gcoreDomain : state.gcoreDomain;
   const normalizedGcoreDomain =
@@ -181,7 +182,7 @@ export async function deployBpbPages(
     const kvListResp = await cfRequest<Array<{ id: string; title: string }>>(
       token,
       `/accounts/${encodedAccId}/storage/kv/namespaces?per_page=${KV_PAGE_SIZE}&page=${page}`,
-      { bootstrapPort }
+      { bootstrapPort, useExplicitToken }
     );
     const pageItems = unwrapCf(kvListResp, 'List KV namespaces');
     if (!Array.isArray(pageItems)) {
@@ -211,6 +212,7 @@ export async function deployBpbPages(
       {
         method: 'POST',
         bootstrapPort,
+        useExplicitToken,
         body: { title: kvTitle },
       }
     );
@@ -239,7 +241,7 @@ export async function deployBpbPages(
   const getProjResp = await cfRequest<{ subdomain?: string }>(
     token,
     `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}`,
-    { bootstrapPort }
+    { bootstrapPort, useExplicitToken }
   );
   let project: { subdomain?: string };
   if (getProjResp.status === 404) {
@@ -249,6 +251,7 @@ export async function deployBpbPages(
       {
         method: 'POST',
         bootstrapPort,
+        useExplicitToken,
         body: {
           name: state.projectName,
           production_branch: 'main',
@@ -265,6 +268,7 @@ export async function deployBpbPages(
       {
         method: 'PATCH',
         bootstrapPort,
+        useExplicitToken,
         body: { deployment_configs: deploymentConfigs },
       }
     );
@@ -274,6 +278,19 @@ export async function deployBpbPages(
   const mainDomain = project?.subdomain || `${state.projectName}.pages.dev`;
 
   const rawWorker = fs.readFileSync(rawWorkerPath, 'utf8');
+  if (path.basename(rawWorkerPath) === 'raw-worker.override.js') {
+    const shaPath = `${rawWorkerPath}.sha256`;
+    if (fs.existsSync(shaPath)) {
+      const expectedHex = String(fs.readFileSync(shaPath, 'utf8')).trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(expectedHex)) {
+        throw new Error('Повреждён файл контрольной суммы raw-worker.override.js.sha256');
+      }
+      const actualHex = crypto.createHash('sha256').update(Buffer.from(rawWorker, 'utf8')).digest('hex');
+      if (!crypto.timingSafeEqual(Buffer.from(actualHex, 'hex'), Buffer.from(expectedHex, 'hex'))) {
+        throw new Error('Контрольная сумма SHA-256 файла raw-worker.override.js не совпала! Деплой отменён.');
+      }
+    }
+  }
   const exportMarker = 'export{Bo as default};';
   if (!rawWorker.includes(exportMarker)) {
     throw new Error('Формат raw-worker.js не содержит ожидаемый export{Bo as default};');
@@ -376,10 +393,27 @@ export { __gcoreSubWrapper as default };
     `const EMBEDED_SETTINGS = ${safeJsonForScript(embeddedSettings)};${patchedWorker}`,
   ].join('\n');
 
-  const workDir = path.join(app.getPath('userData'), 'deploy-build');
+  const userDataDir = app.getPath('userData');
+  let workDir: string;
+  let isTempWorkDir = false;
+  if (typeof fs.mkdtempSync === 'function') {
+    fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    workDir = fs.mkdtempSync(path.join(userDataDir, 'deploy-build-'));
+    isTempWorkDir = true;
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(workDir, 0o700);
+      } catch {
+        // Best-effort permission tightening.
+      }
+    }
+  } else {
+    workDir = path.join(userDataDir, 'deploy-build');
+  }
   const distDir = path.join(workDir, 'dist');
   const workerFilePath = path.join(distDir, '_worker.js');
-  fs.mkdirSync(distDir, { recursive: true });
+  const wranglerConfigPath = path.join(workDir, 'wrangler.jsonc');
+  fs.mkdirSync(distDir, { recursive: true, mode: 0o700 });
 
   try {
     fs.writeFileSync(workerFilePath, bundledWorker, { encoding: 'utf8', mode: 0o600 });
@@ -403,9 +437,9 @@ export { __gcoreSubWrapper as default };
       ],
     };
     fs.writeFileSync(
-      path.join(workDir, 'wrangler.jsonc'),
+      wranglerConfigPath,
       JSON.stringify(wranglerConfig, null, 2) + '\n',
-      'utf8'
+      { encoding: 'utf8', mode: 0o600 }
     );
 
     onLog('Деплоим воркер на Cloudflare Pages...', 'info');
@@ -433,6 +467,15 @@ export { __gcoreSubWrapper as default };
       fs.rmSync(workerFilePath, { force: true });
     } catch {
       // Best-effort removal so embedded secrets do not linger on disk.
+    }
+    try {
+      if (isTempWorkDir) {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } else {
+        fs.rmSync(wranglerConfigPath, { force: true });
+      }
+    } catch {
+      // Best-effort removal of temp work directory / wrangler config.
     }
   }
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');

@@ -64,9 +64,61 @@
     SetErrorLevel 1
     Quit
   builderJustClosed:
-    ; Give Windows a moment to release file handles (including elevated sing-box helper).
-    Sleep 700
+    ; Give Windows and elevated TUN helper enough time to finish Kill Switch cleanup
+    ; and release file handles.
+    Sleep 2500
+
   builderClosed:
+  checkSingbox:
+    nsProcess::_FindProcess "sing-box.exe"
+    Pop $R0
+    StrCmp $R0 603 singboxClosed
+    StrCmp $R0 0 singboxTryClose
+    MessageBox MB_ICONSTOP "sing-box process check failed ($R0)" /SD IDOK
+    Goto cancelBuilder
+
+  singboxTryClose:
+    ; Wait briefly in case sing-box.exe is still shutting down cleanly.
+    StrCpy $R1 0
+  waitSingboxClean:
+    Sleep 500
+    nsProcess::_FindProcess "sing-box.exe"
+    Pop $R0
+    StrCmp $R0 603 singboxJustClosed
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 4 forceSingboxClose waitSingboxClean forceSingboxClose
+
+  forceSingboxClose:
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /IM "sing-box.exe" /T'
+    Pop $R0
+    Sleep 500
+    nsProcess::_FindProcess "sing-box.exe"
+    Pop $R0
+    StrCmp $R0 603 singboxJustClosed
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "sing-box.exe" /T'
+    Pop $R0
+    Sleep 500
+    nsProcess::_FindProcess "sing-box.exe"
+    Pop $R0
+    StrCmp $R0 603 singboxJustClosed
+    nsProcess::_KillProcess "sing-box.exe"
+    Pop $R0
+    StrCpy $R1 0
+  waitSingboxForce:
+    Sleep 500
+    nsProcess::_FindProcess "sing-box.exe"
+    Pop $R0
+    StrCmp $R0 603 singboxJustClosed
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 4 singboxRunning waitSingboxForce singboxRunning
+
+  singboxRunning:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "sing-box.exe is still running (possibly elevated for TUN mode). Please disconnect VPN / stop sing-box.exe and click Retry." /SD IDCANCEL IDRETRY checkSingbox
+    Goto cancelBuilder
+
+  singboxJustClosed:
+    Sleep 500
+  singboxClosed:
   Pop $R1
   Pop $R0
 !macroend

@@ -101,7 +101,15 @@ test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy 
         assert.equal(tunInbound.auto_route, true);
         assert.equal(tunInbound.strict_route, true);
         assert.equal('stack' in tunInbound, false, 'stack must be omitted for sing-box 1.14');
-        assert.deepEqual(Array.from(tunInbound.route_exclude_address), ['92.223.84.84/32', '185.158.211.186/32']);
+        assert.deepEqual(Array.from(tunInbound.route_exclude_address), [
+          '92.223.84.84/32',
+          '185.158.211.186/32',
+          '10.0.0.0/8',
+          '172.16.0.0/12',
+          '192.168.0.0/16',
+          '169.254.0.0/16',
+          'fe80::/10',
+        ]);
         assert.equal(cfg.inbounds.some((i) => i.type === 'mixed'), true, 'mixed inbound must remain for Clash/tests');
         assert.equal(cfg.route.auto_detect_interface, true);
         assert.equal(cfg.route.rules[0].action, 'sniff');
@@ -138,12 +146,12 @@ test('macOS (darwin) TUN config omits interface_name so Darwin kernel auto-assig
   checkWithSingbox(cfg, 'darwin-tun');
 });
 
-function createIndexHarness({ elevated, initialMode = 'tun' }) {
+function createIndexHarness({ elevated, initialMode = 'tun', supportsElevatedHelper = false, killSwitchEnabled = false }) {
   const appEmitter = new EventEmitter();
   appEmitter.requestSingleInstanceLock = () => true;
   appEmitter.whenReady = () => Promise.resolve();
   appEmitter.quit = () => {};
-  appEmitter.getVersion = () => '1.2.2';
+  appEmitter.getVersion = () => '1.4.0';
   appEmitter.getAppPath = () => '.';
   const handlers = new Map();
   let state = {
@@ -155,10 +163,14 @@ function createIndexHarness({ elevated, initialMode = 'tun' }) {
     gcoreDomain: 'cdn.example.org',
     nodes: [['92.223.84.84', 'NL']],
     connectionMode: initialMode,
+    killSwitch: killSwitchEnabled,
   };
   let sysEnableCalls = 0;
   let sysDisableCalls = 0;
+  let ksEnableCalls = 0;
+  let lastStartPersonalOpts = null;
   let personalRunning = false;
+  let mainWebContents = null;
 
   loadTsModule('src/main/index.ts', {
     mocks: {
@@ -166,7 +178,14 @@ function createIndexHarness({ elevated, initialMode = 'tun' }) {
         app: appEmitter,
         BrowserWindow: class {
           constructor() {
-            this.webContents = { send() {}, setWindowOpenHandler() {}, on() {}, session: { setPermissionRequestHandler() {} } };
+            this.webContents = {
+              mainFrame: { id: 1 },
+              send() {},
+              setWindowOpenHandler() {},
+              on() {},
+              session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+            };
+            mainWebContents = this.webContents;
           }
           setMenuBarVisibility() {}
           loadFile() {}
@@ -201,10 +220,17 @@ function createIndexHarness({ elevated, initialMode = 'tun' }) {
             this.telegram = { isRunning: false, port: null };
             this.personalClashPort = null;
             this.personalClashSecret = null;
+            if (supportsElevatedHelper) {
+              this.supportsElevatedTunHelper = () => true;
+            }
           }
           isBootstrapConfigured() { return false; }
           async stopBootstrap() {}
-          async startPersonal() { personalRunning = true; return 18305; }
+          async startPersonal(_state, _port, opts) {
+            lastStartPersonalOpts = opts ?? null;
+            personalRunning = true;
+            return 18305;
+          }
           async stopPersonal() { personalRunning = false; }
           async stopAll() { personalRunning = false; }
         },
@@ -234,7 +260,13 @@ function createIndexHarness({ elevated, initialMode = 'tun' }) {
       },
       './tray': { TrayController: class { init() {} update() {} destroy() {} } },
       './updates': { UPDATE_CHECK_INTERVAL_MS: 21600000, checkForUpdates: async () => ({ ok: true, currentVersion: '1.2.2', updateAvailable: false, severity: 'normal', checkedAt: 0 }), downloadAndVerifyUpdate: async () => ({ ok: false, error: 'stub' }) },
-      './killSwitch': { KillSwitchManager: class { constructor() { this.active = false; } async enable() { return false; } async disable() {} } },
+      './killSwitch': {
+        KillSwitchManager: class {
+          constructor() { this.active = false; }
+          async enable() { ksEnableCalls++; this.active = true; return true; }
+          async disable() { this.active = false; }
+        },
+      },
       './bpbUpdate': { upgradeBpbWorker: async () => ({ ok: true, version: 'v5.1.1' }) },
       './diagnostics': { buildZipBuffer: () => Buffer.alloc(0) },
       './netTests': {
@@ -250,7 +282,8 @@ function createIndexHarness({ elevated, initialMode = 'tun' }) {
     appEmitter,
     handlers,
     getState: () => state,
-    getCalls: () => ({ sysEnableCalls, sysDisableCalls }),
+    getEvent: () => ({ sender: mainWebContents, senderFrame: mainWebContents?.mainFrame }),
+    getCalls: () => ({ sysEnableCalls, sysDisableCalls, ksEnableCalls, lastStartPersonalOpts }),
   };
 }
 
@@ -282,5 +315,29 @@ test('index.ts TUN mode skips sysProxy.enable when elevated and falls back to pr
 
   elev.appEmitter.emit('before-quit', { preventDefault() {} });
   nonElev.appEmitter.emit('before-quit', { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 10));
+});
+
+test('index.ts TUN mode uses elevated helper when non-elevated and supportsElevatedTunHelper is true', async () => {
+  const h = createIndexHarness({
+    elevated: false,
+    initialMode: 'tun',
+    supportsElevatedHelper: true,
+    killSwitchEnabled: true,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const ev = h.getEvent();
+  await h.handlers.get('app:init')(ev);
+  const res = await h.handlers.get('myvpn:start')(ev);
+  assert.equal(res.ok, true);
+  assert.equal(res.status.myVpnRunning, true);
+  assert.equal(res.status.tunActive, true);
+  assert.equal(h.getCalls().sysEnableCalls, 0);
+  assert.equal(h.getCalls().ksEnableCalls, 0, 'Kill Switch should be delegated to elevated helper');
+  assert.equal(h.getCalls().lastStartPersonalOpts?.useElevatedHelper, true);
+  assert.deepEqual(Array.from(h.getCalls().lastStartPersonalOpts?.killSwitchIps || []), ['92.223.84.84']);
+  assert.equal(h.getState().connectionMode, 'tun');
+
+  h.appEmitter.emit('before-quit', { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 10));
 });

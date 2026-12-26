@@ -105,19 +105,32 @@ export function extractSha256Summary(rawText: string): string {
   return lines.slice(0, 10).join('\n');
 }
 
-function isAllowedGithubUrl(rawUrl: string): boolean {
+function isAllowedGithubUrl(rawUrl: string, slug?: string): boolean {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
+    if (host === 'github.com') {
+      if (slug) {
+        return u.pathname.toLowerCase().startsWith(`/${slug.toLowerCase()}/`);
+      }
+      return true;
+    }
     return (
-      host === 'github.com' ||
       host === 'api.github.com' ||
       host === 'objects.githubusercontent.com' ||
       host === 'release-assets.githubusercontent.com'
     );
   } catch {
     return false;
+  }
+}
+
+function safeRmSync(filePath: string): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Best-effort cleanup (e.g. Windows EBUSY)
   }
 }
 
@@ -137,7 +150,8 @@ export function selectAssetForPlatform(
   assets: unknown,
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
-  sha256Text?: string
+  sha256Text?: string,
+  slug?: string
 ): UpdateAssetInfo | undefined {
   if (!Array.isArray(assets)) return undefined;
   const shaMap = parseSha256Map(sha256Text);
@@ -148,7 +162,7 @@ export function selectAssetForPlatform(
         typeof a === 'object' &&
         typeof (a as Record<string, unknown>).name === 'string' &&
         typeof (a as Record<string, unknown>).browser_download_url === 'string' &&
-        isAllowedGithubUrl((a as Record<string, unknown>).browser_download_url as string)
+        isAllowedGithubUrl((a as Record<string, unknown>).browser_download_url as string, slug)
     )
     .map((a) => ({
       name: a.name,
@@ -184,7 +198,8 @@ export function parseReleasePayload(
   sha256Text?: string,
   checkedAt = Date.now(),
   platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch
+  arch: string = process.arch,
+  slug?: string
 ): UpdateInfo {
   const safeCurrent = normalizeVersion(currentVersion || '0.0.0');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -215,10 +230,10 @@ export function parseReleasePayload(
   const severity = parseUpdateSeverity(title, rawBody);
   const changelog = sanitizeChangelog(rawBody);
   const htmlUrl =
-    typeof obj.html_url === 'string' && isAllowedGithubUrl(obj.html_url) ? obj.html_url : undefined;
+    typeof obj.html_url === 'string' && isAllowedGithubUrl(obj.html_url, slug) ? obj.html_url : undefined;
   const updateAvailable = compareSemver(latestVersion, safeCurrent) > 0;
   const sha256Summary = sha256Text ? extractSha256Summary(sha256Text) : '';
-  const downloadAsset = selectAssetForPlatform(obj.assets, platform, arch, sha256Text);
+  const downloadAsset = selectAssetForPlatform(obj.assets, platform, arch, sha256Text, slug);
 
   return {
     ok: true,
@@ -306,17 +321,19 @@ function fetchHttpsViaProxy(
     let settled = false;
     let tlsSocket: tls.TLSSocket | null = null;
     let req: http.ClientRequest | null = null;
-
-    const timer = setTimeout(() => {
-      cleanup();
-      finish(new Error('Таймаут запроса через прокси.'));
-    }, timeoutMs);
+    let connectReq: http.ClientRequest | null = null;
 
     const cleanup = () => {
       clearTimeout(timer);
       if (req) req.destroy();
       if (tlsSocket) tlsSocket.destroy();
+      if (connectReq) connectReq.destroy();
     };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      finish(new Error('Таймаут запроса через прокси.'));
+    }, timeoutMs);
 
     const finish = (err: Error | null, value?: HttpResult) => {
       if (settled) return;
@@ -330,7 +347,7 @@ function fetchHttpsViaProxy(
       }
     };
 
-    const connectReq = http.request({
+    connectReq = http.request({
       host: '127.0.0.1',
       port: proxyPort,
       method: 'CONNECT',
@@ -339,6 +356,10 @@ function fetchHttpsViaProxy(
 
     connectReq.on('error', (err) => finish(err));
     connectReq.on('connect', (res, socket) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
       if (res.statusCode !== 200) {
         socket.destroy();
         finish(new Error(`Прокси отклонил CONNECT: HTTP ${res.statusCode ?? 0}`));
@@ -397,11 +418,12 @@ async function fetchGithubUrl(
   proxyPort: number | null | undefined,
   headers: Record<string, string>,
   timeoutMs: number,
-  maxRedirects = 3
+  maxRedirects = 3,
+  slug?: string
 ): Promise<HttpResult> {
   let current = urlStr;
   for (let i = 0; i <= maxRedirects; i++) {
-    if (!isAllowedGithubUrl(current)) {
+    if (!isAllowedGithubUrl(current, slug)) {
       throw new Error('Запрещённый адрес перенаправления GitHub.');
     }
     const res =
@@ -438,10 +460,10 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
     const apiUrl = `https://api.github.com/repos/${slug}/releases/latest`;
     let res: HttpResult;
     try {
-      res = await fetchGithubUrl(apiUrl, null, headers, timeoutMs, 2);
+      res = await fetchGithubUrl(apiUrl, null, headers, timeoutMs, 2, slug);
     } catch (directErr) {
       if (options.proxyPort) {
-        res = await fetchGithubUrl(apiUrl, options.proxyPort, headers, timeoutMs, 2);
+        res = await fetchGithubUrl(apiUrl, options.proxyPort, headers, timeoutMs, 2, slug);
       } else {
         throw directErr;
       }
@@ -489,7 +511,8 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
               null,
               { 'User-Agent': headers['User-Agent'], Accept: 'text/plain' },
               timeoutMs,
-              3
+              3,
+              slug
             );
           } catch (directSumsErr) {
             if (options.proxyPort) {
@@ -498,7 +521,8 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
                 options.proxyPort,
                 { 'User-Agent': headers['User-Agent'], Accept: 'text/plain' },
                 timeoutMs,
-                3
+                3,
+                slug
               );
             } else {
               throw directSumsErr;
@@ -513,7 +537,7 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
       }
     }
 
-    return parseReleasePayload(parsed, currentVersion, sha256Text, checkedAt);
+    return parseReleasePayload(parsed, currentVersion, sha256Text, checkedAt, process.platform, process.arch, slug);
   } catch (err) {
     return {
       ok: false,
@@ -545,29 +569,31 @@ function pipeBinaryResponse(
   destPath: string,
   onAbort: () => void,
   finish: (err: Error | null, value?: { status: number; location?: string; sha256?: string }) => void
-): void {
+): () => void {
   const status = res.statusCode ?? 0;
   if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
     res.resume();
     finish(null, { status, location: res.headers.location });
-    return;
+    return () => {};
   }
   if (status < 200 || status >= 300) {
     res.resume();
     finish(new Error(`Сервер вернул HTTP ${status} при скачивании обновления.`));
-    return;
+    return () => {};
   }
   const hash = crypto.createHash('sha256');
   let total = 0;
   let out: fs.WriteStream | null = fs.createWriteStream(destPath, { mode: 0o600 });
   const destroyOut = () => {
     if (out) {
+      const stream = out;
+      out = null;
       try {
-        out.destroy();
+        stream.once('close', () => safeRmSync(destPath));
+        stream.destroy();
       } catch {
         // ignore
       }
-      out = null;
     }
   };
   out.on('error', (err) => {
@@ -611,6 +637,7 @@ function pipeBinaryResponse(
     destroyOut();
     finish(err);
   });
+  return destroyOut;
 }
 
 function downloadBinaryOnce(
@@ -621,12 +648,14 @@ function downloadBinaryOnce(
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     let settled = false;
+    let closeOut: (() => void) | null = null;
 
     const finish = (err: Error | null, res?: { status: number; location?: string; sha256?: string }) => {
       if (settled) return;
       settled = true;
       if (err) {
-        fs.rmSync(destPath, { force: true });
+        closeOut?.();
+        safeRmSync(destPath);
         reject(err);
       } else {
         resolve(res!);
@@ -645,7 +674,11 @@ function downloadBinaryOnce(
         },
       },
       (res) => {
-        pipeBinaryResponse(res, destPath, () => req.destroy(), finish);
+        if (settled) {
+          res.resume();
+          return;
+        }
+        closeOut = pipeBinaryResponse(res, destPath, () => req.destroy(), finish);
       }
     );
     req.setTimeout(timeoutMs, () => {
@@ -668,11 +701,14 @@ function downloadBinaryViaProxy(
     let settled = false;
     let tlsSocket: tls.TLSSocket | null = null;
     let req: http.ClientRequest | null = null;
+    let connectReq: http.ClientRequest | null = null;
+    let closeOut: (() => void) | null = null;
 
     const cleanup = () => {
       clearTimeout(timer);
       if (req) req.destroy();
       if (tlsSocket) tlsSocket.destroy();
+      if (connectReq) connectReq.destroy();
     };
 
     const finish = (err: Error | null, res?: { status: number; location?: string; sha256?: string }) => {
@@ -680,8 +716,9 @@ function downloadBinaryViaProxy(
       settled = true;
       clearTimeout(timer);
       if (err) {
+        closeOut?.();
         cleanup();
-        fs.rmSync(destPath, { force: true });
+        safeRmSync(destPath);
         reject(err);
       } else {
         resolve(res!);
@@ -692,7 +729,7 @@ function downloadBinaryViaProxy(
       finish(new Error('Таймаут скачивания обновления через прокси.'));
     }, timeoutMs);
 
-    const connectReq = http.request({
+    connectReq = http.request({
       host: '127.0.0.1',
       port: proxyPort,
       method: 'CONNECT',
@@ -701,6 +738,10 @@ function downloadBinaryViaProxy(
 
     connectReq.on('error', (err) => finish(err));
     connectReq.on('connect', (res, socket) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
       if (res.statusCode !== 200) {
         socket.destroy();
         finish(new Error(`Прокси отклонил CONNECT: HTTP ${res.statusCode ?? 0}`));
@@ -727,7 +768,11 @@ function downloadBinaryViaProxy(
           createConnection: () => tlsSocket!,
         },
         (resp) => {
-          pipeBinaryResponse(resp, destPath, cleanup, finish);
+          if (settled) {
+            resp.resume();
+            return;
+          }
+          closeOut = pipeBinaryResponse(resp, destPath, cleanup, finish);
         }
       );
       req.on('error', (err) => finish(err));
@@ -741,7 +786,8 @@ export async function downloadAndVerifyUpdate(
   asset: UpdateAssetInfo,
   destDir: string,
   maxRedirects = 5,
-  proxyPort?: number | null
+  proxyPort?: number | null,
+  requireSha256 = true
 ): Promise<UpdateDownloadResult> {
   if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url)) {
     return { ok: false, error: 'Недопустимый URL файла обновления.' };
@@ -750,9 +796,18 @@ export async function downloadAndVerifyUpdate(
   if (!safeName || safeName === '.' || safeName === '..') {
     return { ok: false, error: 'Некорректное имя файла обновления.' };
   }
+  const expectedSha256 = typeof asset.sha256 === 'string' ? asset.sha256.trim() : '';
+  const hasValidExpectedSha256 = /^[a-f0-9]{64}$/i.test(expectedSha256);
   fs.mkdirSync(destDir, { recursive: true });
   const tmpPath = path.join(destDir, `${safeName}.part`);
   const finalPath = path.join(destDir, safeName);
+  if (requireSha256 && !hasValidExpectedSha256) {
+    safeRmSync(tmpPath);
+    return {
+      ok: false,
+      error: 'Не удалось получить контрольную сумму SHA-256 из релиза. Установка отменена.',
+    };
+  }
 
   try {
     let current = asset.url;
@@ -806,16 +861,22 @@ export async function downloadAndVerifyUpdate(
       break;
     }
     if (!gotFile) {
-      fs.rmSync(tmpPath, { force: true });
+      safeRmSync(tmpPath);
       return { ok: false, error: 'Слишком много перенаправлений при скачивании обновления.' };
     }
     let sha256Verified = false;
-    if (asset.sha256 && /^[a-f0-9]{64}$/i.test(asset.sha256)) {
-      if (downloadedHash.toLowerCase() !== asset.sha256.toLowerCase()) {
-        fs.rmSync(tmpPath, { force: true });
+    if (hasValidExpectedSha256) {
+      if (downloadedHash.toLowerCase() !== expectedSha256.toLowerCase()) {
+        safeRmSync(tmpPath);
         return { ok: false, error: 'Контрольная сумма SHA-256 не совпала! Установка отменена.' };
       }
       sha256Verified = true;
+    } else if (requireSha256) {
+      safeRmSync(tmpPath);
+      return {
+        ok: false,
+        error: 'Не удалось получить контрольную сумму SHA-256 из релиза. Установка отменена.',
+      };
     }
     fs.renameSync(tmpPath, finalPath);
     if (process.platform === 'linux' && finalPath.toLowerCase().endsWith('.appimage')) {
@@ -827,7 +888,7 @@ export async function downloadAndVerifyUpdate(
     }
     return { ok: true, filePath: finalPath, sha256Verified };
   } catch (err) {
-    fs.rmSync(tmpPath, { force: true });
+    safeRmSync(tmpPath);
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Не удалось скачать обновление.',

@@ -117,6 +117,15 @@ function isValidBuilderState(value: unknown): value is BuilderState {
   const dnsUpstream = hasOwnProp(s, 'dnsUpstream') ? s.dnsUpstream : undefined;
   const strictTls13 = hasOwnProp(s, 'strictTls13') ? s.strictTls13 : undefined;
   const utlsFingerprint = hasOwnProp(s, 'utlsFingerprint') ? s.utlsFingerprint : undefined;
+  const tlsFragment = hasOwnProp(s, 'tlsFragment') ? s.tlsFragment : undefined;
+  const adBlock = hasOwnProp(s, 'adBlock') ? s.adBlock : undefined;
+  const splitMode = hasOwnProp(s, 'splitMode') ? s.splitMode : undefined;
+  const directDomains = hasOwnProp(s, 'directDomains') ? s.directDomains : undefined;
+  const directApps = hasOwnProp(s, 'directApps') ? s.directApps : undefined;
+  const appsSplitMode = hasOwnProp(s, 'appsSplitMode') ? s.appsSplitMode : undefined;
+  const connectionMode = hasOwnProp(s, 'connectionMode') ? s.connectionMode : undefined;
+  const killSwitch = hasOwnProp(s, 'killSwitch') ? s.killSwitch : undefined;
+  const chainProxyUrl = hasOwnProp(s, 'chainProxyUrl') ? s.chainProxyUrl : undefined;
   if (
     typeof projectName !== 'string' ||
     projectName.trim().length === 0 ||
@@ -133,7 +142,12 @@ function isValidBuilderState(value: unknown): value is BuilderState {
   ) {
     return false;
   }
-  if (dnsUpstream !== undefined && dnsUpstream !== 'cloudflare' && dnsUpstream !== 'quad9') {
+  if (
+    dnsUpstream !== undefined &&
+    dnsUpstream !== 'cloudflare' &&
+    dnsUpstream !== 'quad9' &&
+    dnsUpstream !== 'adguard'
+  ) {
     return false;
   }
   if (strictTls13 !== undefined && typeof strictTls13 !== 'boolean') {
@@ -145,6 +159,51 @@ function isValidBuilderState(value: unknown): value is BuilderState {
     utlsFingerprint !== 'firefox' &&
     utlsFingerprint !== 'safari' &&
     utlsFingerprint !== 'randomized'
+  ) {
+    return false;
+  }
+  if (
+    tlsFragment !== undefined &&
+    tlsFragment !== 'off' &&
+    tlsFragment !== 'fragment' &&
+    tlsFragment !== 'record'
+  ) {
+    return false;
+  }
+  if (adBlock !== undefined && typeof adBlock !== 'boolean') {
+    return false;
+  }
+  if (splitMode !== undefined && splitMode !== 'all' && splitMode !== 'foreign') {
+    return false;
+  }
+  if (
+    directDomains !== undefined &&
+    (!Array.isArray(directDomains) ||
+      directDomains.length > 200 ||
+      !directDomains.every((d) => typeof d === 'string' && d.length <= 253 && !/[\r\n\0]/.test(d)))
+  ) {
+    return false;
+  }
+  if (
+    directApps !== undefined &&
+    (!Array.isArray(directApps) ||
+      directApps.length > 100 ||
+      !directApps.every((a) => typeof a === 'string' && a.length <= 260 && !/[\r\n\0]/.test(a)))
+  ) {
+    return false;
+  }
+  if (appsSplitMode !== undefined && appsSplitMode !== 'exclude' && appsSplitMode !== 'include') {
+    return false;
+  }
+  if (connectionMode !== undefined && connectionMode !== 'proxy' && connectionMode !== 'tun') {
+    return false;
+  }
+  if (killSwitch !== undefined && typeof killSwitch !== 'boolean') {
+    return false;
+  }
+  if (
+    chainProxyUrl !== undefined &&
+    (typeof chainProxyUrl !== 'string' || chainProxyUrl.length > 512 || /[\r\n\0]/.test(chainProxyUrl))
   ) {
     return false;
   }
@@ -207,7 +266,10 @@ function sanitizePortableState(raw: BuilderState): BuilderState {
   if (hasOwnProp(s, 'protectSystemProxy') && typeof s.protectSystemProxy === 'boolean') {
     clean.protectSystemProxy = s.protectSystemProxy;
   }
-  if (hasOwnProp(s, 'dnsUpstream') && (s.dnsUpstream === 'cloudflare' || s.dnsUpstream === 'quad9')) {
+  if (
+    hasOwnProp(s, 'dnsUpstream') &&
+    (s.dnsUpstream === 'cloudflare' || s.dnsUpstream === 'quad9' || s.dnsUpstream === 'adguard')
+  ) {
     clean.dnsUpstream = s.dnsUpstream;
   }
   if (hasOwnProp(s, 'strictTls13') && typeof s.strictTls13 === 'boolean') {
@@ -221,6 +283,51 @@ function sanitizePortableState(raw: BuilderState): BuilderState {
       s.utlsFingerprint === 'randomized')
   ) {
     clean.utlsFingerprint = s.utlsFingerprint;
+  }
+  if (
+    hasOwnProp(s, 'tlsFragment') &&
+    (s.tlsFragment === 'off' || s.tlsFragment === 'fragment' || s.tlsFragment === 'record')
+  ) {
+    clean.tlsFragment = s.tlsFragment;
+  }
+  if (hasOwnProp(s, 'adBlock') && typeof s.adBlock === 'boolean') {
+    clean.adBlock = s.adBlock;
+  }
+  if (hasOwnProp(s, 'splitMode') && (s.splitMode === 'all' || s.splitMode === 'foreign')) {
+    clean.splitMode = s.splitMode;
+  }
+  if (
+    hasOwnProp(s, 'directDomains') &&
+    Array.isArray(s.directDomains) &&
+    s.directDomains.length <= 200 &&
+    s.directDomains.every((d) => typeof d === 'string' && d.length <= 253 && !/[\r\n\0]/.test(d))
+  ) {
+    clean.directDomains = (s.directDomains as string[]).slice();
+  }
+  if (
+    hasOwnProp(s, 'directApps') &&
+    Array.isArray(s.directApps) &&
+    s.directApps.length <= 100 &&
+    s.directApps.every((a) => typeof a === 'string' && a.length <= 260 && !/[\r\n\0]/.test(a))
+  ) {
+    clean.directApps = (s.directApps as string[]).slice();
+  }
+  if (hasOwnProp(s, 'appsSplitMode') && (s.appsSplitMode === 'exclude' || s.appsSplitMode === 'include')) {
+    clean.appsSplitMode = s.appsSplitMode;
+  }
+  if (hasOwnProp(s, 'connectionMode') && (s.connectionMode === 'proxy' || s.connectionMode === 'tun')) {
+    clean.connectionMode = s.connectionMode;
+  }
+  if (hasOwnProp(s, 'killSwitch') && typeof s.killSwitch === 'boolean') {
+    clean.killSwitch = s.killSwitch;
+  }
+  if (
+    hasOwnProp(s, 'chainProxyUrl') &&
+    typeof s.chainProxyUrl === 'string' &&
+    s.chainProxyUrl.length <= 512 &&
+    !/[\r\n\0]/.test(s.chainProxyUrl)
+  ) {
+    clean.chainProxyUrl = s.chainProxyUrl;
   }
   return clean;
 }

@@ -181,9 +181,14 @@ export function probeGcoreIp(
   return new Promise((resolve) => {
     const start = Date.now();
     let settled = false;
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (res: GcoreNodeTestResult) => {
       if (!settled) {
         settled = true;
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = null;
+        }
         resolve(res);
       }
     };
@@ -204,6 +209,11 @@ export function probeGcoreIp(
       }
     );
 
+    deadlineTimer = setTimeout(() => {
+      socket.destroy();
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Таймаут' });
+    }, timeoutMs);
+
     socket.on('error', (err) => {
       socket.destroy();
       finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: err.message });
@@ -218,6 +228,13 @@ export function probeGcoreIp(
       finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Таймаут' });
     });
   });
+}
+
+function isValidHttpRequestPath(rawPath: string): boolean {
+  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 2048) {
+    return false;
+  }
+  return !/[\r\n\0\s\x00-\x1f\x7f]/.test(rawPath);
 }
 
 export function probeGcoreIpReal(
@@ -247,14 +264,28 @@ export function probeGcoreIpReal(
       error: 'Недопустимый SNI-домен',
     });
   }
+  if (!isValidHttpRequestPath(requestPath)) {
+    return Promise.resolve({
+      ip: cleanIp,
+      name,
+      ok: false,
+      latencyMs: null,
+      error: 'Недопустимый путь HTTP-запроса',
+    });
+  }
 
   return new Promise((resolve) => {
     const start = Date.now();
     let settled = false;
     let buf = '';
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (res: GcoreNodeTestResult) => {
       if (!settled) {
         settled = true;
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = null;
+        }
         resolve(res);
       }
     };
@@ -275,6 +306,11 @@ export function probeGcoreIpReal(
         );
       }
     );
+
+    deadlineTimer = setTimeout(() => {
+      socket.destroy();
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Таймаут' });
+    }, timeoutMs);
 
     socket.on('data', (chunk: Buffer) => {
       if (settled) return;
@@ -321,11 +357,26 @@ export function probeGcoreIpReal(
   });
 }
 
+const PROBE_CONCURRENCY = 8;
+
 export async function probeGcoreNodes(
   nodes: Array<[string, string]>,
   sniHost: string
 ): Promise<GcoreNodeTestResult[]> {
-  return Promise.all(nodes.map(([ip, name]) => probeGcoreIp(ip, name, sniHost)));
+  if (nodes.length === 0) return [];
+  const results = new Array<GcoreNodeTestResult>(nodes.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(PROBE_CONCURRENCY, nodes.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < nodes.length) {
+        const idx = nextIdx++;
+        const [ip, name] = nodes[idx];
+        results[idx] = await probeGcoreIp(ip, name, sniHost);
+      }
+    })
+  );
+  return results;
 }
 
 class NonRetryableSubError extends Error {}
@@ -464,7 +515,18 @@ export async function testDirectSubscription(
 
   const start = Date.now();
   try {
-    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
+    let dnsTimer: ReturnType<typeof setTimeout> | null = null;
+    const records = await Promise.race([
+      dns.promises.lookup(host, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => {
+        dnsTimer = setTimeout(() => reject(new Error('Таймаут DNS-запроса для домена Gcore')), 5000);
+      }),
+    ]).finally(() => {
+      if (dnsTimer) {
+        clearTimeout(dnsTimer);
+        dnsTimer = null;
+      }
+    });
     if (!records.length) {
       return { ok: false, error: 'DNS не вернул адресов для домена Gcore' };
     }

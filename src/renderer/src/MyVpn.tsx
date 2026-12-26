@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
   LeakTestReport,
@@ -26,6 +26,53 @@ function formatRate(bps: number): string {
   if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} КБ/с`;
   return `${(bps / (1024 * 1024)).toFixed(2)} МБ/с`;
 }
+
+const TrafficStrip = React.memo(function TrafficStrip({
+  active,
+  externalTraffic,
+}: {
+  active: boolean;
+  externalTraffic?: TrafficStats | null;
+}) {
+  const [liveTraffic, setLiveTraffic] = useState<TrafficStats | null>(null);
+
+  useEffect(() => {
+    if (!active) {
+      setLiveTraffic(null);
+      return;
+    }
+    if (typeof window === 'undefined' || !window.vpnApi?.onTraffic) return;
+    const unsub = window.vpnApi.onTraffic((stats) => {
+      setLiveTraffic(stats);
+    });
+    return () => {
+      unsub();
+    };
+  }, [active]);
+
+  const traffic = externalTraffic ?? liveTraffic;
+
+  return (
+    <AnimatePresence initial={false}>
+      {active && traffic && (
+        <motion.div
+          key="traffic-strip"
+          className="traffic-strip mono"
+          aria-label="Трафик сессии"
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: 'auto' }}
+          exit={{ opacity: 0, height: 0 }}
+          transition={MOTION_DISCLOSURE}
+          style={{ overflow: 'hidden' }}
+        >
+          <span>↓ {formatRate(traffic.downBps)}</span>
+          <span>↑ {formatRate(traffic.upBps)}</span>
+          <span className="muted">Сессия: ↓ {formatBytes(traffic.totalDown)} / ↑ {formatBytes(traffic.totalUp)}</span>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+});
 
 interface ConnectionProps {
   ready: boolean;
@@ -112,24 +159,7 @@ export function VpnConnection({
             : 'Подключение через системный прокси или TUN.'}
         </p>
       )}
-      <AnimatePresence initial={false}>
-        {myVpnRunning && traffic && (
-          <motion.div
-            key="traffic-strip"
-            className="traffic-strip mono"
-            aria-label="Трафик сессии"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={MOTION_DISCLOSURE}
-            style={{ overflow: 'hidden' }}
-          >
-            <span>↓ {formatRate(traffic.downBps)}</span>
-            <span>↑ {formatRate(traffic.upBps)}</span>
-            <span className="muted">Сессия: ↓ {formatBytes(traffic.totalDown)} / ↑ {formatBytes(traffic.totalUp)}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <TrafficStrip active={Boolean(myVpnRunning)} externalTraffic={traffic} />
       {onCheckPublicIp && (
         <div
           className="kv-row"

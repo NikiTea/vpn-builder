@@ -33,6 +33,11 @@ interface GcoreOriginGroup {
 }
 
 const MAX_API_BODY_BYTES = 5 * 1024 * 1024;
+const OVERALL_REQUEST_TIMEOUT_MS = 30_000;
+
+interface GcoreSessionContext {
+  directBlocked: boolean;
+}
 
 function isValidPort(port: number): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
@@ -59,12 +64,17 @@ function requestViaOptionalProxy(
     let settled = false;
     let tlsHandshakeDone = false;
     let tlsTimer: NodeJS.Timeout | null = null;
+    let totalTimer: NodeJS.Timeout | null = null;
     let proxyReq: http.ClientRequest | null = null;
     let activeReq: http.ClientRequest | null = null;
     let rawSocket: net.Socket | null = null;
     let tlsSocket: tls.TLSSocket | null = null;
 
     const cleanup = () => {
+      if (totalTimer) {
+        clearTimeout(totalTimer);
+        totalTimer = null;
+      }
       if (tlsTimer) {
         clearTimeout(tlsTimer);
         tlsTimer = null;
@@ -93,6 +103,10 @@ function requestViaOptionalProxy(
       settleReject(new Error('Недопустимый порт локального прокси'));
       return;
     }
+
+    totalTimer = setTimeout(() => {
+      settleReject(new Error('Общий таймаут запроса к Gcore API (30 сек)'));
+    }, OVERALL_REQUEST_TIMEOUT_MS);
 
     const finishReq = (req: http.ClientRequest) => {
       activeReq = req;
@@ -142,7 +156,8 @@ function requestViaOptionalProxy(
             port: parsed.port ? Number(parsed.port) : 443,
             path: `${parsed.pathname}${parsed.search}`,
             method,
-            headers: reqHeaders,
+            headers: { ...reqHeaders, Connection: 'close' },
+            agent: false,
           },
           onResponse
         );
@@ -243,30 +258,50 @@ function isTransientGcoreNetworkError(err: unknown): boolean {
   );
 }
 
+function isPreSendConnectionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Прокси отклонил|TLS-рукопожатия|Client network socket disconnected/i.test(
+    msg
+  );
+}
+
 async function gcoreApi<T = unknown>(
   token: string,
   method: string,
   apiPath: string,
   bootstrapPort: number | null,
-  payload?: unknown
+  payload?: unknown,
+  session?: GcoreSessionContext
 ): Promise<HttpJsonResponse<T>> {
   const cleanToken = token.trim().replace(/^APIKey\s+/i, '');
   const body = payload !== undefined ? JSON.stringify(payload) : undefined;
   const url = `${GCORE_API_BASE}${apiPath}`;
   const headers = { Authorization: `APIKey ${cleanToken}` };
+  const isPost = method.toUpperCase() === 'POST';
 
-  const attemptPorts: Array<number | null> =
-    bootstrapPort !== null ? [null, bootstrapPort, bootstrapPort] : [null, null];
+  let attemptPorts: Array<number | null>;
+  if (bootstrapPort !== null && session?.directBlocked) {
+    attemptPorts = isPost ? [bootstrapPort] : [bootstrapPort, bootstrapPort];
+  } else if (bootstrapPort !== null) {
+    attemptPorts = isPost ? [null, bootstrapPort] : [null, bootstrapPort, bootstrapPort];
+  } else {
+    attemptPorts = isPost ? [null] : [null, null];
+  }
 
   let lastErr: unknown;
   let resp: { status: number; body: string } | null = null;
   for (let i = 0; i < attemptPorts.length; i += 1) {
+    const portUsed = attemptPorts[i];
     try {
-      resp = await requestViaOptionalProxy(method, url, headers, body, attemptPorts[i]);
+      resp = await requestViaOptionalProxy(method, url, headers, body, portUsed);
       break;
     } catch (err) {
       lastErr = err;
-      if (!isTransientGcoreNetworkError(err) || i === attemptPorts.length - 1) {
+      if (portUsed === null && bootstrapPort !== null && session && isTransientGcoreNetworkError(err)) {
+        session.directBlocked = true;
+      }
+      const canRetry = isPost ? isPreSendConnectionError(err) : isTransientGcoreNetworkError(err);
+      if (!canRetry || i === attemptPorts.length - 1) {
         throw err;
       }
       if (attemptPorts[i] === attemptPorts[i + 1]) {
@@ -327,14 +362,17 @@ async function tryDisableWaap(
   cleanToken: string,
   domain: string,
   bootstrapPort: number | null,
-  onLog?: GcoreLogFn
+  onLog?: GcoreLogFn,
+  session?: GcoreSessionContext
 ): Promise<void> {
   try {
     const listResp = await gcoreApi<GcoreWaapDomain[] | { results?: GcoreWaapDomain[] }>(
       cleanToken,
       'GET',
       '/waap/v1/domains',
-      bootstrapPort
+      bootstrapPort,
+      undefined,
+      session
     );
     if (!listResp.ok) {
       if (listResp.status === 404 || listResp.status === 403) return;
@@ -359,7 +397,8 @@ async function tryDisableWaap(
       'PATCH',
       `/waap/v1/domains/${target.id}`,
       bootstrapPort,
-      { status: 'disabled' }
+      { status: 'disabled' },
+      session
     );
     if (patchResp.ok) {
       onLog?.(`WAAP для ${domain} отключён автоматически.`, 'info');
@@ -404,9 +443,11 @@ export async function autoSetupGcoreCdn(
     return { ok: false, error: 'Сначала завершите Шаг 2 (установка Cloudflare Pages).' };
   }
 
+  const session: GcoreSessionContext = { directBlocked: false };
+
   try {
     onLog?.('Проверяем API-токен Gcore и список CDN-ресурсов...', 'info');
-    const listResp = await gcoreApi<GcoreCdnResource[]>(cleanToken, 'GET', '/cdn/resources', bootstrapPort);
+    const listResp = await gcoreApi<GcoreCdnResource[]>(cleanToken, 'GET', '/cdn/resources', bootstrapPort, undefined, session);
     if (!listResp.ok) {
       const rawMsg = extractRawApiMessage(listResp);
       const isNotActivated = /not activated|subscription|plan/i.test(rawMsg);
@@ -453,12 +494,13 @@ export async function autoSetupGcoreCdn(
             hostHeader: { enabled: true, value: cleanOrigin },
             websockets: { enabled: true, value: true },
           },
-        }
+        },
+        session
       );
       if (!patchResp.ok) {
         return { ok: false, error: `Не удалось обновить опции ресурса: ${extractApiError(patchResp)}` };
       }
-      await tryDisableWaap(cleanToken, existingMatch.cname, bootstrapPort, onLog);
+      await tryDisableWaap(cleanToken, existingMatch.cname, bootstrapPort, onLog, session);
       return {
         ok: true,
         gcoreDomain: existingMatch.cname,
@@ -478,7 +520,8 @@ export async function autoSetupGcoreCdn(
         name: `vpn-origin-${suffix}`,
         use_next: true,
         sources: [{ source: cleanOrigin, enabled: true, backup: false }],
-      }
+      },
+      session
     );
 
     if (!ogResp.ok || !ogResp.data?.id) {
@@ -500,7 +543,8 @@ export async function autoSetupGcoreCdn(
           hostHeader: { enabled: true, value: cleanOrigin },
           websockets: { enabled: true, value: true },
         },
-      }
+      },
+      session
     );
 
     if (!createResp.ok) {
@@ -508,7 +552,7 @@ export async function autoSetupGcoreCdn(
     }
 
     const finalCname = createResp.data?.cname || cname;
-    await tryDisableWaap(cleanToken, finalCname, bootstrapPort, onLog);
+    await tryDisableWaap(cleanToken, finalCname, bootstrapPort, onLog, session);
     onLog?.(`Gcore CDN настроен автоматически: ${finalCname}`, 'info');
     return {
       ok: true,
