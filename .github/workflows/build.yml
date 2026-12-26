@@ -24,7 +24,7 @@ jobs:
             platform: win
             builder_args: --win --x64
             singbox_target: win-x64
-          - os: macos-15
+          - os: macos-15-intel
             name: mac-arm64
             platform: mac
             builder_args: --mac --arm64
