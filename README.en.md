@@ -2,15 +2,13 @@
 
 **[Choose a download and check SHA-256](https://nikitea.github.io/vpn-builder/en/)** · [Latest release](https://github.com/NikiTea/vpn-builder/releases/latest) · [Manual setup in Russian](https://github.com/NikiTea/cloudflare-vpn) · [Русский](README.md)
 
-**Create your own VPN for free in 4 simple steps.** No coding, no server rental, no paid VPN subscription. Just download the app and follow the instructions.
+**Create your own VPN in 4 simple steps with a free, open-source app.** No coding, no server rental, and no paid VPN subscription. Follow the prompts on Windows, macOS or Linux, then scan your private QR code with a compatible phone app.
 
-VPN Builder is a free, open-source app for Windows, macOS and Linux. You can scan the subscription QR code on your phone with a compatible client.
-
-You need Cloudflare and Gcore accounts. The wizard helps deploy BPB Worker Panel to your own Cloudflare Pages account and configure Gcore CDN. Free usage depends on both providers' plan terms and limits; continued free access is not guaranteed.
+**Before you start**, check whether your intended use is permitted. You need Cloudflare and Gcore accounts. [Cloudflare’s Self-Serve Agreement, section 2.2.1(j)](https://www.cloudflare.com/terms/) prohibits providing VPN or similar proxy services without express written permission. Only deploy where permitted. Free usage depends on both providers’ plans, quotas and terms. [Check Gcore pricing](https://gcore.com/pricing/edge-network).
 
 **New in [1.3.3](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.3)** — fixed **macOS TUN** (`utunN` auto-assignment), fixed **DoH DNS (`x509`)** TLS server name in TUN mode, **persistent Windows elevated TUN helper** (single UAC per session), local `cache_file` + offline fallback for TUN rule sets, and live **Gcore server switcher** with latency.
 
-The app supports Russian and English with automatic device language detection (`auto` / `ru` / `en`). [Follow the four steps in English](https://nikitea.github.io/vpn-builder/en/#setup). One profile can run at a time. By default the built-in system proxy only covers apps that respect proxy settings; optional **TUN** mode routes all OS traffic (on Windows only the background `sing-box` helper requests elevation). The macOS builds are unsigned.
+Language options include English and Russian. The setup screens still show Russian labels, even with English selected. [Follow the four steps in English](https://nikitea.github.io/vpn-builder/en/#setup). One profile can run at a time. The default system proxy only covers apps that use it. Optional **TUN** coverage depends on routing rules and exclusions. On Windows, the background helper requests elevation for TUN. The macOS builds are unsigned.
 
 The desktop application is free and open source under the MIT license. Downloading it from GitHub does not require a payment card. Cloudflare and Gcore have their own account, billing and usage requirements.
 
@@ -38,7 +36,7 @@ scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/
 
 ## First run
 
-[![My VPN dashboard in 1.3.1 with sample data](https://nikitea.github.io/vpn-builder/step-4.png)](https://nikitea.github.io/vpn-builder/step-4.png)
+[![My VPN dashboard in 1.3.3 with sample data](https://nikitea.github.io/vpn-builder/step-4.png)](https://nikitea.github.io/vpn-builder/step-4.png)
 
 *The sample above uses a demo QR code and simulated results. Never share your own subscription link or QR code.*
 
@@ -51,7 +49,7 @@ scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/
 
 Use Node.js 24 and run `npm ci`, `node scripts/gen-bootstrap.mjs`, `npm run typecheck`, `npm test`, `npm run prepare-assets` and `npm run build`. Use `npm run dist:win`, `dist:mac` or `dist:linux` on the relevant build platform. Download integrity checks require official release digests; see the Russian README for the BPB checksum override.
 
-The personal client is a system HTTP/SOCKS proxy, not a full-device TUN VPN. Automatic reconnect restarts a failed sing-box process. Optional proxy retention does not block applications that bypass the OS proxy and is not a full kill switch. Local configuration is encrypted using Electron safeStorage when a suitable backend is available; Wrangler OAuth tokens use Wrangler's existing local configuration. Encrypted backups are tied to the OS encryption key. Public builds do not embed shared registration credentials by default.
+System HTTP/SOCKS proxy mode is the default. TUN is optional and may require elevated privileges. Automatic reconnect restarts a failed sing-box process. Optional proxy retention does not block applications that bypass the OS proxy and is not a full kill switch. Local configuration is encrypted using Electron safeStorage when a suitable backend is available; Wrangler OAuth tokens use Wrangler's existing local configuration. Local backups depend on the OS encryption key. Keep your separate passphrase for portable backups private. Public builds do not embed shared registration credentials by default.
 
 See [validation notes](TESTING.md) for the automated checks and the limits of testing. Live third-party integrations and deployment depend on your accounts and network. See [Russian documentation](README.md), [changelog](CHANGELOG.md), [security](SECURITY.md), and [roadmap](ROADMAP.md).
 

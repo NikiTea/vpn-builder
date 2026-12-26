@@ -1,5 +1,11 @@
 # Validation report
 
+## 1.3.3 checks on Windows (2026-12-26 UTC)
+
+- At [v1.3.3](https://github.com/NikiTea/vpn-builder/tree/v1.3.3), `npm run build`, `npm run typecheck`, `npm test` (112 passed) and `npm run test:ui` passed. The configuration tests used the project’s pinned sing-box v1.14.9. The UI test used local sample data in Chrome at 390, 780 and 1280 pixels.
+- The Windows Portable file inside the [Actions build](https://github.com/NikiTea/vpn-builder/actions/runs/51776144600) matched the published size and SHA-256. The Scoop manifest passed JSON schema validation. The Windows Portable program and the other release packages were not launched. No live provider accounts or external tunnel were used.
+- English is selectable, but the setup screens and dashboard still display Russian labels in the test renderer. The English setup guide explains the key controls.
+
 ## 1.2.2 checks on Windows (2026-12-21 UTC)
 
 - On [the published tag](https://github.com/NikiTea/vpn-builder/tree/v1.2.2), `npm run typecheck`, `npm run build`, all 36 tests in `npm test` and `npm run test:ui` passed. Chrome checked the dashboard, diagnostics and profile state changes with mock APIs at widths of 390, 780 and 1280 pixels.
