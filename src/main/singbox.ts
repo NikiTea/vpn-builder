@@ -851,6 +851,10 @@ class SingboxProcess {
     return this.proc !== null && !this.proc.killed && this.proc.exitCode === null && this.proc.signalCode === null;
   }
 
+  get helperKillSwitchActive(): boolean {
+    return this.elevatedProc?.killSwitchActive === true;
+  }
+
   private async terminateChild(child: ChildProcess): Promise<void> {
     this.stoppedChildren.add(child);
     if (child.exitCode !== null || child.signalCode !== null) {
@@ -1402,11 +1406,16 @@ export class SingboxManager {
       }
     }
 
-    const startWith = async (disableRemoteRuleSets: boolean): Promise<number> => {
+    const hasValidPreferred =
+      typeof preferredPort === 'number' &&
+      Number.isInteger(preferredPort) &&
+      preferredPort > 0 &&
+      preferredPort <= 65535;
+    const startWith = async (disableRemoteRuleSets: boolean, usePreferred: boolean): Promise<number> => {
       let port: number;
       let clashPort: number;
-      if (typeof preferredPort === 'number' && Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort <= 65535) {
-        port = preferredPort;
+      if (usePreferred && hasValidPreferred) {
+        port = preferredPort!;
         const [candidateClash] = await getDistinctFreePorts(port);
         clashPort = candidateClash;
       } else {
@@ -1433,12 +1442,24 @@ export class SingboxManager {
     };
 
     try {
-      return await startWith(false);
+      return await startWith(false, true);
     } catch (err) {
       if (err instanceof StartCancelledError) throw err;
+      if (hasValidPreferred) {
+        try {
+          return await startWith(false, false);
+        } catch (retryErr) {
+          if (retryErr instanceof StartCancelledError) throw retryErr;
+          if (usesRemoteRules) {
+            this.onLog('Общий VPN: не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
+            return await startWith(true, false);
+          }
+          throw retryErr;
+        }
+      }
       if (usesRemoteRules) {
         this.onLog('Общий VPN: не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
-        return await startWith(true);
+        return await startWith(true, false);
       }
       throw err;
     }

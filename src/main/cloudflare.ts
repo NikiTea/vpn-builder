@@ -559,7 +559,6 @@ function httpsOverHttpProxy<T>(
             path: parsed.pathname + parsed.search,
             method,
             headers,
-            agent: false,
             timeout: 25_000,
             createConnection: () => currentTlsSock,
           },

@@ -252,10 +252,9 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
           path: `${parsed.pathname}${parsed.search}`,
           method,
           headers: reqHeaders,
-          agent: false,
           ...(isDirectIp ? {} : { servername: hostname }),
           rejectUnauthorized: true,
-          ...(createConnection ? { createConnection } : {}),
+          ...(createConnection ? { createConnection } : { agent: false }),
         },
         (res) => {
           let bytesRead = 0;
@@ -450,12 +449,21 @@ export async function runLeakTest(options: {
         : 'Cloudflare DoH (1.1.1.1)';
   if (dnsRes.status === 'fulfilled' && dnsRes.value.status >= 200 && dnsRes.value.status < 300) {
     const dTrace = parseTraceResponse(dnsRes.value.body);
-    items.push({
-      id: 'dns-tunnel',
-      label: 'DNS через туннель',
-      status: 'ok',
-      detail: `${dnsName} · резолв через туннель успешен${dTrace.colo ? ` (узел ${dTrace.colo})` : ''}.`,
-    });
+    if (directIp && dTrace.ip && dTrace.ip === directIp) {
+      items.push({
+        id: 'dns-tunnel',
+        label: 'DNS через туннель',
+        status: 'fail',
+        detail: `Выбран ${dnsName}, но запрос к тестовому домену ушёл с прямым IP (${dTrace.ip}).`,
+      });
+    } else {
+      items.push({
+        id: 'dns-tunnel',
+        label: 'DNS через туннель',
+        status: 'warn',
+        detail: `Выбран ${dnsName}. Тестовый домен через туннель доступен${dTrace.colo ? ` (узел ${dTrace.colo})` : ''}, но фактический DNS-резолвер этим тестом не определяется.`,
+      });
+    }
   } else {
     items.push({
       id: 'dns-tunnel',

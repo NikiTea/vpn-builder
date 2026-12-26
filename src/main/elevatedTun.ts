@@ -187,36 +187,39 @@ export function buildTunHelperScript(): string {
     '          if (-not (Test-Path -LiteralPath $binPath)) { throw "Binary not found: $binPath" }',
     '          $resolvedBinPath = [System.IO.Path]::GetFullPath($binPath)',
     '          if (-not [string]::Equals($resolvedBinPath, $expectedBinPath, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Refused untrusted binary path" }',
-    '          $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedBinPath).Hash.ToLowerInvariant()',
+    '          $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '          try {',
+    '            $binary = [System.IO.File]::OpenRead($resolvedBinPath)',
+    '            try { $actualHash = [BitConverter]::ToString($sha.ComputeHash($binary)).Replace("-", "").ToLowerInvariant() }',
+    '            finally { $binary.Dispose() }',
+    '          } finally { $sha.Dispose() }',
     '          if ($actualHash -ne $expectedBinSha256) { throw "Binary SHA-256 verification failed" }',
     '          if ($init.killSwitchBlockRules -and $init.killSwitchBlockRules.Count -gt 0) {',
     '            Remove-KsRules',
-    '            $appliedNames = @()',
+    '            $script:ksApplied = $true',
+    '            $script:ksRuleNames = @()',
     '            for ($i = 0; $i -lt $init.killSwitchBlockRules.Count; $i++) {',
     '              $rule = $init.killSwitchBlockRules[$i]',
     '              $localIp = [string]$rule.localip',
     '              $remoteIp = [string]$rule.remoteip',
     '              if ($localIp -notmatch "^[0-9a-fA-F:.,/]+$" -or $remoteIp -notmatch "^[0-9a-fA-F:.,/]+$") { throw "Invalid killSwitch CIDR rule" }',
     '              $ruleName = "VPNBuilderKillSwitch_BlockOut_$i"',
+    '              $script:ksRuleNames += $ruleName',
     '              & netsh advfirewall firewall add rule "name=$ruleName" dir=out action=block "localip=$localIp" "remoteip=$remoteIp" enable=yes *> $null',
     '              if ($LASTEXITCODE -ne 0) { throw "netsh add rule failed with exit code $LASTEXITCODE" }',
-    '              $appliedNames += $ruleName',
     '            }',
-    '            $script:ksRuleNames = $appliedNames',
-    '            $script:ksApplied = $true',
     '          } elseif ($init.killSwitchBlockChunks -and $init.killSwitchBlockChunks.Count -gt 0) {',
     '            Remove-KsRules',
-    '            $appliedNames = @()',
+    '            $script:ksApplied = $true',
+    '            $script:ksRuleNames = @()',
     '            for ($i = 0; $i -lt $init.killSwitchBlockChunks.Count; $i++) {',
     '              $chunk = [string]$init.killSwitchBlockChunks[$i]',
     '              if ($chunk -notmatch "^[0-9a-fA-F:.,/]+$") { throw "Invalid killSwitch CIDR chunk" }',
     '              $ruleName = "VPNBuilderKillSwitch_BlockOut_$i"',
+    '              $script:ksRuleNames += $ruleName',
     '              & netsh advfirewall firewall add rule "name=$ruleName" dir=out action=block "remoteip=$chunk" enable=yes *> $null',
     '              if ($LASTEXITCODE -ne 0) { throw "netsh add rule failed with exit code $LASTEXITCODE" }',
-    '              $appliedNames += $ruleName',
     '            }',
-    '            $script:ksRuleNames = $appliedNames',
-    '            $script:ksApplied = $true',
     '          }',
     '          $psi = New-Object System.Diagnostics.ProcessStartInfo',
     '          $psi.FileName = $resolvedBinPath',
@@ -330,6 +333,10 @@ export class ElevatedTunProcess {
 
   get hasActiveHelper(): boolean {
     return this.socket !== null && !this.socket.destroyed;
+  }
+
+  get killSwitchActive(): boolean {
+    return this.isRunning && this.ready && Boolean(this.activeOpts?.killSwitchIps?.length);
   }
 
   private cleanupFiles(): void {

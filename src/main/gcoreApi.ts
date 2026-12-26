@@ -233,7 +233,6 @@ function requestViaOptionalProxy(
             path: `${parsed.pathname}${parsed.search}`,
             method,
             headers: reqHeaders,
-            agent: false,
             createConnection: () => currentTlsSocket,
           },
           onResponse
@@ -410,6 +409,36 @@ async function tryDisableWaap(
   }
 }
 
+async function tryDeleteOriginGroup(
+  cleanToken: string,
+  originGroupId: number,
+  bootstrapPort: number | null,
+  onLog?: GcoreLogFn,
+  session?: GcoreSessionContext
+): Promise<void> {
+  try {
+    const delResp = await gcoreApi(
+      cleanToken,
+      'DELETE',
+      `/cdn/origin_groups/${originGroupId}`,
+      bootstrapPort,
+      undefined,
+      session
+    );
+    if (delResp.ok || delResp.status === 404) {
+      onLog?.(`Временная origin-группа Gcore #${originGroupId} удалена после ошибки.`, 'info');
+    } else {
+      onLog?.(
+        `Не удалось автоматически удалить origin-группу Gcore #${originGroupId} (HTTP ${delResp.status}) — удалите её вручную в панели Gcore.`,
+        'warn'
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    onLog?.(`Не удалось автоматически удалить origin-группу Gcore #${originGroupId}: ${msg}`, 'warn');
+  }
+}
+
 export async function autoSetupGcoreCdn(
   apiToken: string,
   originDomain: string,
@@ -444,6 +473,8 @@ export async function autoSetupGcoreCdn(
   }
 
   const session: GcoreSessionContext = { directBlocked: false };
+  let createdOriginGroupId: number | null = null;
+  let resourceCreated = false;
 
   try {
     onLog?.('Проверяем API-токен Gcore и список CDN-ресурсов...', 'info');
@@ -524,9 +555,10 @@ export async function autoSetupGcoreCdn(
       session
     );
 
-    if (!ogResp.ok || !ogResp.data?.id) {
+    if (!ogResp.ok || typeof ogResp.data?.id !== 'number' || !Number.isInteger(ogResp.data.id) || ogResp.data.id <= 0) {
       return { ok: false, error: `Не удалось создать источник Gcore: ${extractApiError(ogResp)}` };
     }
+    createdOriginGroupId = ogResp.data.id;
 
     const cname = `vpn-${suffix}.gcorecdn.com`;
     onLog?.(`Создаём CDN-ресурс ${cname} (HTTPS + WebSockets + Host=${cleanOrigin})...`, 'info');
@@ -537,7 +569,7 @@ export async function autoSetupGcoreCdn(
       bootstrapPort,
       {
         cname,
-        originGroup: ogResp.data.id,
+        originGroup: createdOriginGroupId,
         originProtocol: 'HTTPS',
         options: {
           hostHeader: { enabled: true, value: cleanOrigin },
@@ -548,8 +580,11 @@ export async function autoSetupGcoreCdn(
     );
 
     if (!createResp.ok) {
+      await tryDeleteOriginGroup(cleanToken, createdOriginGroupId, bootstrapPort, onLog, session);
+      createdOriginGroupId = null;
       return { ok: false, error: `Не удалось создать CDN-ресурс: ${extractApiError(createResp)}` };
     }
+    resourceCreated = true;
 
     const finalCname = createResp.data?.cname || cname;
     await tryDisableWaap(cleanToken, finalCname, bootstrapPort, onLog, session);
@@ -558,9 +593,12 @@ export async function autoSetupGcoreCdn(
       ok: true,
       gcoreDomain: finalCname,
       resourceId: createResp.data?.id,
-      originGroupId: ogResp.data.id,
+      originGroupId: createdOriginGroupId,
     };
   } catch (err) {
+    if (createdOriginGroupId !== null && !resourceCreated) {
+      await tryDeleteOriginGroup(cleanToken, createdOriginGroupId, bootstrapPort, onLog, session);
+    }
     const rawMsg = err instanceof Error ? err.message : String(err);
     const hint = isTransientGcoreNetworkError(err)
       ? ' Если Gcore API блокируется провайдером, включите «Мой VPN» на соседней вкладке и повторите.'

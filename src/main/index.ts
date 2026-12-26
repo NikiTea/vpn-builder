@@ -56,7 +56,6 @@ let lastLeakTest: import('../shared/types').LeakTestReport | null = null;
 let lastNodeTests: import('../shared/types').GcoreNodeTestResult[] = [];
 let failoverInProgress = false;
 let failoverProfileTriedIds = new Set<string>();
-let failoverRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let switching = false;
 let personalSessionEpoch = 0;
 const logBuffer: string[] = [];
@@ -70,8 +69,9 @@ let autoStartVpnOnBoot = process.argv.includes('--auto-start-vpn');
 let relaunchingElevated = false;
 let tunActive = false;
 let combinedActive = false;
-let switchProfileFn: ((id?: string) => Promise<{ ok: boolean; error?: string }>) | null = null;
-let startMyVpnFn: (() => Promise<{ ok: boolean; error?: string; status: ProxyStatus }>) | null = null;
+let switchProfileFn: ((id?: string, fromFailover?: boolean) => Promise<{ ok: boolean; error?: string }>) | null = null;
+let startMyVpnFn: ((failoverEpoch?: number) => Promise<{ ok: boolean; error?: string; status: ProxyStatus }>) | null = null;
+let startCombinedFn: ((failoverEpoch?: number) => Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }>) | null = null;
 let stopMyVpnFn: (() => Promise<ProxyStatus>) | null = null;
 function formatBpsCompact(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '0 B/s';
@@ -123,19 +123,32 @@ function serializeTelegram<T>(action: () => Promise<T>): Promise<T> {
   telegramQueue = result.catch(() => {});
   return result;
 }
-function clearFailoverRestartTimer(): void {
-  if (failoverRestartTimer) {
-    clearTimeout(failoverRestartTimer);
-    failoverRestartTimer = null;
-  }
-}
 function cancelReconnect(): void {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   reconnecting = false;
-  clearFailoverRestartTimer();
 }
-function scheduleReconnect(): void {
+
+async function startVpnEngine(
+  state: BuilderState,
+  useElevatedHelper: boolean,
+  preferredPort?: number,
+  profiles?: Awaited<ReturnType<typeof loadAllReadyProfiles>>
+): Promise<number> {
+  const nodes = profiles ? profiles.flatMap(profile => profile.state.nodes) : state.nodes;
+  const killSwitchIps = state.killSwitch ? [...new Set(nodes.map(([ip]) => ip))] : [];
+  const options = useElevatedHelper ? { useElevatedHelper, killSwitchIps } : undefined;
+  const port = profiles
+    ? await singbox.startCombined(profiles, state, preferredPort, options)
+    : await singbox.startPersonal(state, preferredPort, options);
+  if (state.killSwitch && !useElevatedHelper) {
+    const active = await killSwitch.enable(killSwitchIps, isElevated(), (m, lvl) => emitLog('myvpn', m, lvl));
+    if (!active) throw new Error('Не удалось включить системный Kill Switch. Проверьте права администратора и настройки фаервола.');
+  }
+  return port;
+}
+
+function scheduleReconnect(combined: boolean): void {
   if (!desiredPersonal || reconnectTimer || cleanupPromise || cleanupDone) return;
   if (reconnectAttempts >= 5) {
     reconnecting = false;
@@ -171,10 +184,19 @@ function scheduleReconnect(): void {
           emitProxyStatus();
           return;
         }
-        const killSwitchIps = state.killSwitch ? state.nodes.map(([ip]) => ip) : [];
-        const port = canUseElevatedHelper
-          ? await singbox.startPersonal(state, undefined, { useElevatedHelper: true, killSwitchIps })
-          : await singbox.startPersonal(state, wantTun ? undefined : personalPort);
+        const profiles = combined ? await loadAllReadyProfiles() : undefined;
+        if (combined && (!profiles || profiles.length === 0)) {
+          desiredPersonal = false;
+          reconnecting = false;
+          tunActive = false;
+          combinedActive = false;
+          await killSwitch.disable((m, lvl) => emitLog('myvpn', m, lvl)).catch(() => {});
+          lastError = 'Нет готовых профилей для восстановления общего VPN.';
+          emitLog('myvpn', lastError, 'warn');
+          emitProxyStatus();
+          return;
+        }
+        const port = await startVpnEngine(state, canUseElevatedHelper, wantTun ? undefined : personalPort, profiles);
         if (!desiredPersonal || switching || cleanupPromise || cleanupDone) {
           tunActive = false;
           await singbox.stopPersonal().catch(() => {});
@@ -204,17 +226,18 @@ function scheduleReconnect(): void {
         if (singbox.personalClashPort && singbox.personalClashSecret) {
           trafficMonitor.start(singbox.personalClashPort, singbox.personalClashSecret);
         }
-        if (state.killSwitch && !canUseElevatedHelper) {
-          await killSwitch.enable(killSwitchIps, elevated, (m, lvl) => emitLog('myvpn', m, lvl));
-        }
+        combinedActive = combined;
+        reconnectAttempts = 0;
         reconnecting = false;
         lastError = null;
         emitLog('myvpn', 'Соединение с локальным прокси восстановлено.');
         emitProxyStatus();
-      } catch {
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+        emitLog('myvpn', lastError, 'warn');
         if (!sysProxy.enabled) appliedSysProxyPort = null;
         await singbox.stopPersonal().catch(() => {});
-        scheduleReconnect();
+        scheduleReconnect(combined);
         emitProxyStatus();
       }
     });
@@ -588,6 +611,7 @@ function resetHandshakeErrors(): void {
 async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Promise<void> {
   if (failoverInProgress || cleanupPromise || cleanupDone || switching) return;
   failoverInProgress = true;
+  const wasCombined = combinedActive;
   let originProfileId = 'default';
   try {
     originProfileId = getActiveProfileId();
@@ -635,7 +659,11 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
         );
         await stopMyVpnFn?.().catch(() => {});
         if (cleanupPromise || cleanupDone || switching) return;
-        await startMyVpnFn?.().catch(() => {});
+        if (wasCombined) {
+          await startCombinedFn?.(sessionEpoch + 1).catch(() => {});
+        } else {
+          await startMyVpnFn?.(sessionEpoch + 1).catch(() => {});
+        }
         return;
       }
     }
@@ -653,18 +681,17 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
           cachedLocale === 'en' ? 'Switching to backup profile' : 'Переключение на резервный профиль',
           candidate.label
         );
-        await stopMyVpnFn?.().catch(() => {});
-        if (cleanupPromise || cleanupDone || switching) return;
-        const switched = await switchProfileFn?.(candidate.id);
+        const switched = await switchProfileFn?.(candidate.id, true);
         if (switched?.ok && !cleanupPromise && !cleanupDone) {
-          clearFailoverRestartTimer();
-          failoverRestartTimer = setTimeout(() => {
-            failoverRestartTimer = null;
-            if (cleanupPromise || cleanupDone || switching) return;
-            void startMyVpnFn?.().catch(() => {});
-          }, 800);
-          return;
+          await startMyVpnFn?.(sessionEpoch + 1);
+        } else if (switched?.error) {
+          lastError = switched.error;
+          emitLog('myvpn', lastError, 'warn');
+          resetHandshakeErrors();
+          autoStopTriggered = false;
+          emitProxyStatus();
         }
+        return;
       }
     }
 
@@ -727,6 +754,7 @@ const singbox = new SingboxManager(
     const reason = code !== null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная ошибка';
     if (name === 'personal') {
       const wasTun = tunActive;
+      const wasCombined = combinedActive;
       tunActive = false;
       combinedActive = false;
       trafficMonitor.stop();
@@ -754,7 +782,7 @@ const singbox = new SingboxManager(
           }, reportRestoreFailure);
         }
         if (shouldReconnect) {
-          scheduleReconnect();
+          scheduleReconnect(wasCombined);
         } else {
           desiredPersonal = false;
           await killSwitch.disable((m, lvl) => emitLog('myvpn', m, lvl)).catch(() => {});
@@ -799,7 +827,7 @@ function getProxyStatus(): ProxyStatus {
     reconnecting,
     proxyProtectionActive: sysProxy.enabled && !personalRunning,
     tunActive: activeTun,
-    killSwitchActive: killSwitch.active,
+    killSwitchActive: killSwitch.active || Boolean(singbox.personal.helperKillSwitchActive),
     combinedActive: combinedActive && personalRunning,
   };
 }
@@ -973,14 +1001,14 @@ function registerIpcHandlers(): void {
       try { return await handler(event, ...args); } finally { pendingCalls--; }
     });
   };
-  const changeProfileInternal = async (id?: string): Promise<{ ok: boolean; error?: string }> => {
+  const changeProfileInternal = async (id?: string, fromFailover = false): Promise<{ ok: boolean; error?: string }> => {
     if (
       switching ||
       pendingCalls ||
       deploying ||
       gcoreSetupInProgress ||
       loginInProgress ||
-      failoverInProgress ||
+      (failoverInProgress && !fromFailover) ||
       updateDownloadInFlight ||
       relaunchingElevated ||
       cleanupPromise ||
@@ -1003,7 +1031,7 @@ function registerIpcHandlers(): void {
       combinedActive = false;
       resetHandshakeErrors();
       autoStopTriggered = false;
-      failoverProfileTriedIds.clear();
+      if (!fromFailover) failoverProfileTriedIds.clear();
       cachedTrafficLine = '';
       lastLeakTest = null;
       lastNodeTests = [];
@@ -1384,6 +1412,9 @@ function registerIpcHandlers(): void {
           port = singbox.bootstrap.port;
         }
       }
+      if (port === null && singbox.personal.isRunning && !tunActive) {
+        port = singbox.personal.port;
+      }
       if (cleanupPromise || cleanupDone) {
         return { ok: false, error: 'Приложение завершает работу.' };
       }
@@ -1398,7 +1429,10 @@ function registerIpcHandlers(): void {
     }
   });
 
-  const startMyVpnInternal = async () => serializePersonal(async () => {
+  const startMyVpnInternal = async (failoverEpoch?: number) => serializePersonal(async () => {
+    if (failoverEpoch !== undefined && personalSessionEpoch !== failoverEpoch) {
+      return { ok: false, error: 'Состояние подключения изменилось.', status: getProxyStatus() };
+    }
     if (cleanupPromise || cleanupDone) {
       return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus() };
     }
@@ -1439,10 +1473,7 @@ function registerIpcHandlers(): void {
         emitProxyStatus();
         return { ok: false, error: lastError, status: getProxyStatus(), state: reverted };
       }
-      const killSwitchIps = state.killSwitch ? state.nodes.map(([ip]) => ip) : [];
-      const port = canUseElevatedHelper
-        ? await singbox.startPersonal(state, undefined, { useElevatedHelper: true, killSwitchIps })
-        : await singbox.startPersonal(state, !wantTun && sysProxy.enabled ? personalPort : undefined);
+      const port = await startVpnEngine(state, canUseElevatedHelper, !wantTun && sysProxy.enabled ? personalPort : undefined);
       resetHandshakeErrors();
       autoStopTriggered = false;
       if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
@@ -1466,14 +1497,11 @@ function registerIpcHandlers(): void {
       if (singbox.personalClashPort && singbox.personalClashSecret) {
         trafficMonitor.start(singbox.personalClashPort, singbox.personalClashSecret);
       }
-      if (state.killSwitch && !canUseElevatedHelper) {
-        await killSwitch.enable(killSwitchIps, elevated, (m, lvl) => emitLog('myvpn', m, lvl));
-      }
-      failoverProfileTriedIds.clear();
+      if (failoverEpoch === undefined) failoverProfileTriedIds.clear();
       emitLog(
         'myvpn',
         wantTun
-          ? `Личный VPN запущен в режиме TUN + Kill Switch (локальный mixed :${port})`
+          ? `Личный VPN запущен в режиме TUN${state.killSwitch ? ' + Kill Switch' : ''} (локальный mixed :${port})`
           : `Личный VPN запущен и включён системный прокси (127.0.0.1:${port})`,
         'info'
       );
@@ -1571,8 +1599,11 @@ function registerIpcHandlers(): void {
     }
   });
 
-  handle('myvpn:startCombined', async () =>
+  const startCombinedInternal = async (failoverEpoch?: number) =>
     serializePersonal(async () => {
+      if (failoverEpoch !== undefined && personalSessionEpoch !== failoverEpoch) {
+        return { ok: false, error: 'Состояние подключения изменилось.', status: getProxyStatus() };
+      }
       if (cleanupPromise || cleanupDone) {
         return { ok: false, error: 'Приложение завершает работу.', status: getProxyStatus() };
       }
@@ -1609,12 +1640,7 @@ function registerIpcHandlers(): void {
           desiredPersonal = false;
           return { ok: false, error: 'Для режима TUN требуются права администратора.', status: getProxyStatus() };
         }
-        const killSwitchIps = activeState.killSwitch
-          ? Array.from(new Set(readyProfiles.flatMap((p) => p.state.nodes.map(([ip]) => ip))))
-          : [];
-        const port = canUseElevatedHelper
-          ? await singbox.startCombined(readyProfiles, activeState, undefined, { useElevatedHelper: true, killSwitchIps })
-          : await singbox.startCombined(readyProfiles, activeState, !wantTun && sysProxy.enabled ? personalPort : undefined);
+        const port = await startVpnEngine(activeState, canUseElevatedHelper, !wantTun && sysProxy.enabled ? personalPort : undefined, readyProfiles);
         resetHandshakeErrors();
         autoStopTriggered = false;
         if (cleanupPromise || cleanupDone) throw new Error('Приложение завершает работу.');
@@ -1639,9 +1665,7 @@ function registerIpcHandlers(): void {
         if (singbox.personalClashPort && singbox.personalClashSecret) {
           trafficMonitor.start(singbox.personalClashPort, singbox.personalClashSecret);
         }
-        if (activeState.killSwitch && !canUseElevatedHelper) {
-          await killSwitch.enable(killSwitchIps, elevated, (m, lvl) => emitLog('myvpn', m, lvl));
-        }
+        if (failoverEpoch === undefined) failoverProfileTriedIds.clear();
         emitLog('myvpn', `Общий VPN запущен (объединено аккаунтов: ${readyProfiles.length}, порт :${port})`, 'info');
         emitProxyStatus();
         return { ok: true, status: getProxyStatus(), profilesUsed: readyProfiles.length };
@@ -1665,8 +1689,9 @@ function registerIpcHandlers(): void {
         emitProxyStatus();
         return { ok: false, error: lastError, status: getProxyStatus() };
       }
-    })
-  );
+    });
+  startCombinedFn = startCombinedInternal;
+  handle('myvpn:startCombined', async () => startCombinedInternal());
 
   handle('tgproxy:start', async (_e, lan = false) => serializeTelegram(async () => {
     if (cleanupPromise || cleanupDone) {
@@ -2301,7 +2326,7 @@ function registerIpcHandlers(): void {
         tlsFragment: state.tlsFragment || 'off',
         adBlock: Boolean(state.adBlock),
         killSwitch: Boolean(state.killSwitch),
-        killSwitchActive: killSwitch.active,
+        killSwitchActive: getProxyStatus().killSwitchActive,
         autoFailoverIp: state.autoFailoverIp !== false,
         autoFailoverProfile: Boolean(state.autoFailoverProfile),
         directDomainsCount: state.directDomains?.length ?? 0,

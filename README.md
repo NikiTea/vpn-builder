@@ -6,19 +6,19 @@
 
 **До настройки** проверьте, разрешён ли ваш сценарий. Нужны аккаунты Cloudflare и Gcore. [Пункт 2.2.1(j) условий Cloudflare](https://www.cloudflare.com/terms/) запрещает предоставлять VPN и аналогичные прокси-сервисы без прямого письменного разрешения. Развёртывайте сервис только при наличии права на это. Бесплатное использование зависит от условий, тарифов и квот обоих провайдеров. [Тарифы Gcore](https://gcore.com/pricing/edge-network).
 
-**Новое в [1.4.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.1)** — комплексные исправления безопасности и стабильности: fail-closed проверка **SHA-256** при обновлениях и в Elevated TUN Helper, исправленный **Kill Switch** (Windows/macOS/Linux), строгий **CSP** в продакшене, маскирование секретов и IP в логах/диагностике, атомарная запись настроек и поддержка `adguard` в бэкапах. Подробнее — в [RELEASE_NOTES.md](RELEASE_NOTES.md).
+**Новое в [1.4.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.2)** — исправления маршрутизации через прокси (Cloudflare/Gcore/диагностика), автоперехода на резервный профиль и сохранения режима **«Общий VPN»** при сбоях, строгий отказ и откат при ошибке **Kill Switch** (`netsh`/elevated TUN), автоочистка origin-групп Gcore, fallback `gcore:autoSetup` на личный VPN, честный **Leak Test** для DNS и замена `Get-FileHash` на `.NET SHA256`. Подробнее — в [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 По умолчанию работает системный HTTP/SOCKS-прокси. Программы, которые игнорируют настройки прокси, могут подключаться напрямую. В режиме **TUN** охват зависит от правил маршрутизации и исключений. В Windows фоновый компонент TUN запрашивает права администратора.
 
-| Система | Скачать 1.4.1 |
+| Система | Скачать 1.4.2 |
 | --- | --- |
-| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-Setup-1.4.1.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-Portable-1.4.1.exe) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.1/VPN-Builder-1.4.1-arm64.tar.gz) |
+| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-Setup-1.4.2.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-Portable-1.4.2.exe) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.2/VPN-Builder-1.4.2-arm64.tar.gz) |
 
 [**Проверить скачанный файл**](https://nikitea.github.io/vpn-builder/verify/) · [Как прошёл первый запуск?](https://github.com/NikiTea/vpn-builder/discussions/1)
 
@@ -55,40 +55,40 @@ scoop install https://raw.githubusercontent.com/NikiTea/vpn-builder/main/bucket/
 Доступны сборки для архитектуры **x64** (обычные ПК/ноутбуки) и **arm64** (ARM-ноутбуки, Raspberry Pi, серверы):
 
 - **Универсальный формат для любого дистрибутива (AppImage):**
-  - `VPN-Builder-1.4.1-x86_64.AppImage` / `VPN-Builder-1.4.1-arm64.AppImage`
+  - `VPN-Builder-1.4.2-x86_64.AppImage` / `VPN-Builder-1.4.2-arm64.AppImage`
   ```bash
-  chmod +x VPN-Builder-1.4.1-x86_64.AppImage
-  ./VPN-Builder-1.4.1-x86_64.AppImage
+  chmod +x VPN-Builder-1.4.2-x86_64.AppImage
+  ./VPN-Builder-1.4.2-x86_64.AppImage
   ```
   > Если AppImage не запускается в вашей системе, выберите пакет для своего дистрибутива из таблицы выше.
 
 - **Debian / Ubuntu / Linux Mint / Pop!_OS / Kali (`.deb`):**
-  - `VPN-Builder-1.4.1-amd64.deb` / `VPN-Builder-1.4.1-arm64.deb`
+  - `VPN-Builder-1.4.2-amd64.deb` / `VPN-Builder-1.4.2-arm64.deb`
   ```bash
-  sudo apt install ./VPN-Builder-1.4.1-amd64.deb
+  sudo apt install ./VPN-Builder-1.4.2-amd64.deb
   ```
 
 - **Fedora / RHEL / CentOS / Rocky / AlmaLinux / openSUSE (`.rpm`):**
-  - `VPN-Builder-1.4.1-x86_64.rpm` / `VPN-Builder-1.4.1-aarch64.rpm`
+  - `VPN-Builder-1.4.2-x86_64.rpm` / `VPN-Builder-1.4.2-aarch64.rpm`
   ```bash
   # Fedora / RHEL / Rocky
-  sudo dnf install ./VPN-Builder-1.4.1-x86_64.rpm
+  sudo dnf install ./VPN-Builder-1.4.2-x86_64.rpm
 
   # openSUSE
-  sudo zypper install ./VPN-Builder-1.4.1-x86_64.rpm
+  sudo zypper install ./VPN-Builder-1.4.2-x86_64.rpm
   ```
 
 - **Arch Linux / Manjaro / EndeavourOS / CachyOS (`.pacman`):**
-  - `VPN-Builder-1.4.1-x64.pacman` / `VPN-Builder-1.4.1-aarch64.pacman`
+  - `VPN-Builder-1.4.2-x64.pacman` / `VPN-Builder-1.4.2-aarch64.pacman`
   ```bash
-  sudo pacman -U VPN-Builder-1.4.1-x64.pacman
+  sudo pacman -U VPN-Builder-1.4.2-x64.pacman
   ```
 
 - **Любой другой дистрибутив (Gentoo, NixOS, Void, Slackware и др. — `.tar.gz`):**
-  - `VPN-Builder-1.4.1-x64.tar.gz` / `VPN-Builder-1.4.1-arm64.tar.gz`
+  - `VPN-Builder-1.4.2-x64.tar.gz` / `VPN-Builder-1.4.2-arm64.tar.gz`
   ```bash
-  tar -xzf VPN-Builder-1.4.1-x64.tar.gz
-  cd VPN-Builder-1.4.1-x64
+  tar -xzf VPN-Builder-1.4.2-x64.tar.gz
+  cd VPN-Builder-1.4.2-x64
   ./vpn-builder
   ```
 
