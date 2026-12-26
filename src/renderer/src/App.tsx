@@ -13,7 +13,7 @@ import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscripti
 import { VpnSettings } from './VpnSettings';
 import { AllVpnTab } from './AllVpnTab';
 import { resolveLocale, resolveTheme } from './lib/i18n';
-import { ConsoleDrawer } from './ConsoleDrawer';
+import { ConsoleDrawer, type LogEntry } from './ConsoleDrawer';
 import ElectricLogo, { VPN_LOGO_SVG } from './components/ElectricLogo';
 import GradientWaves from './components/GradientWaves';
 import {
@@ -36,7 +36,6 @@ import type {
   SpeedTestDirection,
   SpeedTestResult,
   SpeedTestSizeMb,
-  TrafficStats,
   UpdateInfo,
   WizardStep,
 } from '../../shared/types';
@@ -144,7 +143,7 @@ function Guide() {
         </button>
       </li>)}
     </ol>
-    <dialog ref={dialog} onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
+    <dialog ref={dialog} aria-label="Инструкция Gcore" onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
       <div className="row"><b>{selected + 1}. {guides[selected][1]}</b><button aria-label="Закрыть" onClick={() => dialog.current?.close()}><Icon name="close" /></button></div>
       <img src={guides[selected][0]} alt={guides[selected][1]} />
     </dialog>
@@ -164,7 +163,8 @@ export default function App() {
   const [initializing, setInitializing] = useState(Boolean(window.vpnApi));
   const [oauthLoggedIn, setOauthLoggedIn] = useState(false);
   const [browserName, setBrowserName] = useState('Chrome/Edge');
-  const [logs, setLogs] = useState<AppLogEvent[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const logIdRef = React.useRef(1);
 
   // Form & action states
   const [busy, setBusy] = useState(false);
@@ -196,7 +196,6 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [upgradingBpb, setUpgradingBpb] = useState(false);
-  const [traffic, setTraffic] = useState<TrafficStats | null>(null);
   const [leakReport, setLeakReport] = useState<LeakTestReport | null>(null);
   const [checkingLeak, setCheckingLeak] = useState(false);
   const [speedSizeMb, setSpeedSizeMb] = useState<SpeedTestSizeMb>(5);
@@ -217,13 +216,20 @@ export default function App() {
   const [proxyPending, setProxyPending] = useState(false);
   const proxyDialog = React.useRef<HTMLDialogElement>(null);
   const prevMyVpnRunningRef = React.useRef(false);
+  const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>(() => resolveTheme('dark'));
+  const [tgDetailsOpen, setTgDetailsOpen] = useState(false);
+  const prevTgRunningRef = React.useRef(false);
+  const actionLockRef = React.useRef(false);
+  const ipCheckRevisionRef = React.useRef(0);
   const navigate = (next: WizardStep) => {
     setBanner(null);
+    setFinalTab('main');
     setStep(next);
   };
   useEffect(() => { window.scrollTo(0, 0); }, [step]);
   useEffect(() => { gcoreInputRef.current = gcoreInput; }, [gcoreInput]);
   useEffect(() => {
+    setCfTokenInput('');
     setPortablePass('');
     setGcoreToken('');
     setConfirmRotate(false);
@@ -236,23 +242,44 @@ export default function App() {
   const [nodeDelays, setNodeDelays] = useState<Record<string, number | null>>({});
 
   useEffect(() => {
-    if (!status?.myVpnRunning) {
-      setNodeDelays({});
+    if (!status?.myVpnRunning || step !== 4 || finalTab !== 'main') {
+      if (!status?.myVpnRunning) setNodeDelays({});
       return;
     }
     let cancelled = false;
-    const poll = () => {
-      void window.vpnApi.getMyVpnNodeDelays().then((res) => {
-        if (!cancelled && res?.ok && res.delays) setNodeDelays(res.delays);
-      }).catch(() => {});
+    let timer: number | undefined;
+    const schedule = () => {
+      if (cancelled || document.hidden) return;
+      timer = window.setTimeout(() => {
+        void poll();
+      }, 8000);
     };
-    poll();
-    const timer = window.setInterval(poll, 8000);
+    const poll = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const res = await window.vpnApi.getMyVpnNodeDelays();
+        if (!cancelled && res?.ok && res.delays) setNodeDelays(res.delays);
+      } catch {
+        // ignore transient delay poll errors
+      }
+      schedule();
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+      } else {
+        window.clearTimeout(timer);
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    void poll();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [status?.myVpnRunning]);
+  }, [status?.myVpnRunning, step, finalTab]);
 
   const handleSelectNode = async (tag: string) => {
     try {
@@ -300,9 +327,11 @@ export default function App() {
   }, [tgHost, tgPort, state?.tgProxyUser, state?.tgProxyPass]);
 
   const addLocalLog = (source: AppLogEvent['source'], message: string, level: AppLogEvent['level'] = 'info') => {
+    const id = logIdRef.current++;
     setLogs((prev) => [
       ...prev.slice(-150),
       {
+        id,
         time: new Date().toLocaleTimeString('ru-RU', { hour12: false }),
         source,
         message,
@@ -315,13 +344,18 @@ export default function App() {
     if (!window.vpnApi) return;
     let cancelled = false;
     const unsubLog = window.vpnApi.onLog((ev) => {
-      setLogs((prev) => [...prev.slice(-150), ev]);
+      const id = logIdRef.current++;
+      setLogs((prev) => [...prev.slice(-150), { ...ev, id }]);
     });
     const unsubProxy = window.vpnApi.onProxyStatus((s) => {
       if (prevMyVpnRunningRef.current && !s.myVpnRunning && s.lastError) {
         setBanner({ type: 'err', text: s.lastError });
       }
       prevMyVpnRunningRef.current = s.myVpnRunning;
+      if (!prevTgRunningRef.current && s.tgProxyRunning) {
+        setTgDetailsOpen(true);
+      }
+      prevTgRunningRef.current = s.tgProxyRunning;
       setStatus(s);
     });
     const unsubUpdate = window.vpnApi.onUpdateAvailable?.((info) => {
@@ -330,9 +364,6 @@ export default function App() {
         setUpdateDismissed(false);
       }
     });
-    const unsubTraffic = window.vpnApi.onTraffic?.((stats) => {
-      setTraffic(stats);
-    });
 
     (async () => {
       const init = await window.vpnApi.init();
@@ -340,6 +371,8 @@ export default function App() {
       setProfiles(init.profiles || []);
       setActiveProfileId(init.activeProfileId || 'default');
       prevMyVpnRunningRef.current = Boolean(init.status.myVpnRunning);
+      prevTgRunningRef.current = Boolean(init.status.tgProxyRunning);
+      if (init.status.tgProxyRunning) setTgDetailsOpen(true);
       setStatus(init.status);
       if (init.status.lastError) setBanner({ type: 'err', text: init.status.lastError });
       setState(init.state);
@@ -375,7 +408,6 @@ export default function App() {
       unsubLog();
       unsubProxy();
       unsubUpdate?.();
-      unsubTraffic?.();
     };
   }, []);
 
@@ -555,6 +587,18 @@ export default function App() {
     setChainProxyDraft(state?.chainProxyUrl || '');
   }, [state?.chainProxyUrl]);
 
+  useEffect(() => {
+    if (state) {
+      setDirectDomainsText((state.directDomains || []).join('\n'));
+    }
+  }, [state?.directDomains]);
+
+  useEffect(() => {
+    if (state) {
+      setDirectAppsText((state.directApps || []).join('\n'));
+    }
+  }, [state?.directApps]);
+
   const handleOpenCfTokenPage = async () => {
     try {
       const url = await window.vpnApi.cfTokenUrl();
@@ -566,11 +610,13 @@ export default function App() {
   };
 
   const handleCfLoginWithToken = async () => {
+    if (actionLockRef.current) return;
     const raw = cfTokenInput.trim();
     if (!raw) {
       setBanner({ type: 'warn', text: 'Вставьте API-токен Cloudflare.' });
       return;
     }
+    actionLockRef.current = true;
     setBusy(true);
     setBanner({ type: 'info', text: 'Проверяем API-токен Cloudflare…' });
     try {
@@ -588,33 +634,41 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleCheckPublicIp = async () => {
-    if (checkingPublicIp) return;
+    const rev = ++ipCheckRevisionRef.current;
     setCheckingPublicIp(true);
     try {
       const info = await window.vpnApi.checkPublicIp();
-      setPublicIp(info);
+      if (rev === ipCheckRevisionRef.current) {
+        setPublicIp(info);
+      }
     } catch (error) {
-      setPublicIp({ ok: false, viaProxy: Boolean(status?.myVpnRunning), error: String(error) });
+      if (rev === ipCheckRevisionRef.current) {
+        setPublicIp({ ok: false, viaProxy: Boolean(prevMyVpnRunningRef.current), error: String(error) });
+      }
     } finally {
-      setCheckingPublicIp(false);
+      if (rev === ipCheckRevisionRef.current) {
+        setCheckingPublicIp(false);
+      }
     }
   };
 
   const handleLoadAllCountries = async () => {
+    if (actionLockRef.current) return;
     const GLOBAL_NODES: Array<[string, string]> = [
-      ['92.223.84.84', '🇳🇱 Нидерланды (Амстердам)'],
-      ['93.123.17.183', '🇳🇱 Нидерланды 2 (Амстердам)'],
-      ['92.223.40.17', '🇩🇪 Германия (Франкфурт)'],
-      ['92.223.124.32', '🇩🇪 Германия 2 (Франкфурт)'],
-      ['217.195.193.13', '🇩🇪 Германия (Мюнхен)'],
-      ['85.234.77.12', '🇬🇧 Великобритания (Манчестер)'],
       ['185.158.211.186', '🇵🇱 Польша (Варшава)'],
       ['185.48.136.150', '🇵🇱 Польша 2 (Варшава)'],
+      ['130.193.165.50', '🇩🇪 Германия (Франкфурт)'],
+      ['92.223.40.17', '🇩🇪 Германия 2 (Франкфурт)'],
+      ['92.223.124.32', '🇩🇪 Германия 3 (Франкфурт)'],
+      ['217.195.193.13', '🇩🇪 Германия (Мюнхен)'],
+      ['93.123.17.183', '🇳🇱 Нидерланды (Амстердам)'],
+      ['85.234.77.12', '🇬🇧 Великобритания (Манчестер)'],
       ['82.158.113.5', '🇫🇷 Франция (Марсель)'],
       ['109.61.122.6', '🇮🇹 Италия (Рим)'],
       ['92.223.118.11', '🇺🇸 США (Вирджиния)'],
@@ -625,6 +679,7 @@ export default function App() {
       ['31.184.207.9', '🇯🇵 Япония (Осака)'],
       ['95.85.92.7', '🇧🇷 Бразилия (Рио)'],
     ];
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const updated = await window.vpnApi.updateState({ nodes: GLOBAL_NODES });
@@ -632,21 +687,28 @@ export default function App() {
       toast.success(`Загружено ${GLOBAL_NODES.length} проверенных стран`);
       setBanner({
         type: 'ok',
-        text: `Добавлены ${GLOBAL_NODES.length} проверенных серверов (NL, DE, GB, PL, FR, IT, US, SG, JP, BR). Нажмите «Обновить воркер с этими IP», чтобы они появились в Hiddify.`,
+        text: `Добавлены ${GLOBAL_NODES.length} проверенных серверов (PL, DE, NL, GB, FR, IT, US, SG, JP, BR). Нажмите «Обновить воркер с этими IP», чтобы они появились в Hiddify.`,
       });
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   useEffect(() => {
-    if (!window.vpnApi || !status?.myVpnRunning || status.reconnecting) return;
+    if (!window.vpnApi || !status?.myVpnRunning || status.reconnecting) {
+      ipCheckRevisionRef.current += 1;
+      return;
+    }
     const timer = window.setTimeout(() => {
       void handleCheckPublicIp();
     }, 800);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      ipCheckRevisionRef.current += 1;
+    };
   }, [status?.myVpnRunning, status?.reconnecting, state?.selectedNodeTag]);
 
   const refreshDetailedProfiles = async () => {
@@ -669,6 +731,8 @@ export default function App() {
   }, [step, finalTab]);
 
   const handleStartCombinedVpn = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const res = await window.vpnApi.startCombinedVpn();
@@ -681,6 +745,7 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
@@ -729,6 +794,8 @@ export default function App() {
     chainProxyUrl?: string;
     connectionMode?: 'proxy' | 'tun';
   }) => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const updated = await window.vpnApi.updateSecuritySettings(patch);
@@ -742,11 +809,14 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleRotateKeys = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const res = await window.vpnApi.rotateProfileKeys();
@@ -764,15 +834,18 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleExportPortable = async () => {
+    if (actionLockRef.current) return;
     if (portablePass.length < 8) {
       setBanner({ type: 'warn', text: 'Введите пароль длиной не менее 8 символов.' });
       return;
     }
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const res = await window.vpnApi.exportPortableBackup(portablePass);
@@ -787,15 +860,18 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleImportPortable = async () => {
+    if (actionLockRef.current) return;
     if (portablePass.length < 8) {
       setBanner({ type: 'warn', text: 'Введите пароль длиной не менее 8 символов.' });
       return;
     }
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const res = await window.vpnApi.importPortableBackup(portablePass);
@@ -808,6 +884,8 @@ export default function App() {
       setState(res.state);
       setGcoreInput(res.state.pendingGcoreDomain || res.state.gcoreDomain || '');
       setTgLan(!!res.state.tgProxyLan);
+      setDirectDomainsText((res.state.directDomains || []).join('\n'));
+      setDirectAppsText((res.state.directApps || []).join('\n'));
       setPortablePass('');
       setConfirmRotate(false);
       toast.success('Портативная копия импортирована');
@@ -815,11 +893,14 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleBackup = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const r = await window.vpnApi.backupState();
@@ -830,11 +911,14 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleRestore = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     try {
       const result = await window.vpnApi.restoreState();
@@ -848,12 +932,15 @@ export default function App() {
       setState(restored);
       setGcoreInput(restored.pendingGcoreDomain || restored.gcoreDomain || '');
       setTgLan(!!restored.tgProxyLan);
+      setDirectDomainsText((restored.directDomains || []).join('\n'));
+      setDirectAppsText((restored.directApps || []).join('\n'));
       setConfirmRotate(false);
       toast.success('Конфигурация восстановлена');
       setBanner({ type: 'ok', text: 'Конфигурация восстановлена. Проверьте Cloudflare OAuth отдельно.' });
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
@@ -866,6 +953,8 @@ export default function App() {
   };
 
   const handleDeployBpb = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
     setBanner({ type: 'info', text: 'Создаём KV, Pages и загружаем BPB Worker...' });
     try {
@@ -882,16 +971,19 @@ export default function App() {
       const msg = error instanceof Error ? error.message : String(error);
       setBanner({ type: 'err', text: `Ошибка деплоя BPB: ${msg}` });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleGcoreAutoSetup = async () => {
+    if (actionLockRef.current) return;
     const token = gcoreToken.trim();
     if (!token) {
       setBanner({ type: 'err', text: 'Вставьте API-токен Gcore.' });
       return;
     }
+    actionLockRef.current = true;
     setBusy(true);
     setBanner({ type: 'info', text: 'Создаём CDN-ресурс Gcore (HTTPS + WebSockets + Host)…' });
     try {
@@ -914,16 +1006,19 @@ export default function App() {
       const msg = error instanceof Error ? error.message : String(error);
       setBanner({ type: 'err', text: `Ошибка автонастройки Gcore: ${msg}` });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleGcoreSaveAndRedeploy = async () => {
+    if (actionLockRef.current) return;
     const clean = normalizePublicDomain(gcoreInput);
     if (!clean) {
       setBanner({ type: 'err', text: 'Введите корректный публичный домен Gcore, например: myname.gcorecdn.com' });
       return;
     }
+    actionLockRef.current = true;
     setGcoreInput(clean);
     setBusy(true);
     setBanner({ type: 'info', text: 'Сохраняем домен Gcore и обновляем BPB Worker…' });
@@ -939,6 +1034,7 @@ export default function App() {
       const msg = error instanceof Error ? error.message : String(error);
       setBanner({ type: 'err', text: `Ошибка сохранения Gcore и передеплоя: ${msg}` });
     } finally {
+      actionLockRef.current = false;
       setBusy(false);
     }
   };
@@ -1079,6 +1175,8 @@ export default function App() {
   };
 
   const handleToggleMyVpn = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setAction('vpn');
     setBanner(null);
     setBusy(true);
@@ -1100,6 +1198,7 @@ export default function App() {
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {
+      actionLockRef.current = false;
       setAction('');
       setBusy(false);
     }
@@ -1118,6 +1217,8 @@ export default function App() {
   };
 
   const handleToggleTgProxy = async () => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setAction('telegram');
     setBusy(true);
     try {
@@ -1136,16 +1237,28 @@ export default function App() {
       const msg = error instanceof Error ? error.message : String(error);
       setBanner({ type: 'err', text: `Ошибка управления Telegram SOCKS5: ${msg}` });
     } finally {
+      actionLockRef.current = false;
       setAction('');
       setBusy(false);
     }
   };
 
   useEffect(() => {
-    const theme = resolveTheme(state?.theme || 'dark');
-    document.documentElement.dataset.theme = theme;
+    const pref = state?.theme || 'dark';
+    const applyTheme = () => {
+      const theme = resolveTheme(pref);
+      setResolvedTheme(theme);
+      document.documentElement.dataset.theme = theme;
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute('content', theme);
+    };
+    applyTheme();
     const loc = resolveLocale(state?.language || 'auto');
     document.documentElement.lang = loc;
+    if (pref !== 'system' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    mq.addEventListener('change', applyTheme);
+    return () => mq.removeEventListener('change', applyTheme);
   }, [state?.theme, state?.language]);
 
   useEffect(() => {
@@ -1378,7 +1491,8 @@ export default function App() {
           horizonColor="#3b82f6"
           waveColor="#7dd3fc"
           crestColor="#f0f9ff"
-          backgroundColor="#09090b"
+          backgroundColor={resolvedTheme === 'light' ? '#f1f5f9' : '#09090b'}
+          lightMode={resolvedTheme === 'light'}
           speed={0.38}
           amplitude={2.4}
           relief={1}
@@ -1509,7 +1623,16 @@ export default function App() {
                 <button
                   className={updateInfo.downloadAsset ? 'sm' : 'sm primary'}
                   onClick={() => {
-                    void window.vpnApi.openExternal(updateInfo.releaseUrl!).catch(() => {});
+                    void window.vpnApi.openExternal(updateInfo.releaseUrl!)
+                      .then((res) => {
+                        if (!res.ok) {
+                          setBanner({ type: 'err', text: res.error || 'Не удалось открыть страницу релиза.' });
+                        }
+                      })
+                      .catch((err) => {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        setBanner({ type: 'err', text: `Не удалось открыть страницу релиза: ${msg}` });
+                      });
                   }}
                 >
                   Открыть релиз <Icon name="external" />
@@ -1526,7 +1649,7 @@ export default function App() {
             return (
               <motion.div
                 key={`${banner.type}-${banner.text}`}
-                role="status"
+                role={banner.type === 'err' ? 'alert' : 'status'}
                 className={`alert ${banner.type}`}
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -1623,6 +1746,8 @@ export default function App() {
             <label className="field">Cloudflare API Token
               <input
                 type="password"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="Вставьте Cloudflare API Token…"
                 value={cfTokenInput}
                 disabled={pending}
@@ -1704,7 +1829,7 @@ export default function App() {
             </div>
           )}
           <label className="field">API-токен Gcore (для автонастройки — не сохраняется)
-            <input type="password" placeholder="Вставьте API token из Gcore…" value={gcoreToken} disabled={busy} onChange={event => setGcoreToken(event.target.value)} />
+            <input type="password" autoComplete="off" spellCheck={false} placeholder="Вставьте API token из Gcore…" value={gcoreToken} disabled={busy} onChange={event => setGcoreToken(event.target.value)} />
           </label>
           <div className="row-wrap" data-desktop="">
             <button className="primary" disabled={busy || !gcoreToken.trim()} aria-busy={busy} onClick={() => void handleGcoreAutoSetup()}>
@@ -1733,6 +1858,7 @@ export default function App() {
                     src={VPN_LOGO_SVG}
                     color="#dbeafe"
                     glowColor="#3b82f6"
+                    theme={resolvedTheme}
                     scale={0.54}
                     strands={4}
                     thickness={1.5}
@@ -1820,7 +1946,7 @@ export default function App() {
               >
                 <div className="vpn-overview" data-desktop="">
                   <VpnConnection ready={vpnReady} noNodes={noNodes} status={status} busy={busy}
-                    toggling={busy && action === 'vpn'} traffic={traffic}
+                    toggling={busy && action === 'vpn'}
                     connectionMode={state?.connectionMode || 'proxy'}
                     elevated={isElevated}
                     nodes={state?.nodes || []}
@@ -1859,7 +1985,7 @@ export default function App() {
                     onCancel={() => void handleCancelSpeedTest()}
                   />
                 </div>
-                <details open={status?.tgProxyRunning || undefined}>
+                <details open={tgDetailsOpen} onToggle={(e) => setTgDetailsOpen(e.currentTarget.open)}>
                   <summary>Прокси для Telegram (SOCKS5){status?.tgProxyRunning ? ' · включён' : ''}</summary>
                   <div className="inside" data-desktop="">
                   <p className="muted">
@@ -2053,15 +2179,23 @@ export default function App() {
         </>}
       </main>
       <Toaster
-        theme="dark"
+        theme={resolvedTheme}
         position="bottom-right"
         toastOptions={{
-          style: {
-            background: '#111114',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            color: '#f4f4f5',
-            borderRadius: '8px',
-          },
+          style:
+            resolvedTheme === 'light'
+              ? {
+                  background: '#ffffff',
+                  border: '1px solid rgba(15, 23, 42, 0.14)',
+                  color: '#0f172a',
+                  borderRadius: '8px',
+                }
+              : {
+                  background: '#111114',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  color: '#f4f4f5',
+                  borderRadius: '8px',
+                },
         }}
       />
     </div>

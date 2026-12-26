@@ -86,6 +86,7 @@ export interface TrayStateSnapshot {
 export class TrayController {
   private tray: Tray | null = null;
   private lastVisualState: TrayVisualState | null = null;
+  private lastLocale: 'ru' | 'en' = 'ru';
   private lastTooltip = '';
   private readonly callbacks: TrayCallbacks;
 
@@ -99,7 +100,7 @@ export class TrayController {
     return nativeImage.createFromBitmap(bitmap, { width: size, height: size });
   }
 
-  private buildTooltip(snapshot: TrayStateSnapshot): string {
+  private buildTooltip(snapshot: Pick<TrayStateSnapshot, 'visualState' | 'locale' | 'tooltipDetail'>): string {
     const loc = snapshot.locale === 'en' ? 'en' : 'ru';
     const base = TRAY_TOOLTIPS[loc][snapshot.visualState];
     return snapshot.tooltipDetail ? `${base}\n${snapshot.tooltipDetail}` : base;
@@ -111,6 +112,7 @@ export class TrayController {
       return;
     }
     this.lastVisualState = snapshot.visualState;
+    this.lastLocale = snapshot.locale === 'en' ? 'en' : 'ru';
     this.lastTooltip = this.buildTooltip(snapshot);
     this.tray = new Tray(this.buildImage(snapshot.visualState));
     this.tray.setToolTip(this.lastTooltip);
@@ -119,9 +121,23 @@ export class TrayController {
     this.update(snapshot);
   }
 
+  setTooltipDetail(tooltipDetail?: string): void {
+    if (!this.tray || !this.lastVisualState) return;
+    const nextTooltip = this.buildTooltip({
+      visualState: this.lastVisualState,
+      locale: this.lastLocale,
+      tooltipDetail,
+    });
+    if (this.lastTooltip !== nextTooltip) {
+      this.lastTooltip = nextTooltip;
+      this.tray.setToolTip(nextTooltip);
+    }
+  }
+
   update(snapshot: TrayStateSnapshot): void {
     if (!this.tray) return;
     const loc = snapshot.locale === 'en' ? 'en' : 'ru';
+    this.lastLocale = loc;
     const nextTooltip = this.buildTooltip(snapshot);
     if (this.lastVisualState !== snapshot.visualState) {
       this.lastVisualState = snapshot.visualState;

@@ -631,7 +631,7 @@ void main() {
 }
 `;
 
-export default function ElectricLogo({
+function ElectricLogo({
   src = VPN_LOGO_SVG,
   color = '#dbeafe',
   glowColor = '#3b82f6',
@@ -1048,13 +1048,34 @@ export default function ElectricLogo({
         s.onRender?.(canvas);
       }
 
-      if (visible) raf = requestAnimationFrame(frame);
+      if (visible && !document.hidden) raf = requestAnimationFrame(frame);
     };
 
     const start = () => {
-      if (raf || !visible) return;
+      if (raf || !visible || document.hidden) return;
       last = performance.now();
       raf = requestAnimationFrame(frame);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else {
+        start();
+      }
+    };
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      visible = false;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      setFallback(true);
     };
 
     const onMove = (e: PointerEvent) => {
@@ -1077,6 +1098,8 @@ export default function ElectricLogo({
     container.addEventListener('pointerdown', onDown);
     container.addEventListener('pointerleave', onLeave);
     container.addEventListener('pointercancel', onLeave);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    canvas.addEventListener('webglcontextlost', onContextLost);
 
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(container);
@@ -1094,6 +1117,8 @@ export default function ElectricLogo({
       cancelAnimationFrame(raf);
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
       container.removeEventListener('pointermove', onMove);
       container.removeEventListener('pointerdown', onDown);
       container.removeEventListener('pointerleave', onLeave);
@@ -1114,3 +1139,5 @@ export default function ElectricLogo({
     </div>
   );
 }
+
+export default React.memo(ElectricLogo);

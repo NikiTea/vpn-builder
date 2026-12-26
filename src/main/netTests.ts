@@ -169,6 +169,7 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
     let settled = false;
     let req: http.ClientRequest | null = null;
     let connectReq: http.ClientRequest | null = null;
+    let rawSocket: net.Socket | null = null;
     let tlsSocket: tls.TLSSocket | null = null;
 
     const cleanup = () => {
@@ -177,6 +178,7 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
       if (req && !req.destroyed) req.destroy();
       if (connectReq && !connectReq.destroyed) connectReq.destroy();
       if (tlsSocket && !tlsSocket.destroyed) tlsSocket.destroy();
+      if (rawSocket && !rawSocket.destroyed) rawSocket.destroy();
     };
 
     const finish = (err: Error | null, res?: HttpRawResult) => {
@@ -261,10 +263,13 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
           const chunks: Buffer[] = [];
           res.on('data', (chunk: Buffer) => {
             bytesRead += chunk.length;
-            if (keepBody) {
-              if (bytesRead <= maxBodyBytes) chunks.push(chunk);
-            } else if (maxBodyBytes > 0 && bytesRead > maxBodyBytes) {
+            if (maxBodyBytes > 0 && bytesRead > maxBodyBytes) {
+              res.destroy();
               finish(new Error('Ответ превышает лимит размера.'));
+              return;
+            }
+            if (keepBody) {
+              chunks.push(chunk);
             }
           });
           res.on('error', (err) => finish(err));
@@ -299,6 +304,9 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
       });
       connectReq.on('error', (err) => finish(err));
       connectReq.on('connect', (res, socket) => {
+        rawSocket = socket;
+        socket.on('error', (err) => finish(err));
+        res.on('error', (err) => finish(err));
         if (settled) {
           socket.destroy();
           return;
@@ -308,11 +316,16 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
           finish(new Error(`Прокси отклонил CONNECT (HTTP ${res.statusCode ?? 0})`));
           return;
         }
-        tlsSocket = tls.connect({
-          socket,
-          ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
-          rejectUnauthorized: true,
-        });
+        try {
+          tlsSocket = tls.connect({
+            socket,
+            ...(net.isIP(hostname) === 0 ? { servername: hostname } : {}),
+            rejectUnauthorized: true,
+          });
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
         tlsSocket.on('error', (err) => finish(err));
         sendOverRequest(() => tlsSocket!);
       });
@@ -327,9 +340,11 @@ export async function runLeakTest(options: {
   proxyPort: number | null;
   state: BuilderState;
   timeoutMs?: number;
+  tunActive?: boolean;
 }): Promise<LeakTestReport> {
   const checkedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 8000;
+  const tunActive = Boolean(options.tunActive || options.state.connectionMode === 'tun');
   const items: LeakCheckItem[] = [];
 
   if (!options.proxyPort) {
@@ -366,6 +381,13 @@ export async function runLeakTest(options: {
       status: 'fail',
       detail: 'Не удалось определить внешний IPv4 через локальный прокси.',
     });
+  } else if (tunActive) {
+    items.push({
+      id: 'ipv4-leak',
+      label: 'IPv4 через VPN',
+      status: 'ok',
+      detail: `TUN активен · выходной IP: ${proxyIp}${proxyTrace.loc ? ` (${proxyTrace.loc})` : ''} (системный трафик идёт через туннель).`,
+    });
   } else if (!directIp) {
     items.push({
       id: 'ipv4-leak',
@@ -393,16 +415,25 @@ export async function runLeakTest(options: {
   if (directV6Res.status === 'fulfilled') {
     const v6 = parseTraceResponse(directV6Res.value.body);
     if (v6.ip) {
-      ipv6Direct = true;
-      items.push({
-        id: 'ipv6-leak',
-        label: 'Утечка IPv6',
-        status: 'warn',
-        detail: `IPv6 отвечает напрямую (${v6.ip}). Приложения с IPv6 могут обходить системный прокси — используйте TUN или отключите IPv6.`,
-      });
+      if (tunActive) {
+        items.push({
+          id: 'ipv6-leak',
+          label: 'Утечка IPv6',
+          status: 'ok',
+          detail: `IPv6 маршрутизируется через TUN (${v6.ip}) — утечка IPv6 в обход туннеля не обнаружена.`,
+        });
+      } else {
+        ipv6Direct = true;
+        items.push({
+          id: 'ipv6-leak',
+          label: 'Утечка IPv6',
+          status: 'warn',
+          detail: `IPv6 отвечает напрямую (${v6.ip}). Приложения с IPv6 могут обходить системный прокси — используйте TUN или отключите IPv6.`,
+        });
+      }
     }
   }
-  if (!ipv6Direct) {
+  if (!ipv6Direct && !items.some((i) => i.id === 'ipv6-leak')) {
     items.push({
       id: 'ipv6-leak',
       label: 'Утечка IPv6',
@@ -589,7 +620,7 @@ export async function checkPublicIp(
         return {
           ok: true,
           ip: parsed.ip,
-          country: typeof parsed.city === 'string' && parsed.city ? parsed.city : undefined,
+          country: typeof parsed.country === 'string' && parsed.country ? parsed.country.toUpperCase() : undefined,
           countryCode: typeof parsed.country === 'string' ? parsed.country.toUpperCase() : undefined,
           isp: typeof parsed.org === 'string' ? parsed.org : undefined,
           viaProxy,
@@ -706,8 +737,11 @@ export async function scanCleanIps(
 
 export class TrafficMonitor {
   private req: http.ClientRequest | null = null;
+  private res: http.IncomingMessage | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
+  private generation = 0;
   private totalUp = 0;
   private totalDown = 0;
   private lastStats: TrafficStats = { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: false };
@@ -721,15 +755,37 @@ export class TrafficMonitor {
   start(port: number, secret: string): void {
     this.stop();
     this.active = true;
+    const gen = ++this.generation;
     this.totalUp = 0;
     this.totalDown = 0;
     this.lastStats = { upBps: 0, downBps: 0, totalUp: 0, totalDown: 0, active: true };
     this.onStats(this.getStats());
-    this.connect(port, secret);
+    this.connect(port, secret, gen);
   }
 
-  private connect(port: number, secret: string): void {
-    if (!this.active) return;
+  private resetInactivityTimer(port: number, secret: string, gen: number): void {
+    if (this.inactivityTimer) {
+      clearTimeout(this.inactivityTimer);
+      this.inactivityTimer = null;
+    }
+    if (!this.active || gen !== this.generation) return;
+    this.inactivityTimer = setTimeout(() => {
+      this.inactivityTimer = null;
+      if (!this.active || gen !== this.generation) return;
+      if (this.res && !this.res.destroyed) {
+        try { this.res.destroy(); } catch { /* ignore */ }
+      }
+      if (this.req && !this.req.destroyed) {
+        try { this.req.destroy(); } catch { /* ignore */ }
+      }
+      this.res = null;
+      this.req = null;
+      this.scheduleRetry(port, secret, gen);
+    }, 15_000);
+  }
+
+  private connect(port: number, secret: string, gen: number): void {
+    if (!this.active || gen !== this.generation) return;
     let buffer = '';
     try {
       const req = http.request(
@@ -739,15 +795,23 @@ export class TrafficMonitor {
           path: '/traffic',
           method: 'GET',
           headers: { Authorization: `Bearer ${secret}` },
+          agent: false,
         },
         (res) => {
-          if (res.statusCode !== 200) {
-            res.resume();
-            this.scheduleRetry(port, secret);
+          if (!this.active || gen !== this.generation) {
+            res.destroy();
             return;
           }
+          this.res = res;
+          if (res.statusCode !== 200) {
+            res.resume();
+            this.scheduleRetry(port, secret, gen);
+            return;
+          }
+          this.resetInactivityTimer(port, secret, gen);
           res.on('data', (chunk: Buffer) => {
-            if (!this.active) return;
+            if (!this.active || gen !== this.generation) return;
+            this.resetInactivityTimer(port, secret, gen);
             buffer += chunk.toString('utf8');
             if (buffer.length > 64 * 1024) buffer = '';
             const lines = buffer.split('\n');
@@ -774,31 +838,53 @@ export class TrafficMonitor {
               }
             }
           });
-          res.on('end', () => this.scheduleRetry(port, secret));
-          res.on('error', () => this.scheduleRetry(port, secret));
+          res.on('end', () => this.scheduleRetry(port, secret, gen));
+          res.on('error', () => this.scheduleRetry(port, secret, gen));
         }
       );
-      req.on('error', () => this.scheduleRetry(port, secret));
+      req.setTimeout(10_000, () => {
+        if (gen !== this.generation) return;
+        req.destroy();
+        this.scheduleRetry(port, secret, gen);
+      });
+      req.on('error', () => this.scheduleRetry(port, secret, gen));
       req.end();
       this.req = req;
     } catch {
-      this.scheduleRetry(port, secret);
+      this.scheduleRetry(port, secret, gen);
     }
   }
 
-  private scheduleRetry(port: number, secret: string): void {
-    if (!this.active || this.reconnectTimer) return;
+  private scheduleRetry(port: number, secret: string, gen: number): void {
+    if (!this.active || gen !== this.generation || this.reconnectTimer) return;
+    if (this.inactivityTimer) {
+      clearTimeout(this.inactivityTimer);
+      this.inactivityTimer = null;
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect(port, secret);
+      this.connect(port, secret, gen);
     }, 2000);
   }
 
   stop(): void {
     this.active = false;
+    this.generation += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.inactivityTimer) {
+      clearTimeout(this.inactivityTimer);
+      this.inactivityTimer = null;
+    }
+    if (this.res) {
+      try {
+        this.res.destroy();
+      } catch {
+        // ignore
+      }
+      this.res = null;
     }
     if (this.req) {
       try {

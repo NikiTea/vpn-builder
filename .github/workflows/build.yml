@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -19,17 +24,22 @@ jobs:
             platform: win
             builder_args: --win --x64
             singbox_target: win-x64
-          - os: macos-15-intel
-            name: mac
+          - os: macos-15
+            name: mac-arm64
             platform: mac
-            builder_args: --mac
-            singbox_target: mac-arm64,mac-x64
+            builder_args: --mac --arm64
+            singbox_target: mac-arm64
+          - os: macos-15-intel
+            name: mac-x64
+            platform: mac
+            builder_args: --mac --x64
+            singbox_target: mac-x64
           - os: ubuntu-latest
             name: linux-x64
             platform: linux
             builder_args: --linux --x64
             singbox_target: linux-x64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             name: linux-arm64
             platform: linux
             builder_args: --linux --arm64
@@ -40,6 +50,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -47,27 +59,19 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Verify tag matches package.json version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="v$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "${PKG_VER}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VER}"
+            exit 1
+          fi
+
       - name: Install dependencies (allow electron install scripts)
         run: npm ci --foreground-scripts
-
-      - name: Write .env from GitHub Secrets (optional)
-        shell: bash
-        env:
-          BOOTSTRAP_SERVER: ${{ secrets.BOOTSTRAP_SERVER }}
-          BOOTSTRAP_PORT: ${{ secrets.BOOTSTRAP_PORT }}
-          BOOTSTRAP_UUID: ${{ secrets.BOOTSTRAP_UUID }}
-          BOOTSTRAP_SNI: ${{ secrets.BOOTSTRAP_SNI }}
-          BOOTSTRAP_HOST: ${{ secrets.BOOTSTRAP_HOST }}
-          BOOTSTRAP_PATH: ${{ secrets.BOOTSTRAP_PATH }}
-        run: |
-          {
-            echo "BOOTSTRAP_SERVER=${BOOTSTRAP_SERVER}"
-            echo "BOOTSTRAP_PORT=${BOOTSTRAP_PORT:-443}"
-            echo "BOOTSTRAP_UUID=${BOOTSTRAP_UUID}"
-            echo "BOOTSTRAP_SNI=${BOOTSTRAP_SNI}"
-            echo "BOOTSTRAP_HOST=${BOOTSTRAP_HOST}"
-            echo "BOOTSTRAP_PATH=${BOOTSTRAP_PATH:-/vl/gcore}"
-          } > .env
 
       - name: Fetch sing-box, BPB worker and generate bootstrap config
         env:
@@ -106,20 +110,63 @@ jobs:
             release/*.tar.gz
           if-no-files-found: error
 
-  release:
-    needs: build
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
+  sbom:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install lockfile dependencies (no scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Generate CycloneDX SBOM
+        run: npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --ignore-npm-errors --omit dev --output-file sbom.cdx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpn-builder-sbom
+          path: sbom.cdx.json
+          if-no-files-found: error
+
+  release:
+    needs: [build, sbom]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Verify tag matches package.json version
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="v$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "${PKG_VER}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VER}"
+            exit 1
+          fi
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -127,11 +174,24 @@ jobs:
           path: dist-artifacts
           merge-multiple: true
 
-      - name: Checksums and SBOM
+      - name: Verify all platform artifacts are present
+        shell: bash
         run: |
-          (cd dist-artifacts && sha256sum * > SHA256SUMS.txt)
-          npm ci --ignore-scripts
-          npx --yes @cyclonedx/cyclonedx-npm --ignore-npm-errors --omit dev --output-file dist-artifacts/sbom.cdx.json || echo "SBOM generation skipped"
+          set -euo pipefail
+          ls -la dist-artifacts
+          for pattern in "VPN-Builder-Setup-*.exe" "VPN-Builder-Portable-*.exe" "VPN-Builder-*-arm64.dmg" "VPN-Builder-*-x64.dmg" "VPN-Builder-*-x86_64.AppImage" "VPN-Builder-*-arm64.AppImage" "sbom.cdx.json"; do
+            if ! compgen -G "dist-artifacts/${pattern}" > /dev/null; then
+              echo "Missing expected release artifact matching: ${pattern}"
+              exit 1
+            fi
+          done
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist-artifacts && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt dist-artifacts/SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -145,12 +205,14 @@ jobs:
             dist-artifacts/*.rpm
             dist-artifacts/*.pacman
             dist-artifacts/*.tar.gz
+            dist-artifacts/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           body_path: RELEASE_NOTES.md
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist-artifacts/*.exe
             dist-artifacts/*.dmg

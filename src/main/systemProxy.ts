@@ -10,6 +10,8 @@ interface WinProxyBackup {
   proxyEnable: number;
   proxyServer: string;
   appliedServer?: string;
+  autoConfigUrl?: string;
+  proxyOverride?: string;
 }
 
 interface MacServiceBackup {
@@ -23,6 +25,9 @@ interface MacServiceBackup {
   socksEnabled: boolean;
   socksServer: string;
   socksPort: string;
+  autoProxyEnabled?: boolean;
+  autoProxyUrl?: string;
+  autoDiscoveryEnabled?: boolean;
 }
 
 interface LinuxGnomeBackup {
@@ -55,6 +60,7 @@ interface PersistedProxyBackup {
 }
 
 const WIN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+const WIN_DEFAULT_PROXY_OVERRIDE = 'localhost;127.*;10.*;172.16.*;192.168.*;<local>';
 const CMD_TIMEOUT_MS = 15_000;
 const NOTIFY_TIMEOUT_MS = 10_000;
 
@@ -72,7 +78,9 @@ function isValidWinBackup(value: unknown): value is WinProxyBackup {
     typeof value.proxyEnable === 'number' &&
     Number.isFinite(value.proxyEnable) &&
     typeof value.proxyServer === 'string' &&
-    (value.appliedServer === undefined || typeof value.appliedServer === 'string')
+    (value.appliedServer === undefined || typeof value.appliedServer === 'string') &&
+    (value.autoConfigUrl === undefined || typeof value.autoConfigUrl === 'string') &&
+    (value.proxyOverride === undefined || typeof value.proxyOverride === 'string')
   );
 }
 
@@ -284,10 +292,14 @@ export class SystemProxyManager {
     });
     const enabled = stdout.match(/^\s*ProxyEnable[ \t]+REG_DWORD[ \t]+(\S+)/im);
     const server = stdout.match(/^\s*ProxyServer[ \t]+REG_SZ[ \t]*(.*)$/im);
+    const autoConfig = stdout.match(/^\s*AutoConfigURL[ \t]+REG_(?:EXPAND_)?SZ[ \t]*(.*)$/im);
+    const override = stdout.match(/^\s*ProxyOverride[ \t]+REG_SZ[ \t]*(.*)$/im);
     const parsed = enabled ? Number(enabled[1]) : 0;
     return {
       proxyEnable: Number.isFinite(parsed) ? parsed : 0,
       proxyServer: server?.[1]?.trim() ?? '',
+      autoConfigUrl: autoConfig?.[1]?.trim() ?? '',
+      proxyOverride: override?.[1]?.trim() ?? '',
     };
   }
 
@@ -305,6 +317,17 @@ export class SystemProxyManager {
       this.winBackup = { ...this.winBackup, appliedServer };
       this.persistBackup(previous);
     }
+    if (this.winBackup.autoConfigUrl) {
+      await execFileAsync('reg', ['delete', WIN_REG_KEY, '/v', 'AutoConfigURL', '/f'], {
+        windowsHide: true,
+        timeout: CMD_TIMEOUT_MS,
+      });
+    }
+    await execFileAsync(
+      'reg',
+      ['add', WIN_REG_KEY, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', WIN_DEFAULT_PROXY_OVERRIDE, '/f'],
+      { windowsHide: true, timeout: CMD_TIMEOUT_MS }
+    );
     await execFileAsync(
       'reg',
       ['add', WIN_REG_KEY, '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', appliedServer, '/f'],
@@ -352,6 +375,25 @@ export class SystemProxyManager {
         windowsHide: true,
         timeout: CMD_TIMEOUT_MS,
       });
+    }
+    if (backup.proxyOverride) {
+      await execFileAsync(
+        'reg',
+        ['add', WIN_REG_KEY, '/v', 'ProxyOverride', '/t', 'REG_SZ', '/d', backup.proxyOverride, '/f'],
+        { windowsHide: true, timeout: CMD_TIMEOUT_MS }
+      );
+    } else {
+      await execFileAsync('reg', ['delete', WIN_REG_KEY, '/v', 'ProxyOverride', '/f'], {
+        windowsHide: true,
+        timeout: CMD_TIMEOUT_MS,
+      }).catch(() => {});
+    }
+    if (backup.autoConfigUrl) {
+      await execFileAsync(
+        'reg',
+        ['add', WIN_REG_KEY, '/v', 'AutoConfigURL', '/t', 'REG_SZ', '/d', backup.autoConfigUrl, '/f'],
+        { windowsHide: true, timeout: CMD_TIMEOUT_MS }
+      );
     }
     await this.refreshWinInet();
   }
@@ -404,55 +446,128 @@ public class WinInet {
     };
   }
 
+  private async parseMacAutoProxy(service: string): Promise<{
+    autoProxyEnabled: boolean;
+    autoProxyUrl: string;
+    autoDiscoveryEnabled: boolean;
+  }> {
+    let autoProxyEnabled = false;
+    let autoProxyUrl = '';
+    let autoDiscoveryEnabled = false;
+    try {
+      const { stdout } = await execFileAsync('networksetup', ['-getautoproxyurl', service], {
+        timeout: CMD_TIMEOUT_MS,
+      });
+      const urlMatch = stdout.match(/^URL:[ \t]*(.*)$/mi);
+      const enMatch = stdout.match(/^Enabled:[ \t]*(.*)$/mi);
+      autoProxyUrl = urlMatch ? urlMatch[1].trim() : '';
+      if (autoProxyUrl.toLowerCase() === '(null)') autoProxyUrl = '';
+      autoProxyEnabled = (enMatch ? enMatch[1].trim().toLowerCase() : '') === 'yes';
+    } catch {
+      // ignore unsupported/mocked flag
+    }
+    try {
+      const { stdout } = await execFileAsync('networksetup', ['-getproxyautodiscovery', service], {
+        timeout: CMD_TIMEOUT_MS,
+      });
+      autoDiscoveryEnabled = /:\s*on\b/i.test(stdout);
+    } catch {
+      // ignore unsupported/mocked flag
+    }
+    return { autoProxyEnabled, autoProxyUrl, autoDiscoveryEnabled };
+  }
+
   private async enableMac(port: number): Promise<void> {
     const services = await this.listMacServices();
     if (!services.length) throw new Error('Нет доступных сетевых служб macOS.');
     if (!this.macBackups) {
       const backups: MacServiceBackup[] = [];
       for (const service of services) {
-        const web = await this.parseMacProxyInfo('-getwebproxy', service);
-        const sec = await this.parseMacProxyInfo('-getsecurewebproxy', service);
-        const socks = await this.parseMacProxyInfo('-getsocksfirewallproxy', service);
-        backups.push({
-          service,
-          webEnabled: web.enabled,
-          webServer: web.server,
-          webPort: web.port,
-          secureEnabled: sec.enabled,
-          secureServer: sec.server,
-          securePort: sec.port,
-          socksEnabled: socks.enabled,
-          socksServer: socks.server,
-          socksPort: socks.port,
-        });
+        try {
+          const web = await this.parseMacProxyInfo('-getwebproxy', service);
+          const sec = await this.parseMacProxyInfo('-getsecurewebproxy', service);
+          const socks = await this.parseMacProxyInfo('-getsocksfirewallproxy', service);
+          const auto = await this.parseMacAutoProxy(service);
+          backups.push({
+            service,
+            webEnabled: web.enabled,
+            webServer: web.server,
+            webPort: web.port,
+            secureEnabled: sec.enabled,
+            secureServer: sec.server,
+            securePort: sec.port,
+            socksEnabled: socks.enabled,
+            socksServer: socks.server,
+            socksPort: socks.port,
+            autoProxyEnabled: auto.autoProxyEnabled,
+            autoProxyUrl: auto.autoProxyUrl,
+            autoDiscoveryEnabled: auto.autoDiscoveryEnabled,
+          });
+        } catch {
+          // Skip transient/virtual services that cannot be queried
+        }
+      }
+      if (!backups.length) {
+        throw new Error('Не удалось прочитать настройки ни одной сетевой службы macOS.');
       }
       this.macBackups = backups;
       this.persistBackup();
     }
     const p = String(port);
-    for (const service of services) {
-      for (const kind of ['webproxy', 'securewebproxy', 'socksfirewallproxy']) {
-        await execFileAsync('networksetup', ['-set' + kind, service, '127.0.0.1', p], {
-          timeout: CMD_TIMEOUT_MS,
-        });
-        const actual = await this.parseMacProxyInfo('-get' + kind, service);
-        if (!actual.enabled || actual.server !== '127.0.0.1' || actual.port !== p) {
-          throw new Error(`macOS не применила настройки прокси для службы «${service}» (${kind}).`);
+    let appliedCount = 0;
+    let lastError: unknown = null;
+    for (const backup of this.macBackups) {
+      const service = backup.service;
+      try {
+        if (backup.autoProxyEnabled) {
+          await execFileAsync('networksetup', ['-setautoproxystate', service, 'off'], {
+            timeout: CMD_TIMEOUT_MS,
+          }).catch(() => {});
         }
+        if (backup.autoDiscoveryEnabled) {
+          await execFileAsync('networksetup', ['-setproxyautodiscovery', service, 'off'], {
+            timeout: CMD_TIMEOUT_MS,
+          }).catch(() => {});
+        }
+        for (const kind of ['webproxy', 'securewebproxy', 'socksfirewallproxy']) {
+          await execFileAsync('networksetup', ['-set' + kind, service, '127.0.0.1', p], {
+            timeout: CMD_TIMEOUT_MS,
+          });
+          const actual = await this.parseMacProxyInfo('-get' + kind, service);
+          if (!actual.enabled || actual.server !== '127.0.0.1' || actual.port !== p) {
+            throw new Error(`macOS не применила настройки прокси для службы «${service}» (${kind}).`);
+          }
+        }
+        appliedCount += 1;
+      } catch (err) {
+        lastError = err;
       }
+    }
+    if (appliedCount === 0) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('macOS не применила настройки прокси ни для одной сетевой службы.');
     }
   }
 
   private async disableMac(): Promise<void> {
     const errors: unknown[] = [];
+    const currentServices = await this.listMacServices().catch(() => null);
+    const activeSet = currentServices ? new Set(currentServices) : null;
     const restore = async (...args: string[]) => {
       try {
         await execFileAsync('networksetup', args, { timeout: CMD_TIMEOUT_MS });
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/not a recognized network service/i.test(msg)) return;
         errors.push(error);
       }
     };
     for (const b of this.macBackups ?? []) {
+      if (activeSet && !activeSet.has(b.service)) {
+        // Service was unplugged/removed while VPN was running; skip safely
+        continue;
+      }
       const settings = [
         ['webproxy', b.webServer, b.webPort, b.webEnabled],
         ['securewebproxy', b.secureServer, b.securePort, b.secureEnabled],
@@ -461,6 +576,13 @@ public class WinInet {
       for (const [kind, server, port, enabled] of settings) {
         if (server && port && port !== '0') await restore('-set' + kind, b.service, server, port);
         await restore('-set' + kind + 'state', b.service, enabled ? 'on' : 'off');
+      }
+      if (b.autoProxyEnabled) {
+        if (b.autoProxyUrl) await restore('-setautoproxyurl', b.service, b.autoProxyUrl);
+        await restore('-setautoproxystate', b.service, 'on');
+      }
+      if (b.autoDiscoveryEnabled) {
+        await restore('-setproxyautodiscovery', b.service, 'on');
       }
     }
     if (errors.length) throw new AggregateError(errors, 'Не удалось восстановить все настройки прокси macOS.');
@@ -587,12 +709,16 @@ public class WinInet {
     await setKey('httpProxy', `http://127.0.0.1 ${port}`);
     await setKey('httpsProxy', `http://127.0.0.1 ${port}`);
     await setKey('socksProxy', `socks://127.0.0.1 ${port}`);
+    const kdeSignal =
+      writeCmd === 'kwriteconfig6'
+        ? 'org.kde.KIO.Scheduler.reparseConfiguration'
+        : 'org.kde.KIO.Scheduler.reparseSlaveConfiguration';
     await execFileAsync(
       'dbus-send',
       [
         '--type=signal',
         '/KIO/Scheduler',
-        'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+        kdeSignal,
         'string:',
       ],
       { timeout: NOTIFY_TIMEOUT_MS }
@@ -653,12 +779,16 @@ public class WinInet {
     await setKey('httpProxy', backup.httpProxy);
     await setKey('httpsProxy', backup.httpsProxy);
     await setKey('socksProxy', backup.socksProxy);
+    const kdeSignal =
+      backup.writeCmd === 'kwriteconfig6'
+        ? 'org.kde.KIO.Scheduler.reparseConfiguration'
+        : 'org.kde.KIO.Scheduler.reparseSlaveConfiguration';
     await execFileAsync(
       'dbus-send',
       [
         '--type=signal',
         '/KIO/Scheduler',
-        'org.kde.KIO.Scheduler.reparseSlaveConfiguration',
+        kdeSignal,
         'string:',
       ],
       { timeout: NOTIFY_TIMEOUT_MS }

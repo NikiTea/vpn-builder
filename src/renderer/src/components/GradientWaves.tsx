@@ -401,6 +401,10 @@ function GradientWaves({
     const fragmentShader = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
     const program = gl.createProgram();
     if (!vertexShader || !fragmentShader || !program) {
+      if (vertexShader) gl.deleteShader(vertexShader);
+      if (fragmentShader) gl.deleteShader(fragmentShader);
+      if (program) gl.deleteProgram(program);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
       canvas.remove();
       return undefined;
     }
@@ -412,6 +416,7 @@ function GradientWaves({
     gl.deleteShader(fragmentShader);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       gl.deleteProgram(program);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
       canvas.remove();
       return undefined;
     }
@@ -663,6 +668,14 @@ function GradientWaves({
       wake();
     };
 
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      state.visible = false;
+      cancelAnimationFrame(rafSafe(state.raf));
+      state.raf = 0;
+      canvas.style.display = 'none';
+    };
+
     const visibility = new IntersectionObserver((entries) => {
       state.visible = entries.some((entry) => entry.isIntersecting);
       if (!state.visible) state.inside = false;
@@ -672,15 +685,17 @@ function GradientWaves({
     const sizes = new ResizeObserver(measure);
     sizes.observe(container);
     measure();
+    canvas.addEventListener('webglcontextlost', onContextLost);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerdown', onDown);
     document.documentElement.addEventListener('pointerleave', onLeave);
-    state.raf = requestAnimationFrame(tick);
+    wake();
 
     return () => {
       cancelAnimationFrame(rafSafe(state.raf));
       wakeRef.current = null;
+      canvas.removeEventListener('webglcontextlost', onContextLost);
       document.removeEventListener('visibilitychange', wake);
       visibility.disconnect();
       sizes.disconnect();

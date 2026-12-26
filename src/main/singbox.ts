@@ -50,8 +50,65 @@ export function getFreePort(): Promise<number> {
   });
 }
 
-async function waitForListener(port: number, running: () => boolean): Promise<void> {
-  const deadline = Date.now() + 4000;
+async function getDistinctFreePort(excludePort: number): Promise<number> {
+  let candidate = await getFreePort();
+  for (let attempts = 0; attempts < 5 && candidate === excludePort; attempts++) {
+    candidate = await getFreePort();
+  }
+  return candidate;
+}
+
+async function getDistinctFreePorts(excludePort?: number): Promise<[number, number]> {
+  const servers: net.Server[] = [];
+  const ports: number[] = [];
+  const closeAll = () =>
+    Promise.all(
+      servers.map(
+        (s) =>
+          new Promise<void>((res) => {
+            try {
+              s.close(() => res());
+            } catch {
+              res();
+            }
+          })
+      )
+    );
+  try {
+    for (let attempts = 0; attempts < 6 && ports.length < 2; attempts++) {
+      const { srv, port } = await new Promise<{ srv: net.Server; port: number }>((resolve, reject) => {
+        const s = net.createServer();
+        s.unref();
+        s.on('error', reject);
+        s.listen(0, '127.0.0.1', () => {
+          const addr = s.address();
+          const p = typeof addr === 'object' && addr ? addr.port : 0;
+          if (!p) {
+            s.close(() => reject(new Error('Не удалось получить свободный порт')));
+            return;
+          }
+          resolve({ srv: s, port: p });
+        });
+      });
+      servers.push(srv);
+      if (port !== excludePort && !ports.includes(port)) {
+        ports.push(port);
+      }
+    }
+  } finally {
+    await closeAll();
+  }
+  if (ports.length >= 2) {
+    return [ports[0], ports[1]];
+  }
+  // Fallback for mocked net.createServer environments that always return a single port
+  const first = ports[0] ?? (await getFreePort());
+  const second = await getDistinctFreePort(first);
+  return [first, second];
+}
+
+async function waitForListener(port: number, running: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && running()) {
     const ready = await new Promise<boolean>((resolve) => {
       let done = false;
@@ -116,14 +173,35 @@ export const RU_DIRECT_DOMAIN_SUFFIXES: string[] = [
 const ADS_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs';
 const GEOIP_RU_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs';
 
-function buildDnsConfig(detour: string, upstream?: DnsUpstream): Record<string, unknown> {
+function buildDnsConfig(
+  detour: string,
+  upstream?: DnsUpstream,
+  opts?: {
+    adBlockRuleSet?: boolean;
+    inverseSplit?: { processNames: string[]; processPaths: string[] };
+  }
+): Record<string, unknown> {
   const { server, serverName } =
     upstream === 'quad9'
       ? { server: '9.9.9.9', serverName: 'dns.quad9.net' }
       : upstream === 'adguard'
         ? { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' }
         : { server: '1.1.1.1', serverName: 'cloudflare-dns.com' };
-  return {
+
+  const dnsRules: Array<Record<string, unknown>> = [];
+  if (opts?.adBlockRuleSet) {
+    dnsRules.push({ rule_set: ['geosite-ads'], action: 'reject' });
+  }
+  if (opts?.inverseSplit) {
+    if (opts.inverseSplit.processNames.length > 0) {
+      dnsRules.push({ process_name: opts.inverseSplit.processNames, server: 'remote' });
+    }
+    if (opts.inverseSplit.processPaths.length > 0) {
+      dnsRules.push({ process_path: opts.inverseSplit.processPaths, server: 'remote' });
+    }
+  }
+
+  const dns: Record<string, unknown> = {
     servers: [
       {
         type: 'https',
@@ -138,8 +216,12 @@ function buildDnsConfig(detour: string, upstream?: DnsUpstream): Record<string, 
       },
       { type: 'local', tag: 'local' },
     ],
-    final: 'remote',
+    final: opts?.inverseSplit ? 'local' : 'remote',
   };
+  if (dnsRules.length > 0) {
+    dns.rules = dnsRules;
+  }
+  return dns;
 }
 
 function buildVlessOutbound(
@@ -239,6 +321,60 @@ function extractValidNodeIps(nodes: BuilderState['nodes']): string[] {
   return validIps;
 }
 
+const TUN_LAN_EXCLUDE_CIDRS = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '169.254.0.0/16',
+  'fe80::/10',
+];
+
+function isLoopbackOrUnspecifiedHost(host: string): boolean {
+  const lower = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!lower) return true;
+  if (lower === 'localhost' || lower.endsWith('.localhost')) return true;
+  if (lower === '0.0.0.0' || lower === '::' || lower === '::1' || lower === '0:0:0:0:0:0:0:1' || lower === '0:0:0:0:0:0:0:0') {
+    return true;
+  }
+  const ipKind = net.isIP(lower);
+  if (ipKind === 4) {
+    return lower.startsWith('127.') || lower.startsWith('0.');
+  }
+  if (ipKind === 6) {
+    if (lower.startsWith('::ffff:')) {
+      const mapped = lower.slice('::ffff:'.length);
+      if (net.isIP(mapped) === 4) return mapped.startsWith('127.') || mapped.startsWith('0.');
+    }
+  }
+  return false;
+}
+
+function normalizeDirectDomain(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  let value = raw.trim().toLowerCase();
+  if (!value || /[\r\n\0\s]/.test(value)) return null;
+  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const slashIdx = value.indexOf('/');
+  if (slashIdx !== -1) value = value.slice(0, slashIdx);
+  const queryIdx = value.indexOf('?');
+  if (queryIdx !== -1) value = value.slice(0, queryIdx);
+  const hashIdx = value.indexOf('#');
+  if (hashIdx !== -1) value = value.slice(0, hashIdx);
+  const colonIdx = value.lastIndexOf(':');
+  if (colonIdx !== -1 && !value.includes(']')) {
+    value = value.slice(0, colonIdx);
+  }
+  value = value.replace(/^\*+\./, '').replace(/^\.+|\.+$/g, '');
+  if (!value || net.isIP(value) !== 0) return null;
+  try {
+    const ascii = new URL(`http://${value}`).hostname.replace(/\.+$/, '');
+    if (!ascii || /[\s\r\n\0/?#]/.test(ascii) || net.isIP(ascii) !== 0) return null;
+    return ascii;
+  } catch {
+    return null;
+  }
+}
+
 export function parseChainProxyOutbound(rawUrl: string): Record<string, unknown> | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
@@ -254,7 +390,7 @@ export function parseChainProxyOutbound(rawUrl: string): Record<string, unknown>
     return null;
   }
   const server = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (!server) return null;
+  if (!server || isLoopbackOrUnspecifiedHost(server)) return null;
   const defaultPort = proto === 'https:' ? 443 : proto === 'http:' ? 8080 : 1080;
   const port = parsed.port ? Number(parsed.port) : defaultPort;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
@@ -265,18 +401,23 @@ export function parseChainProxyOutbound(rawUrl: string): Record<string, unknown>
     server,
     server_port: port,
     detour: 'proxy',
+    domain_resolver: 'remote',
   };
   if (proto === 'socks5:' || proto === 'socks:') {
     out.version = '5';
   }
   if (proto === 'https:') {
-    out.tls = { enabled: true, server_name: server };
+    out.tls = net.isIP(server) === 0 ? { enabled: true, server_name: server } : { enabled: true };
   }
-  if (parsed.username) {
-    out.username = decodeURIComponent(parsed.username);
-  }
-  if (parsed.password) {
-    out.password = decodeURIComponent(parsed.password);
+  try {
+    if (parsed.username) {
+      out.username = decodeURIComponent(parsed.username);
+    }
+    if (parsed.password) {
+      out.password = decodeURIComponent(parsed.password);
+    }
+  } catch {
+    return null;
   }
   return out;
 }
@@ -338,8 +479,22 @@ export function buildPersonalSingboxConfig(
   const splitForeign = state.splitMode === 'foreign';
   const tunEnabled = state.connectionMode === 'tun';
   const customDirectDomains = Array.isArray(state.directDomains)
-    ? state.directDomains.filter((d): d is string => typeof d === 'string' && d.trim().length > 0).map((d) => d.trim().toLowerCase())
+    ? state.directDomains
+        .map((d) => (typeof d === 'string' ? normalizeDirectDomain(d) : null))
+        .filter((d): d is string => Boolean(d))
     : [];
+
+  const chainOutbound = state.chainProxyUrl ? parseChainProxyOutbound(state.chainProxyUrl) : null;
+  const primaryOutbound = chainOutbound ? 'chain' : 'proxy';
+  const appsIncludeOnly = state.appsSplitMode === 'include';
+
+  const customDirectApps = Array.isArray(state.directApps)
+    ? state.directApps.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
+    : [];
+  const directProcessNames = customDirectApps.filter((a) => !a.includes('/') && !a.includes('\\'));
+  const directProcessPaths = customDirectApps.filter((a) => a.includes('/') || a.includes('\\'));
+  const hasAppList = directProcessNames.length > 0 || directProcessPaths.length > 0;
+  const isInverseSplit = appsIncludeOnly && hasAppList;
 
   const ruleSets: Array<Record<string, unknown>> = [];
   if (useRemoteRuleSets && adBlockEnabled) {
@@ -352,7 +507,7 @@ export function buildPersonalSingboxConfig(
       update_interval: '24h',
     });
   }
-  if (useRemoteRuleSets && splitForeign) {
+  if (useRemoteRuleSets && splitForeign && !isInverseSplit) {
     ruleSets.push({
       type: 'remote',
       tag: 'geoip-ru',
@@ -374,20 +529,18 @@ export function buildPersonalSingboxConfig(
   if (useRemoteRuleSets && adBlockEnabled) {
     rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
   }
-  const chainOutbound = state.chainProxyUrl ? parseChainProxyOutbound(state.chainProxyUrl) : null;
-  const primaryOutbound = chainOutbound ? 'chain' : 'proxy';
-  const appsIncludeOnly = state.appsSplitMode === 'include';
 
-  const customDirectApps = Array.isArray(state.directApps)
-    ? state.directApps.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
-    : [];
-  const directProcessNames = customDirectApps.filter((a) => !a.includes('/') && !a.includes('\\'));
-  const directProcessPaths = customDirectApps.filter((a) => a.includes('/') || a.includes('\\'));
-  const hasAppList = directProcessNames.length > 0 || directProcessPaths.length > 0;
-
-  if (appsIncludeOnly && hasAppList) {
+  if (isInverseSplit) {
     // Inverse Split Tunneling: private LAN stays direct, ONLY listed apps go through VPN, everything else goes direct.
     rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+    if (chainOutbound?.type === 'http') {
+      if (directProcessNames.length > 0) {
+        rules.push({ network: 'udp', process_name: directProcessNames, action: 'route', outbound: 'proxy' });
+      }
+      if (directProcessPaths.length > 0) {
+        rules.push({ network: 'udp', process_path: directProcessPaths, action: 'route', outbound: 'proxy' });
+      }
+    }
     if (directProcessNames.length > 0) {
       rules.push({ process_name: directProcessNames, action: 'route', outbound: primaryOutbound });
     }
@@ -414,12 +567,16 @@ export function buildPersonalSingboxConfig(
     if (useRemoteRuleSets && splitForeign) {
       rules.push({ rule_set: ['geoip-ru'], action: 'route', outbound: 'direct' });
     }
+    if (chainOutbound?.type === 'http') {
+      // HTTP proxy outbounds do not support UDP; route UDP via first-hop proxy instead of blackholing
+      rules.push({ network: 'udp', action: 'route', outbound: 'proxy' });
+    }
   }
 
   const route: Record<string, unknown> = {
     default_domain_resolver: 'local',
     rules,
-    final: appsIncludeOnly && hasAppList ? 'direct' : primaryOutbound,
+    final: isInverseSplit ? 'direct' : primaryOutbound,
   };
   if (tunEnabled) {
     route.auto_detect_interface = true;
@@ -450,10 +607,8 @@ export function buildPersonalSingboxConfig(
       address: ['172.29.42.1/30', 'fdfe:dcba:9876:42::1/126'],
       auto_route: true,
       strict_route: true,
+      route_exclude_address: Array.from(new Set([...excludeAddrs, ...TUN_LAN_EXCLUDE_CIDRS])),
     };
-    if (excludeAddrs.length > 0) {
-      tunInbound.route_exclude_address = Array.from(new Set(excludeAddrs));
-    }
     inbounds.push(tunInbound);
   }
 
@@ -464,7 +619,12 @@ export function buildPersonalSingboxConfig(
 
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: false },
-    dns: buildDnsConfig('proxy', state.dnsUpstream),
+    dns: buildDnsConfig(primaryOutbound, state.dnsUpstream, {
+      adBlockRuleSet: useRemoteRuleSets && adBlockEnabled,
+      inverseSplit: isInverseSplit
+        ? { processNames: directProcessNames, processPaths: directProcessPaths }
+        : undefined,
+    }),
     inbounds,
     outbounds: [
       ...(chainOutbound ? [chainOutbound] : []),
@@ -473,6 +633,7 @@ export function buildPersonalSingboxConfig(
         tag: 'proxy',
         outbounds: ['auto', ...tags],
         default: defaultSelected,
+        interrupt_exist_connections: true,
       },
       {
         type: 'urltest',
@@ -488,7 +649,7 @@ export function buildPersonalSingboxConfig(
     route,
   };
   if (ruleSets.length > 0) {
-    config.http_clients = [{ tag: 'proxy-http', detour: 'proxy' }];
+    config.http_clients = [{ tag: 'proxy-http', detour: primaryOutbound, domain_resolver: 'remote' }];
   }
   const experimental: Record<string, unknown> = {};
   if (opts?.cacheFilePath) {
@@ -527,12 +688,16 @@ export function buildCombinedSingboxConfig(
     tlsFragment: activeState.tlsFragment,
   };
 
+  let firstValidProfile: { gcoreDomain: string; vlUUID: string } | null = null;
   profiles.forEach((prof, pIdx) => {
     const host = prof.state.gcoreDomain?.trim() || '';
     if (!host || !prof.state.vlUUID) return;
     const ips = (Array.isArray(prof.state.nodes) ? prof.state.nodes : [])
       .map((entry) => (Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0].trim() : ''))
       .filter((ip) => ip.length > 0 && !/[\s\r\n\0]/.test(ip));
+    if (ips.length > 0 && !firstValidProfile) {
+      firstValidProfile = { gcoreDomain: host, vlUUID: prof.state.vlUUID };
+    }
     ips.forEach((ip, nIdx) => {
       allNodeIps.push(ip);
       vlessOutbounds.push(
@@ -550,17 +715,18 @@ export function buildCombinedSingboxConfig(
     });
   });
 
-  if (vlessOutbounds.length === 0) {
+  if (vlessOutbounds.length === 0 || !firstValidProfile) {
     throw new Error('В готовых профилях не найдено ни одного рабочего узла Gcore.');
   }
 
+  const seedProfile = firstValidProfile as { gcoreDomain: string; vlUUID: string };
   // Reuse activeState routing/DNS/TUN/Chain settings via buildPersonalSingboxConfig, then swap outbounds
   const base = buildPersonalSingboxConfig(
     listenPort,
     {
       ...activeState,
-      gcoreDomain: profiles[0].state.gcoreDomain,
-      vlUUID: profiles[0].state.vlUUID,
+      gcoreDomain: seedProfile.gcoreDomain,
+      vlUUID: seedProfile.vlUUID,
       nodes: allNodeIps.map((ip, i) => [ip, `node-${i + 1}`] as [string, string]),
       selectedNodeTag: 'auto',
     },
@@ -576,6 +742,7 @@ export function buildCombinedSingboxConfig(
       tag: 'proxy',
       outbounds: ['auto', ...tags],
       default: 'auto',
+      interrupt_exist_connections: true,
     },
     {
       type: 'urltest',
@@ -720,7 +887,7 @@ class SingboxProcess {
     });
   }
 
-  async start(config: Record<string, unknown>, port: number): Promise<number> {
+  async start(config: Record<string, unknown>, port: number, listenerTimeoutMs = 4000): Promise<number> {
     const myGen = ++this.generation;
     const prevChild = this.proc;
     this.proc = null;
@@ -866,7 +1033,11 @@ class SingboxProcess {
     }
 
     try {
-      await waitForListener(port, () => myGen === this.generation && this.proc === child && this.isRunning);
+      await waitForListener(
+        port,
+        () => myGen === this.generation && this.proc === child && this.isRunning,
+        listenerTimeoutMs
+      );
     } catch (error) {
       if (this.proc === child) {
         this.proc = null;
@@ -909,7 +1080,8 @@ class SingboxProcess {
   async startElevated(
     config: Record<string, unknown>,
     port: number,
-    killSwitchIps: string[] = []
+    killSwitchIps: string[] = [],
+    listenerTimeoutMs = 4000
   ): Promise<number> {
     const myGen = ++this.generation;
     const prevChild = this.proc;
@@ -947,7 +1119,8 @@ class SingboxProcess {
             this.onUnexpectedExit?.(this.name, code, null);
           }
         },
-        waitForListener: (p, running) => waitForListener(p, () => myGen === this.generation && running()),
+        waitForListener: (p, running) =>
+          waitForListener(p, () => myGen === this.generation && running(), listenerTimeoutMs),
       });
       if (myGen !== this.generation) {
         await helper.stop();
@@ -1043,10 +1216,10 @@ export class SingboxManager {
     opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
   ): Promise<number> {
     const usesRemoteRules = Boolean(state.adBlock || state.splitMode === 'foreign');
+    const listenerTimeoutMs = usesRemoteRules ? 12_000 : 4000;
     const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
     if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
-      const port = await getFreePort();
-      const clashPort = await getFreePort();
+      const [port, clashPort] = await getDistinctFreePorts();
       const clashSecret = crypto.randomBytes(32).toString('hex');
       const cfg = buildPersonalSingboxConfig(
         port,
@@ -1055,7 +1228,12 @@ export class SingboxManager {
         { cacheFilePath }
       );
       try {
-        const startedPort = await this.personal.startElevated(cfg, port, opts.killSwitchIps || []);
+        const startedPort = await this.personal.startElevated(
+          cfg,
+          port,
+          opts.killSwitchIps || [],
+          listenerTimeoutMs
+        );
         this.personalClashPort = clashPort;
         this.personalClashSecret = clashSecret;
         return startedPort;
@@ -1069,8 +1247,7 @@ export class SingboxManager {
             '[personal] Не удалось загрузить удалённые списки правил (rule_set) в TUN-режиме — запускаем без них (AdGuard DoH и списки доменов сохраняются).',
             'warn'
           );
-          const fallbackPort = await getFreePort();
-          const fallbackClashPort = await getFreePort();
+          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
           const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
           const fallbackCfg = buildPersonalSingboxConfig(
             fallbackPort,
@@ -1082,7 +1259,8 @@ export class SingboxManager {
             const startedPort = await this.personal.startElevated(
               fallbackCfg,
               fallbackPort,
-              opts.killSwitchIps || []
+              opts.killSwitchIps || [],
+              4000
             );
             this.personalClashPort = fallbackClashPort;
             this.personalClashSecret = fallbackClashSecret;
@@ -1103,8 +1281,15 @@ export class SingboxManager {
       preferredPort <= 65535;
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const port = attempt === 0 && hasValidPreferred ? preferredPort! : await getFreePort();
-      const clashPort = await getFreePort();
+      let port: number;
+      let clashPort: number;
+      if (attempt === 0 && hasValidPreferred) {
+        port = preferredPort!;
+        const [candidateClash] = await getDistinctFreePorts(port);
+        clashPort = candidateClash;
+      } else {
+        [port, clashPort] = await getDistinctFreePorts();
+      }
       const clashSecret = crypto.randomBytes(32).toString('hex');
       const cfg = buildPersonalSingboxConfig(
         port,
@@ -1113,7 +1298,7 @@ export class SingboxManager {
         { cacheFilePath }
       );
       try {
-        const startedPort = await this.personal.start(cfg, port);
+        const startedPort = await this.personal.start(cfg, port, listenerTimeoutMs);
         this.personalClashPort = clashPort;
         this.personalClashSecret = clashSecret;
         return startedPort;
@@ -1127,8 +1312,7 @@ export class SingboxManager {
             '[personal] Не удалось загрузить удалённые списки правил (rule_set) — запускаем без них (AdGuard DoH сохраняется, если выбран).',
             'warn'
           );
-          const fallbackPort = await getFreePort();
-          const fallbackClashPort = await getFreePort();
+          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
           const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
           const fallbackCfg = buildPersonalSingboxConfig(
             fallbackPort,
@@ -1137,7 +1321,7 @@ export class SingboxManager {
             { disableRemoteRuleSets: true, cacheFilePath }
           );
           try {
-            const startedPort = await this.personal.start(fallbackCfg, fallbackPort);
+            const startedPort = await this.personal.start(fallbackCfg, fallbackPort, 4000);
             this.personalClashPort = fallbackClashPort;
             this.personalClashSecret = fallbackClashSecret;
             return startedPort;
@@ -1160,10 +1344,10 @@ export class SingboxManager {
     opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
   ): Promise<number> {
     const usesRemoteRules = Boolean(activeState.adBlock || activeState.splitMode === 'foreign');
+    const listenerTimeoutMs = usesRemoteRules ? 12_000 : 4000;
     const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
     if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
-      const port = await getFreePort();
-      const clashPort = await getFreePort();
+      const [port, clashPort] = await getDistinctFreePorts();
       const clashSecret = crypto.randomBytes(32).toString('hex');
       const cfg = buildCombinedSingboxConfig(
         port,
@@ -1172,15 +1356,62 @@ export class SingboxManager {
         { port: clashPort, secret: clashSecret },
         { cacheFilePath }
       );
-      const startedPort = await this.personal.startElevated(cfg, port, opts.killSwitchIps || []);
-      this.personalClashPort = clashPort;
-      this.personalClashSecret = clashSecret;
-      return startedPort;
+      try {
+        const startedPort = await this.personal.startElevated(
+          cfg,
+          port,
+          opts.killSwitchIps || [],
+          listenerTimeoutMs
+        );
+        this.personalClashPort = clashPort;
+        this.personalClashSecret = clashSecret;
+        return startedPort;
+      } catch (err) {
+        this.personalClashPort = null;
+        this.personalClashSecret = null;
+        if (err instanceof StartCancelledError) throw err;
+        const uacCancelled = err instanceof Error && /прав администратора отмен/i.test(err.message);
+        if (usesRemoteRules && !uacCancelled) {
+          this.onLog('Общий VPN: не удалось загрузить rule_set в TUN-режиме — пробуем запуск без удалённых правил...', 'warn');
+          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
+          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
+          const fallbackCfg = buildCombinedSingboxConfig(
+            fallbackPort,
+            profiles,
+            activeState,
+            { port: fallbackClashPort, secret: fallbackClashSecret },
+            { disableRemoteRuleSets: true, cacheFilePath }
+          );
+          try {
+            const startedPort = await this.personal.startElevated(
+              fallbackCfg,
+              fallbackPort,
+              opts.killSwitchIps || [],
+              4000
+            );
+            this.personalClashPort = fallbackClashPort;
+            this.personalClashSecret = fallbackClashSecret;
+            return startedPort;
+          } catch (fbErr) {
+            this.personalClashPort = null;
+            this.personalClashSecret = null;
+            throw fbErr;
+          }
+        }
+        throw err;
+      }
     }
 
     const startWith = async (disableRemoteRuleSets: boolean): Promise<number> => {
-      const port = preferredPort ?? (await getFreePort());
-      const clashPort = await getFreePort();
+      let port: number;
+      let clashPort: number;
+      if (typeof preferredPort === 'number' && Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort <= 65535) {
+        port = preferredPort;
+        const [candidateClash] = await getDistinctFreePorts(port);
+        clashPort = candidateClash;
+      } else {
+        [port, clashPort] = await getDistinctFreePorts();
+      }
       const clashSecret = crypto.randomBytes(32).toString('hex');
       const cfg = buildCombinedSingboxConfig(
         port,
@@ -1189,10 +1420,16 @@ export class SingboxManager {
         { port: clashPort, secret: clashSecret },
         { disableRemoteRuleSets, cacheFilePath }
       );
-      const started = await this.personal.start(cfg, port);
-      this.personalClashPort = clashPort;
-      this.personalClashSecret = clashSecret;
-      return started;
+      try {
+        const started = await this.personal.start(cfg, port, disableRemoteRuleSets ? 4000 : listenerTimeoutMs);
+        this.personalClashPort = clashPort;
+        this.personalClashSecret = clashSecret;
+        return started;
+      } catch (err) {
+        this.personalClashPort = null;
+        this.personalClashSecret = null;
+        throw err;
+      }
     };
 
     try {

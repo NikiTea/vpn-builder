@@ -19,7 +19,19 @@ let routerStartPromise: Promise<number> | null = null;
 let rejectPendingStart: ((err: Error) => void) | null = null;
 let routerGeneration = 0;
 let currentUpstreamPort: number | null = null;
+let blockLoopbackTargets = false;
 const activeRouterSockets = new Set<Duplex>();
+
+export interface WizardProxyOptions {
+  port?: number;
+  blockLoopback?: boolean;
+}
+
+export function setWizardBrowserProxyOptions(opts: { blockLoopback?: boolean }): void {
+  if (typeof opts?.blockLoopback === 'boolean') {
+    blockLoopbackTargets = opts.blockLoopback;
+  }
+}
 
 function isValidPort(port: number | null | undefined): port is number {
   return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
@@ -32,10 +44,10 @@ function trackRouterSocket(socket: Duplex): void {
   });
 }
 
-function isIpv6Loopback(host: string): boolean {
-  if (net.isIP(host) !== 6) return false;
+function parseIpv6WordsForProxy(host: string): number[] | null {
+  if (net.isIP(host) !== 6) return null;
   const parts = host.split('::');
-  if (parts.length > 2) return false;
+  if (parts.length > 2) return null;
   const parsePart = (seg: string): number[] | null => {
     if (!seg) return [];
     const tokens = seg.split(':');
@@ -59,14 +71,34 @@ function isIpv6Loopback(host: string): boolean {
   } else {
     const left = parsePart(parts[0]);
     const right = parsePart(parts[1]);
-    if (!left || !right || left.length + right.length >= 8) return false;
+    if (!left || !right || left.length + right.length >= 8) return null;
     words = [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
   }
-  if (!words || words.length !== 8) return false;
+  return words && words.length === 8 ? words : null;
+}
+
+function isIpv6Loopback(host: string): boolean {
+  const words = parseIpv6WordsForProxy(host);
+  if (!words) return false;
   const firstFiveZero =
     words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
   if (firstFiveZero && words[5] === 0 && words[6] === 0 && words[7] === 1) return true; // ::1
   if (firstFiveZero && words[5] === 0xffff && ((words[6] >> 8) & 0xff) === 127) return true; // ::ffff:127.0.0.0/8
+  return false;
+}
+
+function isLinkLocalHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h) return false;
+  if (net.isIP(h) === 4) {
+    return h.startsWith('169.254.');
+  }
+  const words = parseIpv6WordsForProxy(h);
+  if (!words) return false;
+  if ((words[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+  const firstFiveZero =
+    words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+  if (firstFiveZero && words[5] === 0xffff && words[6] === 0xa9fe) return true; // ::ffff:169.254.0.0/16
   return false;
 }
 
@@ -123,7 +155,10 @@ function sendHttpError(res: http.ServerResponse, status: number, text = ''): voi
   }
 }
 
-export function ensureWizardBrowserProxy(): Promise<number> {
+export function ensureWizardBrowserProxy(opts?: WizardProxyOptions): Promise<number> {
+  if (typeof opts?.blockLoopback === 'boolean') {
+    blockLoopbackTargets = opts.blockLoopback;
+  }
   if (routerPort !== null && routerServer) {
     return Promise.resolve(routerPort);
   }
@@ -169,6 +204,10 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       const targetPort = parsed.port ? parsePortStrict(parsed.port) : 80;
       if (!targetHostname || targetPort === null) {
         sendHttpError(res, 400, 'Bad Request');
+        return;
+      }
+      if (isLinkLocalHost(targetHostname) || (blockLoopbackTargets && isLoopbackHost(targetHostname))) {
+        sendHttpError(res, 403, 'Forbidden');
         return;
       }
 
@@ -264,6 +303,15 @@ export function ensureWizardBrowserProxy(): Promise<number> {
         });
         if (!clientSocket.destroyed) {
           clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+        }
+        return;
+      }
+      if (isLinkLocalHost(target.host) || (blockLoopbackTargets && isLoopbackHost(target.host))) {
+        clientSocket.on('error', () => {
+          if (!clientSocket.destroyed) clientSocket.destroy();
+        });
+        if (!clientSocket.destroyed) {
+          clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
         }
         return;
       }
@@ -464,7 +512,8 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       }
     });
 
-    let triedFallbackPort = false;
+    const requestedPort = isValidPort(opts?.port) ? opts!.port : 0;
+    let triedFallbackPort = requestedPort === 0;
     const onListening = () => {
       if (myGen !== routerGeneration) {
         try {
@@ -510,7 +559,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
       settleReject(err);
     });
 
-    server.listen(18976, '127.0.0.1');
+    server.listen(requestedPort, '127.0.0.1');
   });
 
   return routerStartPromise;
@@ -519,6 +568,7 @@ export function ensureWizardBrowserProxy(): Promise<number> {
 export function stopWizardBrowserProxy(): void {
   routerGeneration++;
   currentUpstreamPort = null;
+  blockLoopbackTargets = false;
   for (const sock of activeRouterSockets) {
     try {
       sock.destroy();
@@ -665,7 +715,7 @@ export async function openInWizardBrowser(
   setWizardBrowserProxyUpstream(proxyPort);
   let localProxyPort: number;
   try {
-    localProxyPort = await ensureWizardBrowserProxy();
+    localProxyPort = await ensureWizardBrowserProxy({ blockLoopback: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     onLog(`Не удалось запустить локальный прокси браузера: ${msg}`, 'error');

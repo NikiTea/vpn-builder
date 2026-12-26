@@ -20,17 +20,39 @@ export function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function sanitizeZipEntryName(rawName: string): string {
+  if (typeof rawName !== 'string' || rawName.includes('\0')) {
+    throw new Error('Недопустимое имя файла в ZIP-архиве.');
+  }
+  const normalized = rawName
+    .replace(/\\/g, '/')
+    .replace(/^[a-zA-Z]:/, '')
+    .replace(/^\/+/, '');
+  const segments = normalized.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) {
+    throw new Error(`Небезопасный путь файла в ZIP-архиве: ${rawName}`);
+  }
+  return segments.join('/');
+}
+
 /**
  * Pure-JS minimal ZIP builder (STORE method, zero dependencies, cross-platform).
  * Safe for small text/JSON diagnostic bundles.
  */
 export function buildZipBuffer(entries: ZipEntry[]): Buffer {
+  if (entries.length > 0xffff) {
+    throw new RangeError('Слишком много файлов для ZIP-архива (максимум 65535).');
+  }
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
 
   for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name.replace(/^\/+/, '').replace(/\\/g, '/'), 'utf8');
+    const safeName = sanitizeZipEntryName(entry.name);
+    const nameBuf = Buffer.from(safeName, 'utf8');
+    if (nameBuf.length > 0xffff) {
+      throw new RangeError('Имя файла в ZIP-архиве превышает допустимую длину (65535 байт).');
+    }
     const dataBuf = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content, 'utf8');
     const crc = crc32(dataBuf);
     const size = dataBuf.length;

@@ -95,7 +95,7 @@ const blend = (from: RGBA, to: RGBA, amount: number): string => {
   return `rgba(${r}, ${g}, ${b}, ${Math.round(alpha * 1000) / 1000})`;
 };
 
-export default function ShinyText({
+function ShinyText({
   text,
   children,
   color = '#b5b5b5',
@@ -144,7 +144,7 @@ export default function ShinyText({
 
   useEffect(() => {
     syncRef.current?.();
-  });
+  }, [color, shineColor, speed, delay, angle, shineWidth, softness, bands, glow, direction, easing, trigger, yoyo, followPointer, pauseOnHover, disabled]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -442,3 +442,5 @@ export default function ShinyText({
     </span>
   );
 }
+
+export default React.memo(ShinyText);

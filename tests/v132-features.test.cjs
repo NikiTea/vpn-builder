@@ -51,21 +51,47 @@ test('v1.3.2 updates: selectAssetForPlatform picks correct OS/arch asset and att
   assert.equal(updates.selectAssetForPlatform(assets, 'linux', 'x64')?.name, 'VPN-Builder-1.3.2-x86_64.AppImage');
 });
 
-test('v1.3.2 killSwitch: builds safe platform rules and filters invalid IPs', () => {
+test('v1.3.2 killSwitch: builds safe complement CIDR rules on Windows and filters invalid IPs', () => {
   const ks = loadTsModule('src/main/killSwitch.ts');
   assert.deepEqual(Array.from(ks.sanitizeAllowIps(['185.158.211.186', 'bad-ip', '185.158.211.186', '[2001:db8::1]'])), [
     '185.158.211.186',
     '2001:db8::1',
   ]);
+
+  const ipToNum = (ip) => ip.split('.').reduce((acc, part) => (acc << 8n) | BigInt(Number(part)), 0n);
+  const cidrContainsV4 = (cidr, ip) => {
+    const [base, prefixStr] = cidr.split('/');
+    const prefix = Number(prefixStr);
+    const mask = prefix === 0 ? 0n : (~((1n << BigInt(32 - prefix)) - 1n)) & 0xffffffffn;
+    return (ipToNum(ip) & mask) === (ipToNum(base) & mask);
+  };
+
+  const { v4, v6 } = ks.buildWindowsBlockCidrs(['185.158.211.186']);
+  assert.ok(v4.length > 0 && v6.length > 0);
+  for (const allowed of ['127.0.0.1', '10.0.0.5', '172.16.1.2', '192.168.1.10', '185.158.211.186']) {
+    assert.equal(v4.some((c) => cidrContainsV4(c, allowed)), false, `allowed IP ${allowed} must not be blocked`);
+  }
+  for (const blocked of ['8.8.8.8', '1.1.1.1', '185.158.211.185', '185.158.211.187']) {
+    assert.equal(v4.some((c) => cidrContainsV4(c, blocked)), true, `public IP ${blocked} must be blocked`);
+  }
+
   const winEnable = ks.buildKillSwitchCommands('win32', 'enable', ['185.158.211.186']);
-  assert.ok(winEnable.some((c) => c.args.includes('name=VPNBuilderKillSwitch_AllowNodes')));
+  assert.ok(winEnable.some((c) => c.args.includes('name=VPNBuilderKillSwitch_BlockOut_0')));
   assert.ok(winEnable.some((c) => c.args.includes('action=block')));
+  assert.equal(winEnable.some((c) => c.args.includes('remoteip=0.0.0.0/0,::/0')), false);
+  assert.equal(winEnable.some((c) => c.args.includes('action=allow')), false);
+
+  const elevSrc = fs.readFileSync(path.join(process.cwd(), 'src/main/elevatedTun.ts'), 'utf8');
+  assert.equal(elevSrc.includes("'-Token'"), false, 'token must not be passed in PowerShell CLI args');
+  assert.ok(elevSrc.includes("'-TokenFile'"), 'helper should use ephemeral token file');
+
   const macEnable = ks.buildKillSwitchCommands('darwin', 'enable', ['185.158.211.186']);
   assert.ok(macEnable[0].stdin.includes('block drop out all'));
   const linuxEnable = ks.buildKillSwitchCommands('linux', 'enable', ['185.158.211.186']);
   assert.ok(linuxEnable[1].stdin.includes('policy drop;'));
   const winDisable = ks.buildKillSwitchCommands('win32', 'disable');
-  assert.equal(winDisable.length, 4);
+  assert.ok(winDisable.length >= 20);
+  assert.ok(winDisable.every((c) => c.args.includes('delete')));
 });
 
 test('v1.3.2 diagnostics: buildZipBuffer creates valid ZIP archive header and EOCD', () => {
