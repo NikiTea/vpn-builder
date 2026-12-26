@@ -18,7 +18,7 @@ export function Preview({lang}:{lang:Lang}){
   return <>
     <div className="visual">
       <button className="preview" aria-label={t.preview} aria-haspopup="dialog" onClick={()=>show(3)}>
-        <Image priority src={path+'step-4.png'} width={1710} height={1443} alt={t.dashboard}/>
+        <Image priority src={path+'step-4.png'} width={1710} height={1790} alt={t.dashboard}/>
         <span className="maximize"><Maximize2 size={17}/></span>
       </button>
     </div>
@@ -44,7 +44,7 @@ export function Preview({lang}:{lang:Lang}){
           <button className="icon-btn" aria-label={t.close} onClick={()=>dialog.current?.close()}><X size={20}/></button>
         </header>
         <motion.div key={step} initial={reduce?false:{opacity:.4}} animate={{opacity:1}} transition={{duration:.18}} className="shot">
-          <Image unoptimized loading="eager" src={path+'step-'+(step+1)+'.png'} width={step===3?1710:1380} height={[1008,1008,1389,1443][step]} alt={step===3?t.dashboard:t.setup[step][1]}/>
+          <Image unoptimized loading="eager" src={path+'step-'+(step+1)+'.png'} width={step===3?1710:1380} height={[1355,1080,1536,1790][step]} alt={step===3?t.dashboard:t.setup[step][1]}/>
         </motion.div>
         <div className="controls">
           <button className="icon-btn" aria-label={t.back} onClick={()=>show(step-1)}><ArrowLeft size={20}/></button>

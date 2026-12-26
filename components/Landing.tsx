@@ -24,6 +24,7 @@ export function Landing({lang}:{lang:Lang}){
         <a href={tag} className="version"><span/> VPN Builder {version} <ArrowUpRight size={15}/></a>
         <h1>{t.hero[0]}<br/><span>{t.hero[1]}</span></h1>
         <p className="pitch">{t.pitch}</p>
+        <p className="terms">{ru?<>Нужны аккаунты Cloudflare и Gcore. <a href="https://www.cloudflare.com/terms/">Условия Cloudflare, п. 2.2.1(j)</a> запрещают предоставлять VPN и прокси без письменного разрешения. Бесплатное использование зависит от тарифов и квот обоих провайдеров.</>:<>Cloudflare and Gcore accounts required. <a href="https://www.cloudflare.com/terms/">Cloudflare’s terms, §2.2.1(j)</a> prohibit providing VPN or proxy services without written permission. Free use depends on both providers’ plans and quotas.</>}</p>
         <div className="actions">
           <Downloads lang={lang}/>
           <a href={repo} className="source"><CodeXml size={19}/>{t.source}</a>
@@ -33,8 +34,10 @@ export function Landing({lang}:{lang:Lang}){
       <Preview lang={lang}/>
       <section id="faq" aria-labelledby="questions">
         <div><h2 id="questions">{t.faq}</h2>
+          <a className="inline-link" href={repo+'/discussions/1'}>{ru?'Рассказать о первом запуске':'Share first-launch feedback'}<ArrowUpRight size={17}/></a>
           <a className="inline-link" href={path+(ru?'':'en/')+'verify/'}>{ru?'Проверить файл по SHA-256':'Verify a file with SHA-256'}<ArrowUpRight size={17}/></a>
           <a className="inline-link" href={path+(ru?'':'en/')+'profiles/'}>{ru?'Как сменить профиль':'Switching profiles'}<ArrowUpRight size={17}/></a>
+          <a className="inline-link" href="https://gcore.com/pricing/edge-network">{ru?'Тарифы Gcore':'Gcore pricing'}<ArrowUpRight size={17}/></a>
           <a className="inline-link" href={guide}>{t.manual}<ArrowUpRight size={17}/></a>
         </div>
         <div>{t.answers.map(([q,a])=><details key={q}>

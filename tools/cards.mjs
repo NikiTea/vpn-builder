@@ -12,9 +12,10 @@ try{
       '.top .brand{font-size:32px;gap:12px}.top .brand img{width:42px}',
       '.top nav, .version, .actions, .tour, #faq, footer {display:none}',
       'main{height:630px;grid-template-columns:minmax(0,45fr) minmax(0,55fr);column-gap:3%}',
-      '.intro{padding:48px 0 0} h1{font-size:74px;font-weight:800;margin:0 0 26px}',
-      '.platforms{font-size:22px;margin-top:38px;color:#a2c7ff}',
-      '.pitch{font-size:22px;max-width:425px;line-height:1.5}',
+      '.intro{padding:48px 0 0} h1{font-size:62px;font-weight:800;margin:0 0 26px}',
+      '.platforms{font-size:19px;margin-top:18px;color:#a2c7ff}',
+      '.pitch{font-size:19px;max-width:445px;line-height:1.35}',
+      '.terms{font-size:14px;line-height:1.38;margin-top:12px}.visual{max-width:510px;margin:0 auto}',
       '.visual::after{inset:-21% -10%}.maximize{display:none}'
     ].join(' ' )});
     await page.evaluate(async()=>{

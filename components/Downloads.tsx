@@ -2,8 +2,9 @@
 import {useRef,useState} from 'react';
 import {Download, X, ArrowUpRight, Copy, Check} from 'lucide-react';
 import {motion,useReducedMotion} from 'framer-motion';
-import {systems,formats,localOS,getChoices,version,repo,latest,feedback,type Lang,type Format,type System} from '@/lib/product';
+import {systems,formats,localOS,getChoices,version,repo,latest,type Lang,type Format,type System} from '@/lib/product';
 import {content} from '@/lib/text';
+import {LaunchReport} from './LaunchReport';
 import {VerifyFile} from './VerifyFile';
 
 function Checksum({sha,lang}:{sha:string;lang:Lang}){
@@ -71,7 +72,7 @@ export function Downloads({lang}:{lang:Lang}){
           <a className="inline-link" href={repo+'/releases'}>{t.all}<ArrowUpRight size={16}/></a>
           <a className="inline-link" href={repo+'/blob/main/SECURITY.md'}>{t.safety}<ArrowUpRight size={16}/></a>
         </div>
-        <a className="inline-link" href={feedback}>{ru?'Отзыв о запуске на GitHub':'Share launch feedback on GitHub'}<ArrowUpRight size={16}/></a>
+        <LaunchReport lang={lang} os={os}/>
       </div>
     </dialog>
   </>

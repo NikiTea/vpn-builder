@@ -41,15 +41,18 @@ svg{flex:none}
 .git:hover, .icon-btn:hover, .source:hover{background:#1b2840;color:white;border-color:#7593c4}
 .git svg:first-child,.lang svg{display:none}
 main {display:grid;grid-template-columns: minmax(0,1fr)}
-.intro{padding:52px 0 36px;z-index:1}
+.intro{padding:36px 0 32px;z-index:1}
 .version {font-weight:650;font-size:14px;gap:9px;color:var(--accent);width:fit-content}
 .version span{width:7px;height:7px;border-radius:50%;background:#82ebc2;box-shadow:0 0 14px #65decc70}
 .version:hover,.inline-link:hover {color:white;text-decoration:underline;text-underline-offset:4px}
 h1,h2,.steps strong{font-weight:780;line-height:1.12;text-wrap:balance}
-h1 {margin:19px 0 22px;font-size:clamp(36px,11.8vw,72px);letter-spacing:-.048em;line-height:1.08}
+h1 {margin:19px 0 22px;font-size:clamp(34px,11.1vw,72px);letter-spacing:-.048em;line-height:1.08}
 h1 span{color:var(--accent)}
 .pitch{max-width:490px;font-size:clamp(16px,1.3vw,18px);font-weight:500;line-height:1.65;color:var(--secondary);text-wrap:pretty}
-.actions{margin-top:30px;flex-wrap:wrap;gap:10px}
+.terms{margin-top:16px;max-width:490px;font-size:14px;line-height:1.55;color:var(--secondary)}
+.terms a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.terms a:hover{color:white}
+.actions{margin-top:23px;flex-wrap:wrap;gap:10px}
 .actions a{min-height:54px;padding:0 19px;font-weight:770;gap:10px;justify-content:center;border-radius:12px;line-height:1.25;font-size:15px}
 .download{background:#95beff;color:#081327;box-shadow:0 4px 30px #467df926,inset 0 1px 0 #cbdfff}
 .download:hover{background:#bbd7ff;box-shadow:0 4px 38px #468bfc3d;color:#081327}
@@ -166,9 +169,9 @@ select{padding:7px 10px;min-height:44px;border:1px solid #637797;border-radius:8
 }
 @media(min-width:980px){
   main{grid-template-columns:minmax(0, 46fr) minmax(0,54fr);column-gap:4%;align-items:center}
-  .intro{padding:clamp(74px,7.6vw,114px) 0}
+  .intro{padding:clamp(44px,5vw,78px) 0}
   h1{font-size:clamp(52px,5.25vw,74px)}
-  .visual{margin:0}
+  .visual{margin:36px 0 42px auto;max-width:556px}
   .visual::after{inset:-20% -8%}
   .steps{grid-template-columns:repeat(4,minmax(0,1fr));gap:0}
   .steps li{padding:0 clamp(12px,1.7vw,24px);border-left:1px solid var(--line)}
@@ -184,3 +187,11 @@ select{padding:7px 10px;min-height:44px;border:1px solid #637797;border-radius:8
   *,*::before,*::after{animation:none!important;transition:none!important;transform:none!important}
   #faq details[open] svg{transform:rotate(180deg)!important}
 }
+
+.launch-report details{margin-top:5px;font-size:14px;line-height:1.55;color:var(--secondary)}
+.launch-report summary{cursor:pointer;padding:10px 0;color:var(--accent)}
+.launch-report summary:hover{color:white}
+.launch-report .example{margin:10px 0;color:var(--text);overflow-wrap:anywhere}
+.launch-report button{display:inline-flex;align-items:center;gap:8px;min-height:44px;background:var(--surface);padding:8px 12px;border:1px solid var(--muted);border-radius:8px;color:var(--text)}
+.launch-report button:hover{border-color:var(--accent);color:var(--accent)}
+.launch-report [role=status]{display:block;margin-top:6px}

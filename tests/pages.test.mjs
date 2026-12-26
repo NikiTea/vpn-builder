@@ -17,6 +17,12 @@ test('static links, social images and download without JavaScript',async()=>{
       assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'),'https://nikitea.github.io/vpn-builder/'+suffix);
       assert.equal(await page.locator('.download').getAttribute('href'),'https://github.com/NikiTea/vpn-builder/releases/latest');
       assert.equal(await page.locator('meta[property="og:image"]').getAttribute('content'),'https://nikitea.github.io/vpn-builder/share-'+lang+'.png');
+      assert.equal(assets.length,15);
+      assert.match(await page.locator('h1').innerText(),/VPN[\s\S]*4/);
+      assert.match(await page.locator('.terms').innerText(),/Cloudflare.*Gcore/);
+      assert.equal(await page.locator('.terms a').getAttribute('href'),'https://www.cloudflare.com/terms/');
+      assert.equal(await page.locator('a[href$="/discussions/1"]').count()>0,true);
+      assert.doesNotMatch(await readFile('out/'+suffix+'index.html','utf8'),/this page could not be found/i);
       const pic=await readFile('out/share-'+lang+'.png');
       assert.equal(pic.readUInt32BE(16),1200);
       assert.equal(pic.readUInt32BE(20),630);
@@ -73,7 +79,7 @@ for(const locale of ['ru','en']){
       await main.locator('.size').waitFor();
       for(const s of await page.locator('.terminal dd code').allTextContents())assert.ok(assets.some(a=>s.includes(a.name)));
       const movie=page.locator('.check-movie video');
-      assert.equal(await movie.getAttribute('src'),'/vpn-builder/verify-'+locale+'.mp4');
+      assert.equal(await movie.getAttribute('src'),'/vpn-builder/verify-'+version+'-'+locale+'.mp4');
       assert.equal(await movie.getAttribute('preload'),'none');
       assert.equal(await movie.getAttribute('autoplay'),null);
       await movie.evaluate(async el=>{el.textTracks[0].mode='hidden';el.muted=true;await el.play()});
@@ -82,6 +88,11 @@ for(const locale of ['ru','en']){
       assert.deepEqual(data,[24,1080,1920,6]);
       await page.locator('.check-movie summary').click();
       assert.equal(await page.locator('#movie-text').isVisible(),true);
+      const sample=assets.find(a=>a.name.includes('Portable'));
+      const transcript=(await page.locator('#movie-text').innerText()).replace(/[ ,\u00a0]/g,'');
+      assert.ok(transcript.includes(String(sample.size)));
+      const caption=await movie.evaluate(el=>el.textTracks[0].cues[0].text);
+      assert.ok(caption.replace(/[ ,\u00a0]/g,'').includes(String(sample.size)));
       await page.locator('.download').click();
       await page.locator('dialog[open]').waitFor();
       await page.keyboard.press('Escape');
@@ -241,3 +252,21 @@ for(const locale of ['ru','en']){
     } finally {await page.context().close()}
   });
 }
+
+test('feedback is optional and displays only a known source, never arbitrary URL values',async()=>{
+  for(const key of ['producthunt','unknown%40example.org','__proto__','constructor']){
+    const page=await server.browser.newPage({viewport:{width:360,height:760}});
+    try{
+      await page.goto(server.root+'en/?utm_source='+key+'&email=private',{waitUntil:'networkidle'});
+      await page.locator('.download').click();
+      await page.locator('.launch-report summary').click();
+      const sample=page.locator('.launch-report .example');
+      if(key==='producthunt')await sample.filter({hasText:'Product Hunt'}).waitFor();
+      const text=await sample.innerText();
+      assert.equal(text.includes('Product Hunt'),key==='producthunt');
+      assert.doesNotMatch(text,/private|example.org|constructor|__proto__/);
+      assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+      assert.equal(await page.locator('.downloads').evaluate(d=>d.scrollWidth<=d.clientWidth),true);
+    }finally{await page.close()}
+  }
+});

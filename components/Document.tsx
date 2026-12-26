@@ -21,7 +21,7 @@ export function Document({lang,children}:{lang:Lang;children:React.ReactNode}) {
     '@context':'https://schema.org','@type':'SoftwareApplication',
     name:'VPN Builder',applicationCategory:'UtilitiesApplication',
     operatingSystem:'Windows, macOS, Linux',softwareVersion:version,
-    description:content[lang].description,inLanguage:'ru',
+    description:content[lang].description,inLanguage:['ru','en'],
     url:lang==='ru'?site:site+'en/',downloadUrl:latest,license:repo+'/blob/main/LICENSE',
     screenshot:site+'step-4.png',isAccessibleForFree:true,
     author:{'@type':'Person',name:'NikiTea',url:'https://github.com/NikiTea'},

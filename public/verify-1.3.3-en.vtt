@@ -1,0 +1,25 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+Two files of 155,633,746 bytes each.
+Which one matches the release?
+
+00:00:04.000 --> 00:00:08.000
+Select “Download VPN Builder”,
+then “Verify a downloaded file”.
+
+00:00:08.000 --> 00:00:12.000
+Choose a file. Your browser checks
+SHA-256 on your device.
+
+00:00:12.000 --> 00:00:16.000
+File A from GitHub Actions
+matches the Portable release.
+
+00:00:16.000 --> 00:00:20.000
+File B contains only zeros.
+Its hash differs. Do not run it.
+
+00:00:20.000 --> 00:00:24.000
+nikitea.github.io/vpn-builder/en/
+Setup requires Cloudflare and Gcore.
