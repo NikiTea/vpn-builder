@@ -1,7 +1,7 @@
-:HL["/vpn-builder/_next/static/chunks/2q5fr3s_wb6l9.css","style"]
+:HL["/vpn-builder/_next/static/chunks/1vrf8xig6iuu5.css","style"]
 :HC["/",""]
 :HL["/vpn-builder/_next/static/chunks/0qntdqjoug5a4.css","style"]
 3:[["children",{"s":"__PAGE__","h":160}]]
 2:[["children",{"s":"profiles","h":96,"c":"$Q3"}]]
 1:[["children",{"s":"(ru)","h":112,"c":"$Q2"}]]
-0:{"b":"RPFQqA93uhtbkWQN8O7bn","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"cI0lokdyQyRzQTcGmJzL6","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
