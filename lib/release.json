@@ -1,80 +1,80 @@
 {
-  "version": "1.3.4",
+  "version": "1.4.0",
   "assets": [
     {
-      "name": "VPN-Builder-1.3.4-aarch64.pacman",
-      "size": 203921640,
-      "sha": "3c6a3d4a9d49e84ddebf07cd4bff3cc54b46da22a6ad8000726b52ad797034b9"
+      "name": "VPN-Builder-1.4.0-aarch64.pacman",
+      "size": 203941320,
+      "sha": "eb9d31dc170b894db4f24b2c9f2d0834618a774e11a4b50bb9c83d588443c30f"
     },
     {
-      "name": "VPN-Builder-1.3.4-aarch64.rpm",
-      "size": 192878997,
-      "sha": "6c9c1499b7b6c03226658a9295fb9fa8be756cdb2f20a875493055df7dbcea4d"
+      "name": "VPN-Builder-1.4.0-aarch64.rpm",
+      "size": 192891033,
+      "sha": "500cb38c871294e880fc1e422534a71c50731037cc94f5f2d3b1eda689e9d18c"
     },
     {
-      "name": "VPN-Builder-1.3.4-amd64.deb",
-      "size": 232286876,
-      "sha": "27ec4360dad4a10442d54aef7855d71dd8a9d0dc1fa0f1175b7b06a4d267af37"
+      "name": "VPN-Builder-1.4.0-amd64.deb",
+      "size": 232369648,
+      "sha": "d4be2aa1c63bcf3730660dfcae53033d989473dab3db449b1696cf542215751b"
     },
     {
-      "name": "VPN-Builder-1.3.4-arm64.AppImage",
-      "size": 244684398,
-      "sha": "25e2c9f7318c0454e7b2fec07cf1c4bbcef052c17c7db1470e2c3ca78cc913e5"
+      "name": "VPN-Builder-1.4.0-arm64.AppImage",
+      "size": 244696766,
+      "sha": "1f982e68f77d4fce203071cfd36f5911d72dc326589d268c71107dadecff88c8"
     },
     {
-      "name": "VPN-Builder-1.3.4-arm64.deb",
-      "size": 223911472,
-      "sha": "5a6ab9bf197d9cd1a08ee7d20d4837d22ed110ecd204b2d0620d9e69f92b144c"
+      "name": "VPN-Builder-1.4.0-arm64.deb",
+      "size": 223927212,
+      "sha": "6c710b21e876e48829391e757103537bc456c4973024a00d9e69821258b6ac20"
     },
     {
-      "name": "VPN-Builder-1.3.4-arm64.dmg",
-      "size": 278327021,
-      "sha": "32c16ddcc38d0e151d3c83358cdd0a942af8bc10255c3dc6107fc001ec60da78"
+      "name": "VPN-Builder-1.4.0-arm64.dmg",
+      "size": 278315982,
+      "sha": "850a3f30400fb803dea7849a6780ed4bb0e2195965f587e2f5b132a942a87a36"
     },
     {
-      "name": "VPN-Builder-1.3.4-arm64.tar.gz",
-      "size": 280009777,
-      "sha": "96811b8a7392969c9aff63f967fbe18a0052e807c6256c22e957c1f31f7f6779"
+      "name": "VPN-Builder-1.4.0-arm64.tar.gz",
+      "size": 280027069,
+      "sha": "0d12a9233ef3a60cb1be60d758997493670e39886c1f5a6d53ce940876988ece"
     },
     {
-      "name": "VPN-Builder-1.3.4-x64.dmg",
-      "size": 284736078,
-      "sha": "d75942422b5db4cd2ccde0532978f46ca96572938e2e28c75348c542f3e203ea"
+      "name": "VPN-Builder-1.4.0-x64.dmg",
+      "size": 284741666,
+      "sha": "417d324bfe0febb9bc8e06741b53c0cd3d51d81147eb6394f3e9e19846731d4e"
     },
     {
-      "name": "VPN-Builder-1.3.4-x64.pacman",
-      "size": 212064736,
-      "sha": "b1e58a5250848ae1916052ae9f873c6ca7ddb003d9601675aec2484e7fb9879e"
+      "name": "VPN-Builder-1.4.0-x64.pacman",
+      "size": 211220028,
+      "sha": "f5c61fdd7226859c39a3f35b831b312847e34c7f0db1cc91e1a0a81fa98d606f"
     },
     {
-      "name": "VPN-Builder-1.3.4-x64.tar.gz",
-      "size": 281792504,
-      "sha": "3b2298053c91236ca564d2ed6392093f88500ec6ed10bf516c8cad4da576099b"
+      "name": "VPN-Builder-1.4.0-x64.tar.gz",
+      "size": 281803301,
+      "sha": "763d00ce70598dc387d802c3b6ba4e64fb3bba670ed8d4d57b829c781e894aa4"
     },
     {
-      "name": "VPN-Builder-1.3.4-x86_64.AppImage",
-      "size": 246167534,
-      "sha": "49ee236b26b1679e63e4a0d5829d696570824994ef1bb3ffcb4f90f03edef962"
+      "name": "VPN-Builder-1.4.0-x86_64.AppImage",
+      "size": 246183982,
+      "sha": "d17cd0860f765910ef252ba0951f7864037b50f040fb5b200f94c1e1503e202b"
     },
     {
-      "name": "VPN-Builder-1.3.4-x86_64.rpm",
-      "size": 197774401,
-      "sha": "98bde4f505e5895e81069e4bf4a1ad8fbe910a400123971686a79cfb9b1d2553"
+      "name": "VPN-Builder-1.4.0-x86_64.rpm",
+      "size": 197774345,
+      "sha": "26bccef06addfca2bc9ced985a2915188c2c262dd902830d5c0768e42c321d9c"
     },
     {
-      "name": "VPN-Builder-Portable-1.3.4.exe",
-      "size": 155627598,
-      "sha": "026e769d28d33269309b4b8879f3b57979bb3953dde0558337c812f469fbf55d"
+      "name": "VPN-Builder-Portable-1.4.0.exe",
+      "size": 155626927,
+      "sha": "8735ad2fc98ab758cd2118a70e9884787fe04fcb8e5ff6bbba5fb08a6924ce95"
     },
     {
-      "name": "VPN-Builder-Setup-1.3.4.exe",
-      "size": 183656738,
-      "sha": "967d251d4593af7b3957bc69af61261f8ce965599abdc08fcbb2c9c06057649d"
+      "name": "VPN-Builder-Setup-1.4.0.exe",
+      "size": 183664919,
+      "sha": "150ba235de1253fca3755e4ebbca2d95c213360844027a8cbc7aba03f9a23eb0"
     },
     {
-      "name": "VPN.Builder-1.3.4-win.zip",
-      "size": 234976392,
-      "sha": "60dda94907479e2b58161fc99753a43bf6bd43d82e353e77db590283d10d62e3"
+      "name": "VPN.Builder-1.4.0-win.zip",
+      "size": 234987935,
+      "sha": "1fc1aa8f23d816f02768e80b494afd97bbffe694465755083c5f5beeebf943df"
     }
   ]
 }
