@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
+
+PackageIdentifier: NikiTea.VPNBuilder
+PackageVersion: 1.3.3
+PackageLocale: ru-RU
+Publisher: VPN Builder
+PackageName: VPN Builder
+License: MIT
+ShortDescription: Настройка личного VPN за четыре шага с бесплатным приложением без кода и аренды сервера.
+Description: |-
+  Нужны аккаунты Cloudflare и Gcore. Перед настройкой проверьте разрешение, тарифы и квоты. Условия Cloudflare запрещают предоставлять VPN или аналогичные прокси без письменного разрешения.
+  Для подключения телефона отсканируйте личный QR-код в совместимом клиенте. По умолчанию системный прокси охватывает только приложения, использующие его настройки. Для TUN действуют правила маршрутизации.
+Documentations:
+  - DocumentLabel: Руководство по настройке
+    DocumentUrl: https://nikitea.github.io/vpn-builder/
+ManifestType: locale
+ManifestVersion: 1.28.0
