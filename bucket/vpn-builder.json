@@ -1,5 +1,5 @@
 {
-    "version": "1.3.3",
+    "version": "1.3.4",
     "description": "Set up a personal VPN in four steps with a free app. Requires Cloudflare and Gcore accounts, provider permission and available quotas.",
     "homepage": "https://github.com/NikiTea/vpn-builder",
     "license": {
@@ -8,8 +8,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/NikiTea/vpn-builder/releases/download/v1.3.3/VPN-Builder-Portable-1.3.3.exe#/VPN-Builder.exe",
-            "hash": "d4b0e9def081e400441002377037340cd6aa4db519ccaa66f32433ec8d587906"
+            "url": "https://github.com/NikiTea/vpn-builder/releases/download/v1.3.4/VPN-Builder-Portable-1.3.4.exe#/VPN-Builder.exe",
+            "hash": "026e769d28d33269309b4b8879f3b57979bb3953dde0558337c812f469fbf55d"
         }
     },
     "shortcuts": [
