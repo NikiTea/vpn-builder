@@ -8,6 +8,47 @@ import { app } from 'electron';
 import { getCfAuthDir } from './store';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
+
+export const CF_API_TOKEN_CREATION_URL = (() => {
+  const permissions = JSON.stringify([
+    { key: 'workers_scripts', type: 'edit' },
+    { key: 'page', type: 'edit' },
+    { key: 'workers_kv_storage', type: 'edit' },
+    { key: 'account_settings', type: 'read' },
+    { key: 'user_details', type: 'read' },
+  ]);
+  const url = new URL('https://dash.cloudflare.com/profile/api-tokens');
+  url.searchParams.set('permissionGroupKeys', permissions);
+  url.searchParams.set('accountId', '*');
+  url.searchParams.set('zoneId', 'all');
+  url.searchParams.set('name', 'VPN-Builder');
+  return url.toString();
+})();
+
+/**
+ * Extracts a clean Cloudflare Bearer API token from pasted text (supports full curl commands,
+ * multi-line wraps, quotes, and rejects Global API Keys). Inspired by BPB-VPN / BPB-Wizard.
+ */
+export function normalizeCfApiToken(input: string): string {
+  if (typeof input !== 'string') {
+    throw new Error('Введите Cloudflare API-токен.');
+  }
+  let text = input.trim();
+  const bearerIdx = text.toLowerCase().lastIndexOf('bearer');
+  if (bearerIdx >= 0) {
+    text = text.slice(bearerIdx + 'bearer'.length);
+    const quoteEnd = text.search(/["']/);
+    if (quoteEnd > 0) text = text.slice(0, quoteEnd);
+  }
+  const cleaned = text.replace(/[^A-Za-z0-9_-]/g, '');
+  if (!cleaned || cleaned.length < 20 || cleaned.length > 160) {
+    throw new Error('Некорректный формат Cloudflare API-токена.');
+  }
+  if (/^[a-f0-9]{37}$/i.test(cleaned)) {
+    throw new Error('Это Global API Key, а не API Token. Создайте API Token по кнопке выше.');
+  }
+  return cleaned;
+}
 const WRANGLER_TIMEOUT_MS = 180_000;
 const MAX_WRANGLER_OUTPUT_CHARS = 1024 * 1024;
 const MAX_OAUTH_BUFFER_CHARS = 65_536;
@@ -615,16 +656,20 @@ async function sendCfRequestOnce<T = unknown>(
 export async function cfRequest<T = unknown>(
   token: string,
   endpoint: string,
-  opts: { method?: string; body?: unknown; bootstrapPort?: number | null } = {}
+  opts: { method?: string; body?: unknown; bootstrapPort?: number | null; useExplicitToken?: boolean } = {}
 ): Promise<CfApiResponse<T>> {
   let effectiveToken = token;
-  try {
-    effectiveToken = readOAuthToken();
-  } catch {
-    // fallback to passed token
+  let usingOAuth = false;
+  if (!opts.useExplicitToken) {
+    try {
+      effectiveToken = readOAuthToken();
+      usingOAuth = true;
+    } catch {
+      // fallback to passed token
+    }
   }
   const first = await sendCfRequestOnce<T>(effectiveToken, endpoint, opts);
-  if (!isTokenExpiredResponse(first)) {
+  if (!isTokenExpiredResponse(first) || !usingOAuth) {
     return first;
   }
 

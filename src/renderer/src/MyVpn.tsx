@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import type {
   LeakTestReport,
   ProxyStatus,
+  PublicIpInfo,
   SpeedTestDirection,
   SpeedTestResult,
   SpeedTestSizeMb,
@@ -38,6 +39,9 @@ interface ConnectionProps {
   nodes?: Array<[string, string]>;
   selectedNodeTag?: string;
   nodeDelays?: Record<string, number | null>;
+  publicIp?: PublicIpInfo | null;
+  checkingPublicIp?: boolean;
+  onCheckPublicIp?: () => void;
   onSelectNode?: (tag: string) => void;
   onChangeMode?: (mode: 'proxy' | 'tun') => void;
   onRelaunchElevated?: () => void;
@@ -56,6 +60,9 @@ export function VpnConnection({
   nodes = [],
   selectedNodeTag = 'auto',
   nodeDelays = {},
+  publicIp = null,
+  checkingPublicIp = false,
+  onCheckPublicIp,
   onSelectNode,
   onChangeMode,
   onRelaunchElevated,
@@ -123,6 +130,41 @@ export function VpnConnection({
           </motion.div>
         )}
       </AnimatePresence>
+      {onCheckPublicIp && (
+        <div
+          className="kv-row"
+          style={{ alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 10px' }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+              Внешний IP {publicIp ? (publicIp.viaProxy ? '(через VPN)' : '(напрямую)') : ''}
+            </span>
+            {checkingPublicIp ? (
+              <span className="muted" style={{ fontSize: 13 }}>Определяем IP и страну…</span>
+            ) : publicIp?.ok ? (
+              <span className="mono" style={{ fontSize: 13, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                {publicIp.countryCode ? `[${publicIp.countryCode}] ` : ''}
+                {publicIp.ip}
+                {publicIp.country ? ` · ${publicIp.country}` : ''}
+                {publicIp.isp ? ` · ${publicIp.isp}` : ''}
+              </span>
+            ) : publicIp?.error ? (
+              <span className="err" style={{ fontSize: 12.5 }}>{publicIp.error}</span>
+            ) : (
+              <span className="muted" style={{ fontSize: 12.5 }}>Нажмите «Проверить IP», чтобы увидеть текущую локацию</span>
+            )}
+          </div>
+          <button
+            className="sm"
+            type="button"
+            disabled={busy || checkingPublicIp}
+            aria-busy={checkingPublicIp}
+            onClick={onCheckPublicIp}
+          >
+            {checkingPublicIp ? '…' : publicIp ? 'Обновить IP' : 'Проверить IP'}
+          </button>
+        </div>
+      )}
       {!ready && <p className="warn">Завершите настройку Cloudflare и Gcore в мастере.</p>}
       {ready && noNodes && <p className="warn">Для запуска добавьте IP-адрес Gcore в разделе «Настройки и IP».</p>}
       {onChangeMode && (

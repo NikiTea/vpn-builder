@@ -1,11 +1,33 @@
 export interface ProfileSummary { id: string; label: string; projectName?: string; ready: boolean; }
 
+export interface ProfileOverviewItem {
+  id: string;
+  label: string;
+  accEmail?: string;
+  projectName?: string;
+  gcoreDomain?: string;
+  mainDomain?: string;
+  nodesCount: number;
+  ready: boolean;
+  active: boolean;
+  subscriptionUrl?: string;
+}
+
+export interface CombinedSubResult {
+  ok: boolean;
+  linksText?: string;
+  totalLinks?: number;
+  profilesUsed?: number;
+  error?: string;
+}
+
 export type WizardStep = 1 | 2 | 3 | 4;
 
 export type DnsUpstream = 'cloudflare' | 'quad9' | 'adguard';
 export type UtlsFingerprint = 'chrome' | 'firefox' | 'safari' | 'randomized';
 export type TlsFragmentMode = 'off' | 'fragment' | 'record';
 export type SplitTunnelMode = 'all' | 'foreign';
+export type AppsSplitMode = 'exclude' | 'include';
 export type ConnectionMode = 'proxy' | 'tun';
 export type UpdateSeverity = 'normal' | 'important' | 'critical';
 export type LanguagePref = 'auto' | 'ru' | 'en';
@@ -90,6 +112,9 @@ export interface BuilderState {
   minimizeToTray?: boolean;
   autoStart?: boolean;
   directApps?: string[];
+  appsSplitMode?: AppsSplitMode;
+  chainProxyUrl?: string;
+  cfApiToken?: string;
   autoFailoverIp?: boolean;
   autoFailoverProfile?: boolean;
   killSwitch?: boolean;
@@ -124,6 +149,7 @@ export interface ProxyStatus {
   proxyProtectionActive?: boolean;
   tunActive?: boolean;
   killSwitchActive?: boolean;
+  combinedActive?: boolean;
 }
 
 export interface GcoreNodeTestResult {
@@ -131,6 +157,18 @@ export interface GcoreNodeTestResult {
   name: string;
   ok: boolean;
   latencyMs: number | null;
+  httpStatus?: number;
+  error?: string;
+}
+
+export interface PublicIpInfo {
+  ok: boolean;
+  ip?: string;
+  country?: string;
+  countryCode?: string;
+  isp?: string;
+  viaProxy: boolean;
+  latencyMs?: number;
   error?: string;
 }
 

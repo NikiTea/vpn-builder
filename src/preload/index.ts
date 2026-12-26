@@ -7,8 +7,11 @@ import type {
   GcoreNodeTestResult,
   NodeDelayInfo,
   ProxyStatus,
+  ProfileOverviewItem,
   ProfileSummary,
+  PublicIpInfo,
   CleanIpScanResult,
+  CombinedSubResult,
   LeakTestReport,
   SpeedTestOptions,
   SpeedTestResult,
@@ -31,6 +34,10 @@ export interface InitResponse {
 
 const api = {
   changeProfile: (id?: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('profiles:change', id),
+  listProfilesDetailed: (): Promise<ProfileOverviewItem[]> => ipcRenderer.invoke('profiles:listDetailed'),
+  buildCombinedSub: (): Promise<CombinedSubResult> => ipcRenderer.invoke('profiles:buildCombinedSub'),
+  startCombinedVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }> =>
+    ipcRenderer.invoke('myvpn:startCombined'),
   init: (): Promise<InitResponse> => ipcRenderer.invoke('app:init'),
   startBootstrap: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
     ipcRenderer.invoke('bootstrap:start'),
@@ -50,6 +57,14 @@ const api = {
     state?: BuilderState;
     error?: string;
   }> => ipcRenderer.invoke('cf:login', useSystemDefault),
+  cfLoginWithToken: (apiToken: string): Promise<{
+    ok: boolean;
+    accEmail?: string;
+    accId?: string;
+    state?: BuilderState;
+    error?: string;
+  }> => ipcRenderer.invoke('cf:loginWithToken', apiToken),
+  cfTokenUrl: (): Promise<string> => ipcRenderer.invoke('cf:tokenUrl'),
   cfReopenOAuth: (useCleanBrowser = true): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
   cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
@@ -70,6 +85,9 @@ const api = {
   selectMyVpnNode: (tag: string): Promise<{ ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string }> =>
     ipcRenderer.invoke('myvpn:selectNode', tag),
   getMyVpnNodeDelays: (): Promise<NodeDelayInfo> => ipcRenderer.invoke('myvpn:getNodeDelays'),
+  checkPublicIp: (): Promise<PublicIpInfo> => ipcRenderer.invoke('myvpn:checkPublicIp'),
+  getSingboxConfigPreview: (): Promise<{ ok: boolean; configJson?: string; error?: string }> =>
+    ipcRenderer.invoke('myvpn:getConfigPreview'),
   restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
   backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
   updateSecuritySettings: (patch: {
@@ -81,6 +99,8 @@ const api = {
     splitMode?: 'all' | 'foreign';
     directDomains?: string[];
     directApps?: string[];
+    appsSplitMode?: 'exclude' | 'include';
+    chainProxyUrl?: string;
     connectionMode?: 'proxy' | 'tun';
   }): Promise<BuilderState> => ipcRenderer.invoke('security:update-settings', patch),
   rotateProfileKeys: (): Promise<{ ok: boolean; state?: BuilderState; error?: string }> =>

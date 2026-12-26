@@ -239,6 +239,64 @@ function extractValidNodeIps(nodes: BuilderState['nodes']): string[] {
   return validIps;
 }
 
+export function parseChainProxyOutbound(rawUrl: string): Record<string, unknown> | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\r\n\0\s]/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== 'socks5:' && proto !== 'socks:' && proto !== 'http:' && proto !== 'https:') {
+    return null;
+  }
+  const server = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!server) return null;
+  const defaultPort = proto === 'https:' ? 443 : proto === 'http:' ? 8080 : 1080;
+  const port = parsed.port ? Number(parsed.port) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  const out: Record<string, unknown> = {
+    type: proto === 'socks5:' || proto === 'socks:' ? 'socks' : 'http',
+    tag: 'chain',
+    server,
+    server_port: port,
+    detour: 'proxy',
+  };
+  if (proto === 'socks5:' || proto === 'socks:') {
+    out.version = '5';
+  }
+  if (proto === 'https:') {
+    out.tls = { enabled: true, server_name: server };
+  }
+  if (parsed.username) {
+    out.username = decodeURIComponent(parsed.username);
+  }
+  if (parsed.password) {
+    out.password = decodeURIComponent(parsed.password);
+  }
+  return out;
+}
+
+export function redactSingboxConfigForPreview(config: Record<string, unknown>): Record<string, unknown> {
+  const SECRET_KEYS = new Set(['uuid', 'password', 'username', 'secret']);
+  const walk = (val: unknown): unknown => {
+    if (Array.isArray(val)) return val.map(walk);
+    if (val && typeof val === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = SECRET_KEYS.has(k.toLowerCase()) && typeof v === 'string' && v.length > 0 ? '***' : walk(v);
+      }
+      return out;
+    }
+    return val;
+  };
+  return walk(config) as Record<string, unknown>;
+}
+
 export interface ClashApiConfig {
   port: number;
   secret: string;
@@ -316,35 +374,52 @@ export function buildPersonalSingboxConfig(
   if (useRemoteRuleSets && adBlockEnabled) {
     rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
   }
+  const chainOutbound = state.chainProxyUrl ? parseChainProxyOutbound(state.chainProxyUrl) : null;
+  const primaryOutbound = chainOutbound ? 'chain' : 'proxy';
+  const appsIncludeOnly = state.appsSplitMode === 'include';
+
   const customDirectApps = Array.isArray(state.directApps)
     ? state.directApps.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
     : [];
   const directProcessNames = customDirectApps.filter((a) => !a.includes('/') && !a.includes('\\'));
   const directProcessPaths = customDirectApps.filter((a) => a.includes('/') || a.includes('\\'));
-  if (directProcessNames.length > 0) {
-    rules.push({ process_name: directProcessNames, action: 'route', outbound: 'direct' });
-  }
-  if (directProcessPaths.length > 0) {
-    rules.push({ process_path: directProcessPaths, action: 'route', outbound: 'direct' });
-  }
-  rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
-  const directSuffixes = Array.from(
-    new Set([
-      ...(splitForeign ? RU_DIRECT_DOMAIN_SUFFIXES : []),
-      ...customDirectDomains,
-    ])
-  );
-  if (directSuffixes.length > 0) {
-    rules.push({ domain_suffix: directSuffixes, action: 'route', outbound: 'direct' });
-  }
-  if (useRemoteRuleSets && splitForeign) {
-    rules.push({ rule_set: ['geoip-ru'], action: 'route', outbound: 'direct' });
+  const hasAppList = directProcessNames.length > 0 || directProcessPaths.length > 0;
+
+  if (appsIncludeOnly && hasAppList) {
+    // Inverse Split Tunneling: private LAN stays direct, ONLY listed apps go through VPN, everything else goes direct.
+    rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+    if (directProcessNames.length > 0) {
+      rules.push({ process_name: directProcessNames, action: 'route', outbound: primaryOutbound });
+    }
+    if (directProcessPaths.length > 0) {
+      rules.push({ process_path: directProcessPaths, action: 'route', outbound: primaryOutbound });
+    }
+  } else {
+    if (directProcessNames.length > 0) {
+      rules.push({ process_name: directProcessNames, action: 'route', outbound: 'direct' });
+    }
+    if (directProcessPaths.length > 0) {
+      rules.push({ process_path: directProcessPaths, action: 'route', outbound: 'direct' });
+    }
+    rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+    const directSuffixes = Array.from(
+      new Set([
+        ...(splitForeign ? RU_DIRECT_DOMAIN_SUFFIXES : []),
+        ...customDirectDomains,
+      ])
+    );
+    if (directSuffixes.length > 0) {
+      rules.push({ domain_suffix: directSuffixes, action: 'route', outbound: 'direct' });
+    }
+    if (useRemoteRuleSets && splitForeign) {
+      rules.push({ rule_set: ['geoip-ru'], action: 'route', outbound: 'direct' });
+    }
   }
 
   const route: Record<string, unknown> = {
     default_domain_resolver: 'local',
     rules,
-    final: 'proxy',
+    final: appsIncludeOnly && hasAppList ? 'direct' : primaryOutbound,
   };
   if (tunEnabled) {
     route.auto_detect_interface = true;
@@ -392,6 +467,7 @@ export function buildPersonalSingboxConfig(
     dns: buildDnsConfig('proxy', state.dnsUpstream),
     inbounds,
     outbounds: [
+      ...(chainOutbound ? [chainOutbound] : []),
       {
         type: 'selector',
         tag: 'proxy',
@@ -431,6 +507,88 @@ export function buildPersonalSingboxConfig(
     config.experimental = experimental;
   }
   return config;
+}
+
+export function buildCombinedSingboxConfig(
+  listenPort: number,
+  profiles: Array<{ id: string; label: string; state: BuilderState }>,
+  activeState: BuilderState,
+  clashApi?: ClashApiConfig,
+  opts?: { disableRemoteRuleSets?: boolean; cacheFilePath?: string }
+): Record<string, unknown> {
+  if (!Array.isArray(profiles) || profiles.length === 0) {
+    throw new Error('Нет ни одного готового профиля VPN для объединения.');
+  }
+  const vlessOutbounds: Array<Record<string, unknown>> = [];
+  const allNodeIps: string[] = [];
+  const tlsOpts = {
+    strictTls13: activeState.strictTls13,
+    utlsFingerprint: activeState.utlsFingerprint,
+    tlsFragment: activeState.tlsFragment,
+  };
+
+  profiles.forEach((prof, pIdx) => {
+    const host = prof.state.gcoreDomain?.trim() || '';
+    if (!host || !prof.state.vlUUID) return;
+    const ips = (Array.isArray(prof.state.nodes) ? prof.state.nodes : [])
+      .map((entry) => (Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0].trim() : ''))
+      .filter((ip) => ip.length > 0 && !/[\s\r\n\0]/.test(ip));
+    ips.forEach((ip, nIdx) => {
+      allNodeIps.push(ip);
+      vlessOutbounds.push(
+        buildVlessOutbound(
+          `p${pIdx + 1}-n${nIdx + 1}`,
+          ip,
+          443,
+          prof.state.vlUUID,
+          host,
+          host,
+          '/vl/gcore',
+          tlsOpts
+        )
+      );
+    });
+  });
+
+  if (vlessOutbounds.length === 0) {
+    throw new Error('В готовых профилях не найдено ни одного рабочего узла Gcore.');
+  }
+
+  // Reuse activeState routing/DNS/TUN/Chain settings via buildPersonalSingboxConfig, then swap outbounds
+  const base = buildPersonalSingboxConfig(
+    listenPort,
+    {
+      ...activeState,
+      gcoreDomain: profiles[0].state.gcoreDomain,
+      vlUUID: profiles[0].state.vlUUID,
+      nodes: allNodeIps.map((ip, i) => [ip, `node-${i + 1}`] as [string, string]),
+      selectedNodeTag: 'auto',
+    },
+    clashApi,
+    opts
+  );
+  const tags = vlessOutbounds.map((o) => String(o.tag));
+  const chainOutbound = activeState.chainProxyUrl ? parseChainProxyOutbound(activeState.chainProxyUrl) : null;
+  base.outbounds = [
+    ...(chainOutbound ? [chainOutbound] : []),
+    {
+      type: 'selector',
+      tag: 'proxy',
+      outbounds: ['auto', ...tags],
+      default: 'auto',
+    },
+    {
+      type: 'urltest',
+      tag: 'auto',
+      outbounds: tags,
+      url: 'https://www.gstatic.com/generate_204',
+      interval: '1m',
+      tolerance: 50,
+    },
+    ...vlessOutbounds,
+    { type: 'direct', tag: 'direct' },
+  ];
+  return base;
 }
 
 export function buildTelegramSocksConfig(
@@ -993,6 +1151,60 @@ export class SingboxManager {
       }
     }
     throw lastErr;
+  }
+
+  async startCombined(
+    profiles: Array<{ id: string; label: string; state: BuilderState }>,
+    activeState: BuilderState,
+    preferredPort?: number,
+    opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
+  ): Promise<number> {
+    const usesRemoteRules = Boolean(activeState.adBlock || activeState.splitMode === 'foreign');
+    const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
+    if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
+      const port = await getFreePort();
+      const clashPort = await getFreePort();
+      const clashSecret = crypto.randomBytes(32).toString('hex');
+      const cfg = buildCombinedSingboxConfig(
+        port,
+        profiles,
+        activeState,
+        { port: clashPort, secret: clashSecret },
+        { cacheFilePath }
+      );
+      const startedPort = await this.personal.startElevated(cfg, port, opts.killSwitchIps || []);
+      this.personalClashPort = clashPort;
+      this.personalClashSecret = clashSecret;
+      return startedPort;
+    }
+
+    const startWith = async (disableRemoteRuleSets: boolean): Promise<number> => {
+      const port = preferredPort ?? (await getFreePort());
+      const clashPort = await getFreePort();
+      const clashSecret = crypto.randomBytes(32).toString('hex');
+      const cfg = buildCombinedSingboxConfig(
+        port,
+        profiles,
+        activeState,
+        { port: clashPort, secret: clashSecret },
+        { disableRemoteRuleSets, cacheFilePath }
+      );
+      const started = await this.personal.start(cfg, port);
+      this.personalClashPort = clashPort;
+      this.personalClashSecret = clashSecret;
+      return started;
+    };
+
+    try {
+      return await startWith(false);
+    } catch (err) {
+      if (err instanceof StartCancelledError) throw err;
+      if (usesRemoteRules) {
+        this.onLog('Общий VPN: не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
+        return await startWith(true);
+      }
+      throw err;
+    }
   }
 
   async stopPersonal(): Promise<void> {

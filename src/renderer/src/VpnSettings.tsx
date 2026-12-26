@@ -61,6 +61,9 @@ export interface VpnSettingsProps {
   scanSkipped: number;
   directDomainsText: string;
   directAppsText?: string;
+  chainProxyDraft?: string;
+  configPreview?: string | null;
+  loadingConfigPreview?: boolean;
   downloadingUpdate?: boolean;
   upgradingBpb?: boolean;
   elevated?: boolean;
@@ -75,8 +78,12 @@ export interface VpnSettingsProps {
     splitMode?: 'all' | 'foreign';
     directDomains?: string[];
     directApps?: string[];
+    appsSplitMode?: 'exclude' | 'include';
+    chainProxyUrl?: string;
     connectionMode?: 'proxy' | 'tun';
   }) => void;
+  onSetChainProxyDraft?: (value: string) => void;
+  onLoadConfigPreview?: () => void;
   onSetConfirmRotate: (value: boolean) => void;
   onRotateKeys: () => void;
   onSetPortablePass: (value: string) => void;
@@ -94,6 +101,7 @@ export interface VpnSettingsProps {
   onSetDirectAppsText?: (value: string) => void;
   onRunNodePing: () => void;
   onRedeployWithIps: () => void;
+  onLoadAllCountries?: () => void;
   onSetNewIp: (value: string) => void;
   onSetNewIpName: (value: string) => void;
   onAddIp: () => void;
@@ -117,6 +125,13 @@ const NAV_ITEMS: Array<{
   { id: 'backup', label: 'Резервная копия и обновления', shortLabel: 'Бэкап', icon: HardDriveDownload },
 ];
 
+function formatPingErrorShort(err?: string): string {
+  if (!err) return 'Ошибка';
+  if (/^\d+:error:|ERR_TLS|CERT_|SSL|handshake|wrong version/i.test(err)) return 'TLS ошибка';
+  if (err.length > 24) return `${err.slice(0, 22)}…`;
+  return err;
+}
+
 function PingBadge({ result }: { result?: GcoreNodeTestResult }) {
   const key = !result ? 'idle' : !result.ok ? `err-${result.error}` : `ok-${result.latencyMs}`;
   const content = !result ? (
@@ -124,12 +139,12 @@ function PingBadge({ result }: { result?: GcoreNodeTestResult }) {
   ) : !result.ok ? (
     <span className="ping-pill ping-bad" title={result.error || 'Ошибка'}>
       <span className="ping-dot" />
-      {result.error || 'Ошибка'}
+      {formatPingErrorShort(result.error)}
     </span>
   ) : (
     <span className={`ping-pill ${(result.latencyMs ?? 0) < 150 ? 'ping-good' : (result.latencyMs ?? 0) <= 350 ? 'ping-warn' : 'ping-bad'}`}>
       <span className="ping-dot" />
-      {result.latencyMs ?? 0} мс
+      {result.latencyMs ?? 0} мс{result.httpStatus ? ` · HTTP ${result.httpStatus}` : ''}
     </span>
   );
 
@@ -172,12 +187,17 @@ export function VpnSettings(props: VpnSettingsProps) {
     scanSkipped,
     directDomainsText,
     directAppsText = '',
+    chainProxyDraft = '',
+    configPreview = null,
+    loadingConfigPreview = false,
     downloadingUpdate = false,
     upgradingBpb = false,
     elevated = true,
     onCopy,
     onUpdateStateField,
     onSecuritySetting,
+    onSetChainProxyDraft,
+    onLoadConfigPreview,
     onSetConfirmRotate,
     onRotateKeys,
     onSetPortablePass,
@@ -195,6 +215,7 @@ export function VpnSettings(props: VpnSettingsProps) {
     onSetDirectAppsText,
     onRunNodePing,
     onRedeployWithIps,
+    onLoadAllCountries,
     onSetNewIp,
     onSetNewIpName,
     onAddIp,
@@ -296,6 +317,16 @@ export function VpnSettings(props: VpnSettingsProps) {
                   <RefreshCw size={14} />
                   Обновить воркер с этими IP
                 </button>
+                {onLoadAllCountries && (
+                  <button
+                    className="ds-btn"
+                    disabled={busy}
+                    onClick={onLoadAllCountries}
+                  >
+                    <Plus size={14} />
+                    Загрузить все страны (17)
+                  </button>
+                )}
               </div>
             </div>
 
@@ -386,7 +417,7 @@ export function VpnSettings(props: VpnSettingsProps) {
               <div>
                 <h2 className="ds-title">Сканер Clean IP</h2>
                 <p className="ds-subtitle">
-                  Проверяет TLS-рукопожатие (порт 443, SNI вашего Gcore-домена) для встроенных и дополнительных IPv4 (до 30 адресов). Приватные адреса отбрасываются.
+                  Проверяет TLS-рукопожатие и реальный HTTP-ответ вашего Gcore-домена (порт 443, отсеивает 503 Default Vhost и 403 WAAP) для до 30 публичных IPv4.
                 </p>
               </div>
               <div className="ds-actions">
@@ -554,6 +585,47 @@ export function VpnSettings(props: VpnSettingsProps) {
               <p className="ds-note">Данные профиля ещё не загружены.</p>
             )}
           </section>
+
+          {onLoadConfigPreview && (
+            <section className="ds-card">
+              <div className="ds-card-header">
+                <div>
+                  <h2 className="ds-title">Конфигурация sing-box (JSON)</h2>
+                  <p className="ds-subtitle">
+                    Просмотр сгенерированного конфига ядра для диагностики. Все UUID, пароли и секреты автоматически скрыты (***).
+                  </p>
+                </div>
+                <div className="ds-actions">
+                  <button
+                    className="ds-btn"
+                    disabled={busy || loadingConfigPreview}
+                    aria-busy={loadingConfigPreview}
+                    onClick={onLoadConfigPreview}
+                  >
+                    <RefreshCw size={14} />
+                    {loadingConfigPreview ? 'Загрузка…' : configPreview ? 'Обновить конфиг' : 'Показать конфиг'}
+                  </button>
+                  {configPreview && (
+                    <button
+                      className="ds-btn ds-btn-primary"
+                      onClick={() => onCopy('singbox-config', configPreview)}
+                    >
+                      {copiedKey === 'singbox-config' ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedKey === 'singbox-config' ? 'Скопировано' : 'Копировать JSON'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {configPreview && (
+                <pre
+                  className="ds-textarea ds-mono"
+                  style={{ maxHeight: 280, overflow: 'auto', margin: 0, whiteSpace: 'pre', fontSize: 11.5 }}
+                >
+                  {configPreview}
+                </pre>
+              )}
+            </section>
+          )}
           </motion.div>
         </Tabs.Content>
         )}
@@ -646,7 +718,37 @@ export function VpnSettings(props: VpnSettingsProps) {
             <div className="ds-card-header">
               <div>
                 <h2 className="ds-title">Шифрование, DNS и обход DPI</h2>
-                <p className="ds-subtitle">Настройки TLS, uTLS-отпечатка и DNS-over-HTTPS внутри туннеля.</p>
+                <p className="ds-subtitle">Быстрые пресеты обхода DPI или ручная настройка TLS, uTLS и DNS-over-HTTPS.</p>
+              </div>
+            </div>
+
+            <div className="ds-field ds-field-full" style={{ marginBottom: 12 }}>
+              <span className="ds-field-label">Быстрые пресеты DPI (1 клик)</span>
+              <div className="ds-actions" style={{ flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`ds-btn ${(state?.tlsFragment || 'off') === 'off' && (state?.utlsFingerprint || 'chrome') === 'chrome' ? 'ds-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => onSecuritySetting({ tlsFragment: 'off', strictTls13: true, utlsFingerprint: 'chrome' })}
+                >
+                  Стандарт (без фрагментации)
+                </button>
+                <button
+                  type="button"
+                  className={`ds-btn ${state?.tlsFragment === 'fragment' ? 'ds-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => onSecuritySetting({ tlsFragment: 'fragment', strictTls13: true, utlsFingerprint: 'chrome' })}
+                >
+                  Мягкий DPI (TCP Fragment)
+                </button>
+                <button
+                  type="button"
+                  className={`ds-btn ${state?.tlsFragment === 'record' ? 'ds-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => onSecuritySetting({ tlsFragment: 'record', strictTls13: true, utlsFingerprint: 'firefox' })}
+                >
+                  Жёсткий DPI (Record + Firefox)
+                </button>
               </div>
             </div>
 
@@ -738,6 +840,57 @@ export function VpnSettings(props: VpnSettingsProps) {
               Бесплатный режим скрывает трафик от провайдера и DPI, предотвращает утечки DNS (DoH через туннель) и шифрует локальные секреты. При этом Gcore CDN и Cloudflare терминируют TLS на своей стороне и технически видят метаданные подключений.
             </p>
           </section>
+
+          {onSetChainProxyDraft && (
+            <section className="ds-card">
+              <div className="ds-card-header">
+                <div>
+                  <h2 className="ds-title">Chain Proxy (каскад поверх туннеля)</h2>
+                  <p className="ds-subtitle">
+                    Опциональный выходной SOCKS5/HTTP прокси, который подключается через ваш Gcore/Cloudflare туннель. Помогает убрать капчи Google и сервисов на общих IP датацентров.
+                  </p>
+                </div>
+              </div>
+              <div
+                className="ds-add-ip-bar"
+                style={{ gridTemplateColumns: state?.chainProxyUrl ? '1fr auto auto' : '1fr auto' }}
+              >
+                <input
+                  type="text"
+                  className="ds-input ds-mono"
+                  aria-label="Ссылка Chain Proxy"
+                  placeholder="socks5://user:pass@host:1080 или http://host:8080 (пусто = выкл)"
+                  value={chainProxyDraft}
+                  disabled={busy}
+                  onChange={(e) => onSetChainProxyDraft(e.target.value)}
+                />
+                <button
+                  className="ds-btn ds-btn-primary"
+                  disabled={busy}
+                  onClick={() => onSecuritySetting({ chainProxyUrl: chainProxyDraft.trim() })}
+                >
+                  Сохранить
+                </button>
+                {state?.chainProxyUrl && (
+                  <button
+                    className="ds-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      onSetChainProxyDraft('');
+                      onSecuritySetting({ chainProxyUrl: '' });
+                    }}
+                  >
+                    Сбросить
+                  </button>
+                )}
+              </div>
+              {state?.chainProxyUrl && (
+                <p className="ds-note">
+                  Активен каскад: трафик идёт по цепочке <span className="ds-mono">ПК → Gcore/CF → Chain Proxy → Интернет</span>.
+                </p>
+              )}
+            </section>
+          )}
 
           <section className="ds-card ds-card-danger">
             <div className="ds-card-header">
@@ -901,9 +1054,50 @@ export function VpnSettings(props: VpnSettingsProps) {
             <div className="ds-divider" />
 
             <div className="ds-form-grid">
+              <div className="ds-field ds-field-full">
+                <span className="ds-field-label">Режим списка приложений</span>
+                <div className="ds-segmented" role="radiogroup" aria-label="Режим фильтрации приложений">
+                  {(
+                    [
+                      { id: 'exclude', label: 'Исключить из VPN (идут напрямую)' },
+                      { id: 'include', label: 'Только эти приложения через VPN' },
+                    ] as const
+                  ).map((m) => {
+                    const active = (state?.appsSplitMode || 'exclude') === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        disabled={busy}
+                        className={`ds-segmented-item ${active ? 'is-active' : ''}`}
+                        onClick={() => onSecuritySetting({ appsSplitMode: m.id })}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="apps-split-mode-pill"
+                            className="ds-segmented-bg"
+                            transition={MOTION_SPRING_NAV}
+                          />
+                        )}
+                        <span className="ds-segmented-label">{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <label className="ds-field ds-field-full">
-                <span className="ds-field-label">{tr.directAppsLabel}</span>
-                <span className="ds-note">{tr.directAppsHint}</span>
+                <span className="ds-field-label">
+                  {state?.appsSplitMode === 'include'
+                    ? 'Приложения, которые идут ТОЛЬКО через VPN (остальные — напрямую)'
+                    : tr.directAppsLabel}
+                </span>
+                <span className="ds-note">
+                  {state?.appsSplitMode === 'include'
+                    ? 'В этом режиме весь остальной трафик ОС идёт напрямую, а через VPN работают только указанные программы (удобно для браузера/Discord при включённых играх).'
+                    : tr.directAppsHint}
+                </span>
                 <textarea
                   className="ds-textarea ds-mono"
                   aria-label={tr.directAppsLabel}

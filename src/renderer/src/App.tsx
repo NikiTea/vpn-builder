@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Toaster, toast } from 'sonner';
-import { ArrowLeft, SlidersHorizontal, Wand2 } from 'lucide-react';
+import { ArrowLeft, Layers, SlidersHorizontal, Wand2 } from 'lucide-react';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
 import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
@@ -11,6 +11,7 @@ import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
 import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription } from './MyVpn';
 import { VpnSettings } from './VpnSettings';
+import { AllVpnTab } from './AllVpnTab';
 import { resolveLocale, resolveTheme } from './lib/i18n';
 import { ConsoleDrawer } from './ConsoleDrawer';
 import ElectricLogo, { VPN_LOGO_SVG } from './components/ElectricLogo';
@@ -29,7 +30,9 @@ import type {
   BuilderState,
   GcoreNodeTestResult,
   LeakTestReport,
+  ProfileOverviewItem,
   ProxyStatus,
+  PublicIpInfo,
   SpeedTestDirection,
   SpeedTestResult,
   SpeedTestSizeMb,
@@ -153,7 +156,9 @@ export default function App() {
   const [activeProfileId, setActiveProfileId] = useState('default');
   const profileDialog = React.useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<WizardStep>(1);
-  const [finalTab, setFinalTab] = useState<'main' | 'settings'>('main');
+  const [finalTab, setFinalTab] = useState<'main' | 'all' | 'settings'>('main');
+  const [detailedProfiles, setDetailedProfiles] = useState<ProfileOverviewItem[]>([]);
+  const [loadingDetailedProfiles, setLoadingDetailedProfiles] = useState(false);
   const [status, setStatus] = useState<ProxyStatus | null>(null);
   const [state, setState] = useState<BuilderState | null>(null);
   const [initializing, setInitializing] = useState(Boolean(window.vpnApi));
@@ -167,6 +172,12 @@ export default function App() {
   const [banner, setBanner] = useState<{ type: 'info' | 'warn' | 'ok' | 'err'; text: string } | null>(null);
   const [gcoreInput, setGcoreInput] = useState('');
   const [gcoreToken, setGcoreToken] = useState('');
+  const [cfTokenInput, setCfTokenInput] = useState('');
+  const [publicIp, setPublicIp] = useState<PublicIpInfo | null>(null);
+  const [checkingPublicIp, setCheckingPublicIp] = useState(false);
+  const [chainProxyDraft, setChainProxyDraft] = useState('');
+  const [configPreview, setConfigPreview] = useState<string | null>(null);
+  const [loadingConfigPreview, setLoadingConfigPreview] = useState(false);
   const [subscriptionQr, setSubscriptionQr] = useState<{ url: string; data: string } | null>(null);
   const [tgQrDataUrl, setTgQrDataUrl] = useState<string>('');
   const [tgLan, setTgLan] = useState(false);
@@ -540,6 +551,171 @@ export default function App() {
     setProxyCheck(null);
   };
 
+  useEffect(() => {
+    setChainProxyDraft(state?.chainProxyUrl || '');
+  }, [state?.chainProxyUrl]);
+
+  const handleOpenCfTokenPage = async () => {
+    try {
+      const url = await window.vpnApi.cfTokenUrl();
+      const res = await window.vpnApi.openExternal(url);
+      if (!res.ok) setBanner({ type: 'err', text: res.error || 'Не удалось открыть страницу создания токена.' });
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    }
+  };
+
+  const handleCfLoginWithToken = async () => {
+    const raw = cfTokenInput.trim();
+    if (!raw) {
+      setBanner({ type: 'warn', text: 'Вставьте API-токен Cloudflare.' });
+      return;
+    }
+    setBusy(true);
+    setBanner({ type: 'info', text: 'Проверяем API-токен Cloudflare…' });
+    try {
+      const res = await window.vpnApi.cfLoginWithToken(raw);
+      if (!res.ok || !res.state) {
+        setBanner({ type: 'err', text: res.error || 'Не удалось войти по API-токену.' });
+        return;
+      }
+      setCfTokenInput('');
+      setState(res.state);
+      setOauthLoggedIn(true);
+      toast.success(`Cloudflare подключён (${res.accEmail || 'API Token'})`);
+      setBanner({ type: 'ok', text: `Cloudflare подключён по API-токену: ${res.accEmail || ''}` });
+      setStep(2);
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckPublicIp = async () => {
+    if (checkingPublicIp) return;
+    setCheckingPublicIp(true);
+    try {
+      const info = await window.vpnApi.checkPublicIp();
+      setPublicIp(info);
+    } catch (error) {
+      setPublicIp({ ok: false, viaProxy: Boolean(status?.myVpnRunning), error: String(error) });
+    } finally {
+      setCheckingPublicIp(false);
+    }
+  };
+
+  const handleLoadAllCountries = async () => {
+    const GLOBAL_NODES: Array<[string, string]> = [
+      ['92.223.84.84', '🇳🇱 Нидерланды (Амстердам)'],
+      ['93.123.17.183', '🇳🇱 Нидерланды 2 (Амстердам)'],
+      ['92.223.40.17', '🇩🇪 Германия (Франкфурт)'],
+      ['92.223.124.32', '🇩🇪 Германия 2 (Франкфурт)'],
+      ['217.195.193.13', '🇩🇪 Германия (Мюнхен)'],
+      ['85.234.77.12', '🇬🇧 Великобритания (Манчестер)'],
+      ['185.158.211.186', '🇵🇱 Польша (Варшава)'],
+      ['185.48.136.150', '🇵🇱 Польша 2 (Варшава)'],
+      ['82.158.113.5', '🇫🇷 Франция (Марсель)'],
+      ['109.61.122.6', '🇮🇹 Италия (Рим)'],
+      ['92.223.118.11', '🇺🇸 США (Вирджиния)'],
+      ['85.234.75.17', '🇺🇸 США (Чикаго)'],
+      ['92.223.107.152', '🇺🇸 США (Майами)'],
+      ['202.78.171.11', '🇺🇸 США (Лос-Анджелес)'],
+      ['92.223.116.244', '🇸🇬 Сингапур'],
+      ['31.184.207.9', '🇯🇵 Япония (Осака)'],
+      ['95.85.92.7', '🇧🇷 Бразилия (Рио)'],
+    ];
+    setBusy(true);
+    try {
+      const updated = await window.vpnApi.updateState({ nodes: GLOBAL_NODES });
+      setState(updated);
+      toast.success(`Загружено ${GLOBAL_NODES.length} проверенных стран`);
+      setBanner({
+        type: 'ok',
+        text: `Добавлены ${GLOBAL_NODES.length} проверенных серверов (NL, DE, GB, PL, FR, IT, US, SG, JP, BR). Нажмите «Обновить воркер с этими IP», чтобы они появились в Hiddify.`,
+      });
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!window.vpnApi || !status?.myVpnRunning || status.reconnecting) return;
+    const timer = window.setTimeout(() => {
+      void handleCheckPublicIp();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [status?.myVpnRunning, status?.reconnecting, state?.selectedNodeTag]);
+
+  const refreshDetailedProfiles = async () => {
+    if (!window.vpnApi) return;
+    setLoadingDetailedProfiles(true);
+    try {
+      const list = await window.vpnApi.listProfilesDetailed();
+      setDetailedProfiles(list);
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setLoadingDetailedProfiles(false);
+    }
+  };
+
+  useEffect(() => {
+    if (step === 4 && finalTab === 'all') {
+      void refreshDetailedProfiles();
+    }
+  }, [step, finalTab]);
+
+  const handleStartCombinedVpn = async () => {
+    setBusy(true);
+    try {
+      const res = await window.vpnApi.startCombinedVpn();
+      setStatus(res.status);
+      if (res.ok) {
+        toast.success(`Общий VPN запущен (аккаунтов: ${res.profilesUsed ?? 1})`);
+      } else if (res.error) {
+        setBanner({ type: 'err', text: res.error });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyCombinedSub = async () => {
+    try {
+      const res = await window.vpnApi.buildCombinedSub();
+      if (!res.ok || !res.linksText) {
+        setBanner({ type: 'err', text: res.error || 'Не удалось собрать общую подписку.' });
+        return;
+      }
+      await copy('combined-sub', res.linksText);
+      toast.success(`Скопировано ${res.totalLinks} узлов из ${res.profilesUsed} акк. — вставьте в Hiddify`);
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    }
+  };
+
+  const handleLoadConfigPreview = async () => {
+    if (loadingConfigPreview) return;
+    setLoadingConfigPreview(true);
+    try {
+      const res = await window.vpnApi.getSingboxConfigPreview();
+      if (res.ok && res.configJson) {
+        setConfigPreview(res.configJson);
+      } else {
+        setBanner({ type: 'err', text: res.error || 'Не удалось сформировать конфиг sing-box.' });
+      }
+    } catch (error) {
+      setBanner({ type: 'err', text: String(error) });
+    } finally {
+      setLoadingConfigPreview(false);
+    }
+  };
+
   const handleSecuritySetting = async (patch: {
     dnsUpstream?: 'cloudflare' | 'quad9' | 'adguard';
     strictTls13?: boolean;
@@ -548,6 +724,9 @@ export default function App() {
     adBlock?: boolean;
     splitMode?: 'all' | 'foreign';
     directDomains?: string[];
+    directApps?: string[];
+    appsSplitMode?: 'exclude' | 'include';
+    chainProxyUrl?: string;
     connectionMode?: 'proxy' | 'tun';
   }) => {
     setBusy(true);
@@ -1431,6 +1610,38 @@ export default function App() {
           {oauthWaiting && <div className="row-wrap inset"><button onClick={() => void handleReopenOAuth(true)}>Открыть в {browserName}</button><button onClick={() => void handleReopenOAuth(false)}>Обычный браузер</button><button className="danger" onClick={() => void handleCancelOAuth()}>Отменить вход</button></div>}
         </div>}
         {step === 1 && <details>
+          <summary><Icon name="key" />Быстрый вход по Cloudflare API-токену (2 клика, без Wrangler)</summary>
+          <div className="inside" data-desktop="">
+            <p className="muted">
+              Удобная альтернатива OAuth: нажмите кнопку ниже — откроется страница Cloudflare с уже выбранными правами. Создайте токен и вставьте сюда (можно вставлять целиком команду <span className="mono">curl ... Bearer</span> — токен извлечётся автоматически).
+            </p>
+            <div className="row-wrap">
+              <button disabled={pending} onClick={() => void handleOpenCfTokenPage()}>
+                Создать токен с нужными правами <Icon name="external" />
+              </button>
+            </div>
+            <label className="field">Cloudflare API Token
+              <input
+                type="password"
+                placeholder="Вставьте Cloudflare API Token…"
+                value={cfTokenInput}
+                disabled={pending}
+                onChange={(e) => setCfTokenInput(e.target.value)}
+              />
+            </label>
+            <div className="row-wrap">
+              <button
+                className="primary"
+                disabled={pending || !cfTokenInput.trim()}
+                aria-busy={busy}
+                onClick={() => void handleCfLoginWithToken()}
+              >
+                Подключить по API-токену <Icon name="arrow" />
+              </button>
+            </div>
+          </div>
+        </details>}
+        {step === 1 && <details>
           <summary><Icon name="help" />Помощь со входом</summary>
           <div className="inside" data-desktop="">
             <p>Если основной браузер не открывает Cloudflare или проверка капчи не проходит, попробуйте изолированный {browserName} с прокси.</p>
@@ -1582,12 +1793,20 @@ export default function App() {
                   К мастеру
                 </button>
                 <button
+                  className={`ds-btn ${finalTab === 'all' ? 'ds-btn-primary' : ''}`}
+                  disabled={busy}
+                  onClick={() => setFinalTab(finalTab === 'all' ? 'main' : 'all')}
+                >
+                  <Layers size={14} />
+                  Общий VPN
+                </button>
+                <button
                   className={`ds-btn ${finalTab === 'settings' ? 'ds-btn-primary' : ''}`}
                   disabled={busy}
-                  onClick={() => setFinalTab(finalTab === 'main' ? 'settings' : 'main')}
+                  onClick={() => setFinalTab(finalTab === 'settings' ? 'main' : 'settings')}
                 >
-                  {finalTab === 'main' ? <SlidersHorizontal size={14} /> : <ArrowLeft size={14} />}
-                  {finalTab === 'main' ? 'Настройки и IP' : 'К подключению'}
+                  {finalTab === 'settings' ? <ArrowLeft size={14} /> : <SlidersHorizontal size={14} />}
+                  {finalTab === 'settings' ? 'К подключению' : 'Настройки и IP'}
                 </button>
               </div>
             </header>
@@ -1607,6 +1826,9 @@ export default function App() {
                     nodes={state?.nodes || []}
                     selectedNodeTag={state?.selectedNodeTag || 'auto'}
                     nodeDelays={nodeDelays}
+                    publicIp={publicIp}
+                    checkingPublicIp={checkingPublicIp}
+                    onCheckPublicIp={() => void handleCheckPublicIp()}
                     onSelectNode={(tag) => void handleSelectNode(tag)}
                     onChangeMode={(mode) => void handleSecuritySetting({ connectionMode: mode })}
                     onRelaunchElevated={() => void handleRelaunchElevated()}
@@ -1707,6 +1929,21 @@ export default function App() {
                   </div>
                 </details>
               </motion.div>
+            ) : finalTab === 'all' ? (
+              <AllVpnTab
+                profiles={detailedProfiles}
+                loading={loadingDetailedProfiles}
+                status={status}
+                busy={busy}
+                copiedKey={copiedKey}
+                onRefresh={() => void refreshDetailedProfiles()}
+                onStartCombined={() => void handleStartCombinedVpn()}
+                onStopVpn={() => void handleToggleMyVpn()}
+                onCopyCombinedSub={() => void handleCopyCombinedSub()}
+                onSwitchProfile={(id) => void changeProfile(id)}
+                onAddProfile={() => void changeProfile()}
+                onCopyText={(key, val) => void copy(key, val)}
+              />
             ) : (
               <motion.div
                 key="final-settings"
@@ -1739,6 +1976,9 @@ export default function App() {
                 scanSkipped={scanSkipped}
                 directDomainsText={directDomainsText}
                 directAppsText={directAppsText}
+                chainProxyDraft={chainProxyDraft}
+                configPreview={configPreview}
+                loadingConfigPreview={loadingConfigPreview}
                 downloadingUpdate={downloadingUpdate}
                 upgradingBpb={upgradingBpb}
                 elevated={isElevated}
@@ -1755,6 +1995,8 @@ export default function App() {
                     });
                 }}
                 onSecuritySetting={(patch) => void handleSecuritySetting(patch)}
+                onSetChainProxyDraft={setChainProxyDraft}
+                onLoadConfigPreview={() => void handleLoadConfigPreview()}
                 onSetConfirmRotate={setConfirmRotate}
                 onRotateKeys={() => void handleRotateKeys()}
                 onSetPortablePass={setPortablePass}
@@ -1772,6 +2014,7 @@ export default function App() {
                 onSetDirectAppsText={setDirectAppsText}
                 onRunNodePing={() => void handleRunDiagnostics(false)}
                 onRedeployWithIps={() => void handleRedeployWithIps()}
+                onLoadAllCountries={() => void handleLoadAllCountries()}
                 onSetNewIp={(val) => {
                   setNewIp(val);
                   setIpError(false);

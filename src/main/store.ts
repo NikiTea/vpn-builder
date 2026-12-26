@@ -2,15 +2,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
-import type { BuilderState, ProfileSummary } from '../shared/types';
+import type { BuilderState, ProfileOverviewItem, ProfileSummary } from '../shared/types';
 import { decryptPortableBackup, encryptPortableBackup } from './cryptoBackup';
 
 export const DEFAULT_GCORE_NODES: Array<[string, string]> = [
-  ['185.158.211.186', '1. Gcore PL (185.158)'],
-  ['185.48.136.150', '2. Gcore PL (185.48)'],
-  ['130.193.165.50', '3. Gcore BG (130.193)'],
-  ['92.223.84.253', '4. Gcore NL (92.223)'],
-  ['212.47.156.36', '5. Gcore FI (212.47)'],
+  ['92.223.84.84', '🇳🇱 Нидерланды (Амстердам)'],
+  ['93.123.17.183', '🇳🇱 Нидерланды 2 (Амстердам)'],
+  ['92.223.40.17', '🇩🇪 Германия (Франкфурт)'],
+  ['92.223.124.32', '🇩🇪 Германия 2 (Франкфурт)'],
+  ['217.195.193.13', '🇩🇪 Германия (Мюнхен)'],
+  ['85.234.77.12', '🇬🇧 Великобритания (Манчестер)'],
+  ['185.158.211.186', '🇵🇱 Польша (Варшава)'],
+  ['185.48.136.150', '🇵🇱 Польша 2 (Варшава)'],
+  ['82.158.113.5', '🇫🇷 Франция (Марсель)'],
+  ['109.61.122.6', '🇮🇹 Италия (Рим)'],
+  ['92.223.118.11', '🇺🇸 США (Вирджиния)'],
+  ['85.234.75.17', '🇺🇸 США (Чикаго)'],
+  ['92.223.107.152', '🇺🇸 США (Майами)'],
+  ['202.78.171.11', '🇺🇸 США (Лос-Анджелес)'],
+  ['92.223.116.244', '🇸🇬 Сингапур'],
+  ['31.184.207.9', '🇯🇵 Япония (Осака)'],
+  ['95.85.92.7', '🇧🇷 Бразилия (Рио)'],
 ];
 
 function randomChars(charset: string, length: number): string {
@@ -82,6 +94,73 @@ export async function listProfiles(): Promise<ProfileSummary[]> {
   }
   return out;
 }
+
+export async function listProfilesDetailed(): Promise<ProfileOverviewItem[]> {
+  const index = readProfileIndex();
+  const out: ProfileOverviewItem[] = [];
+  for (let i = 0; i < index.ids.length; i++) {
+    const id = index.ids[i];
+    try {
+      const decoded = await decodeState(readDiskState(getStatePath(id)));
+      const raw = decoded.data as Partial<BuilderState> | null;
+      const gcoreDomain = typeof raw?.gcoreDomain === 'string' ? raw.gcoreDomain.trim() : '';
+      const securePath = typeof raw?.securePath === 'string' ? raw.securePath.trim() : '';
+      const mainDomain = typeof raw?.mainDomain === 'string' ? raw.mainDomain.trim() : '';
+      const nodesCount = Array.isArray(raw?.nodes) ? raw.nodes.length : 0;
+      const ready = Boolean(mainDomain && gcoreDomain && securePath && !raw?.pendingGcoreDomain && nodesCount > 0);
+      out.push({
+        id,
+        label: raw?.accEmail || `VPN ${i + 1}`,
+        accEmail: raw?.accEmail,
+        projectName: raw?.projectName,
+        gcoreDomain: gcoreDomain || undefined,
+        mainDomain: mainDomain || undefined,
+        nodesCount,
+        ready,
+        active: id === index.activeId,
+        subscriptionUrl: ready ? `https://${gcoreDomain}/${securePath}/gcore` : undefined,
+      });
+    } catch {
+      out.push({
+        id,
+        label: `VPN ${i + 1} (недоступен)`,
+        nodesCount: 0,
+        ready: false,
+        active: id === index.activeId,
+      });
+    }
+  }
+  return out;
+}
+
+export async function loadAllReadyProfiles(): Promise<Array<{ id: string; label: string; state: BuilderState }>> {
+  const index = readProfileIndex();
+  const out: Array<{ id: string; label: string; state: BuilderState }> = [];
+  for (let i = 0; i < index.ids.length; i++) {
+    const id = index.ids[i];
+    try {
+      const filePath = getStatePath(id);
+      if (!fs.existsSync(filePath)) continue;
+      const decoded = await decodeState(readDiskState(filePath));
+      if (!decoded.data || typeof decoded.data !== 'object' || Array.isArray(decoded.data)) continue;
+      const { state } = normalizeBuilderState(decoded.data as Record<string, unknown>);
+      const ready = Boolean(
+        state.mainDomain &&
+        state.gcoreDomain?.trim() &&
+        state.securePath &&
+        !state.pendingGcoreDomain &&
+        Array.isArray(state.nodes) &&
+        state.nodes.length > 0
+      );
+      if (ready) {
+        out.push({ id, label: state.accEmail || `VPN ${i + 1}`, state });
+      }
+    } catch {
+      // Skip unreadable profile
+    }
+  }
+  return out;
+}
 export async function activateProfile(id: string): Promise<void> {
   const index = readProfileIndex();
   if (!index.ids.includes(id)) throw new Error('Профиль не найден.');
@@ -131,6 +210,7 @@ export function createInitialState(): BuilderState {
     minimizeToTray: true,
     autoStart: false,
     directApps: [],
+    appsSplitMode: 'exclude',
     autoFailoverIp: true,
     autoFailoverProfile: false,
     killSwitch: false,
@@ -200,6 +280,8 @@ const OPTIONAL_STRING_FIELDS = [
   'accEmail',
   'accId',
   'selectedNodeTag',
+  'chainProxyUrl',
+  'cfApiToken',
 ] as const;
 
 const ALLOWED_STATE_KEYS = new Set<string>([
@@ -226,6 +308,7 @@ const ALLOWED_STATE_KEYS = new Set<string>([
   'minimizeToTray',
   'autoStart',
   'directApps',
+  'appsSplitMode',
   'autoFailoverIp',
   'autoFailoverProfile',
   'killSwitch',
@@ -241,6 +324,7 @@ const VALID_DNS_UPSTREAMS = new Set(['cloudflare', 'quad9', 'adguard']);
 const VALID_UTLS_FINGERPRINTS = new Set(['chrome', 'firefox', 'safari', 'randomized']);
 const VALID_TLS_FRAGMENTS = new Set(['off', 'fragment', 'record']);
 const VALID_SPLIT_MODES = new Set(['all', 'foreign']);
+const VALID_APPS_SPLIT_MODES = new Set(['exclude', 'include']);
 const VALID_CONNECTION_MODES = new Set(['proxy', 'tun']);
 const VALID_LANGUAGES = new Set(['auto', 'ru', 'en']);
 const VALID_THEMES = new Set(['dark', 'light', 'system']);
@@ -369,6 +453,10 @@ function normalizeBuilderState(
   const normalizedDirectApps = normalizeDirectApps(rawDirectApps);
   if (!Array.isArray(rawDirectApps) || normalizedDirectApps.length !== rawDirectApps.length) migrated = true;
 
+  const rawAppsSplit = hasOwn(raw, 'appsSplitMode') ? raw.appsSplitMode : undefined;
+  const validAppsSplit = typeof rawAppsSplit === 'string' && VALID_APPS_SPLIT_MODES.has(rawAppsSplit);
+  if (!validAppsSplit) migrated = true;
+
   const rawLanguage = hasOwn(raw, 'language') ? raw.language : undefined;
   const validLanguage = typeof rawLanguage === 'string' && VALID_LANGUAGES.has(rawLanguage);
   if (!validLanguage) migrated = true;
@@ -404,6 +492,7 @@ function normalizeBuilderState(
     minimizeToTray: pickBoolean('minimizeToTray'),
     autoStart: pickBoolean('autoStart'),
     directApps: Array.isArray(rawDirectApps) ? normalizedDirectApps : initial.directApps,
+    appsSplitMode: validAppsSplit ? (rawAppsSplit as BuilderState['appsSplitMode']) : initial.appsSplitMode,
     autoFailoverIp: pickBoolean('autoFailoverIp'),
     autoFailoverProfile: pickBoolean('autoFailoverProfile'),
     killSwitch: pickBoolean('killSwitch'),

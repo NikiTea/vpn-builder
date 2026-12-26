@@ -220,6 +220,107 @@ export function probeGcoreIp(
   });
 }
 
+export function probeGcoreIpReal(
+  ip: string,
+  name: string,
+  sniHost: string,
+  requestPath = '/',
+  timeoutMs = 5000
+): Promise<GcoreNodeTestResult> {
+  const cleanIp = typeof ip === 'string' ? ip.trim() : '';
+  const cleanSni = normalizeAndValidatePublicHostname(sniHost);
+  if (net.isIP(cleanIp) === 0 || isPrivateOrReservedIp(cleanIp)) {
+    return Promise.resolve({
+      ip: cleanIp,
+      name,
+      ok: false,
+      latencyMs: null,
+      error: 'Недопустимый или локальный IP-адрес',
+    });
+  }
+  if (!cleanSni) {
+    return Promise.resolve({
+      ip: cleanIp,
+      name,
+      ok: false,
+      latencyMs: null,
+      error: 'Недопустимый SNI-домен',
+    });
+  }
+
+  return new Promise((resolve) => {
+    const start = Date.now();
+    let settled = false;
+    let buf = '';
+    const finish = (res: GcoreNodeTestResult) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    const socket = tls.connect(
+      {
+        host: cleanIp,
+        port: 443,
+        servername: cleanSni,
+        rejectUnauthorized: true,
+        checkServerIdentity: (_host, cert) => tls.checkServerIdentity(cleanSni, cert),
+        timeout: timeoutMs,
+      },
+      () => {
+        const safePath = requestPath.startsWith('/') ? requestPath : `/${requestPath}`;
+        socket.write(
+          `GET ${safePath} HTTP/1.1\r\nHost: ${cleanSni}\r\nUser-Agent: VPN-Builder-Scanner\r\nConnection: close\r\n\r\n`
+        );
+      }
+    );
+
+    socket.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      buf += chunk.toString('latin1');
+      const nl = buf.indexOf('\r\n');
+      if (nl !== -1 || buf.length > 256) {
+        const statusLine = nl !== -1 ? buf.slice(0, nl) : buf;
+        const m = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
+        const httpStatus = m ? Number(m[1]) : 0;
+        const latencyMs = Date.now() - start;
+        socket.destroy();
+        if (!httpStatus) {
+          finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Некорректный HTTP-ответ' });
+          return;
+        }
+        if (httpStatus === 403 || httpStatus === 502 || httpStatus === 503 || httpStatus >= 520) {
+          finish({
+            ip: cleanIp,
+            name,
+            ok: false,
+            latencyMs: null,
+            httpStatus,
+            error: httpStatus === 503 ? 'HTTP 503 (Vhost/WAAP)' : `HTTP ${httpStatus}`,
+          });
+          return;
+        }
+        finish({ ip: cleanIp, name, ok: true, latencyMs, httpStatus });
+      }
+    });
+
+    socket.on('error', (err) => {
+      socket.destroy();
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: err.message });
+    });
+
+    socket.on('close', () => {
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Соединение закрыто' });
+    });
+
+    socket.on('timeout', () => {
+      socket.destroy();
+      finish({ ip: cleanIp, name, ok: false, latencyMs: null, error: 'Таймаут' });
+    });
+  });
+}
+
 export async function probeGcoreNodes(
   nodes: Array<[string, string]>,
   sniHost: string

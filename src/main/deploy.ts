@@ -101,22 +101,25 @@ export function getRawWorkerPath(): string {
 
 export async function ensureAccountInfo(
   bootstrapPort: number | null,
-  onLog: CfLogFn
+  onLog: CfLogFn,
+  explicitApiToken?: string
 ): Promise<{ accId: string; accEmail: string; token: string }> {
-  const token = readOAuthToken();
   const state = await loadState();
+  const apiToken = (explicitApiToken ?? state.cfApiToken)?.trim() || '';
+  const useExplicitToken = Boolean(apiToken);
+  const token = useExplicitToken ? apiToken : readOAuthToken();
 
   const accountsResp = await cfRequest<Array<{ id: string; name: string }>>(
     token,
     '/accounts',
-    { bootstrapPort }
+    { bootstrapPort, useExplicitToken }
   );
   const accounts = unwrapCf(accountsResp, 'GET /accounts');
   if (!Array.isArray(accounts) || accounts.length === 0) {
     throw new Error('Не найдено ни одного аккаунта Cloudflare.');
   }
   const selectedAccount = state.accId ? accounts.find((a) => a.id === state.accId) : accounts[0];
-  if (!selectedAccount) throw new Error('OAuth не имеет доступа к аккаунту этого VPN. Выберите правильный аккаунт или создайте новый профиль.');
+  if (!selectedAccount) throw new Error('Токен не имеет доступа к аккаунту этого VPN. Выберите правильный аккаунт или создайте новый профиль.');
   const accId = selectedAccount.id;
   if (accounts.length > 1) {
     onLog(
@@ -126,22 +129,24 @@ export async function ensureAccountInfo(
   }
 
   let accEmail = state.accEmail || '';
-  const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort });
+  const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort, useExplicitToken });
   if (userResp.ok && userResp.data?.success && userResp.data.result?.email) {
     accEmail = String(userResp.data.result.email).toLowerCase();
-  } else {
+  } else if (!useExplicitToken) {
     const whoami = await runWranglerCommand(['whoami'], bootstrapPort, app.getPath('userData'), onLog);
     const match = `${whoami.stdout}\n${whoami.stderr}`.match(
       /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
     );
     if (match) accEmail = match[0].toLowerCase();
+  } else {
+    accEmail = selectedAccount.name || `cf-${accId.slice(0, 8)}`;
   }
   accEmail = sanitizeCommentText(accEmail);
   if (!accEmail) {
     throw new Error('Не удалось определить email аккаунта Cloudflare.');
   }
 
-  await updateState({ accId, accEmail });
+  await updateState({ accId, accEmail, ...(explicitApiToken ? { cfApiToken: apiToken } : {}) });
   return { accId, accEmail, token };
 }
 
@@ -419,7 +424,7 @@ export { __gcoreSubWrapper as default };
       workDir,
       onLog,
       {
-        CLOUDFLARE_API_TOKEN: readOAuthToken(),
+        CLOUDFLARE_API_TOKEN: state.cfApiToken?.trim() || readOAuthToken(),
         CLOUDFLARE_ACCOUNT_ID: accId,
       }
     );

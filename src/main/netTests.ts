@@ -8,35 +8,37 @@ import type {
   GcoreNodeTestResult,
   LeakCheckItem,
   LeakTestReport,
+  PublicIpInfo,
   SpeedTestDirection,
   SpeedTestOptions,
   SpeedTestResult,
   SpeedTestSizeMb,
   TrafficStats,
 } from '../shared/types';
-import { isPrivateOrReservedIp, probeGcoreIp } from './gcoreTest';
+import { isPrivateOrReservedIp, probeGcoreIp, probeGcoreIpReal } from './gcoreTest';
 
 export const DEFAULT_CLEAN_IP_CANDIDATES: Array<[string, string]> = [
-  ['92.223.84.84', 'Gcore NL'],
-  ['185.158.211.186', 'Gcore PL'],
-  ['212.47.156.36', 'Gcore FI'],
-  ['130.193.165.50', 'Gcore BG'],
-  ['185.48.136.150', 'Gcore PL-2'],
-  ['92.223.84.250', 'Gcore EU-1'],
-  ['92.223.105.10', 'Gcore EU-2'],
-  ['92.223.66.10', 'Gcore EU-3'],
-  ['185.158.211.10', 'Gcore PL-3'],
-  ['185.48.136.10', 'Gcore PL-4'],
-  ['195.88.208.10', 'Gcore DE'],
-  ['104.16.132.229', 'Cloudflare 1'],
-  ['104.16.133.229', 'Cloudflare 2'],
-  ['104.17.1.1', 'Cloudflare 3'],
-  ['104.18.0.1', 'Cloudflare 4'],
-  ['104.19.0.1', 'Cloudflare 5'],
-  ['162.159.135.42', 'Cloudflare 6'],
-  ['172.64.150.1', 'Cloudflare 7'],
-  ['188.114.96.1', 'Cloudflare 8'],
-  ['188.114.97.1', 'Cloudflare 9'],
+  ['92.223.84.84', '🇳🇱 Нидерланды (Амстердам)'],
+  ['93.123.17.183', '🇳🇱 Нидерланды 2 (Амстердам)'],
+  ['92.223.40.17', '🇩🇪 Германия (Франкфурт)'],
+  ['92.223.124.32', '🇩🇪 Германия 2 (Франкфурт)'],
+  ['217.195.193.13', '🇩🇪 Германия (Мюнхен)'],
+  ['85.234.77.12', '🇬🇧 Великобритания (Манчестер)'],
+  ['185.158.211.186', '🇵🇱 Польша (Варшава)'],
+  ['185.48.136.150', '🇵🇱 Польша 2 (Варшава)'],
+  ['82.158.113.5', '🇫🇷 Франция (Марсель)'],
+  ['109.61.122.6', '🇮🇹 Италия (Рим)'],
+  ['92.223.118.11', '🇺🇸 США (Вирджиния)'],
+  ['85.234.75.17', '🇺🇸 США (Чикаго)'],
+  ['92.223.107.152', '🇺🇸 США (Майами)'],
+  ['185.101.136.25', '🇺🇸 США (Даллас)'],
+  ['92.38.159.11', '🇺🇸 США (Атланта)'],
+  ['202.78.171.11', '🇺🇸 США (Лос-Анджелес)'],
+  ['92.223.116.244', '🇸🇬 Сингапур'],
+  ['31.184.207.9', '🇯🇵 Япония (Осака)'],
+  ['95.85.92.7', '🇧🇷 Бразилия (Рио)'],
+  ['212.47.156.36', '🇦🇿 Азербайджан (Баку)'],
+  ['130.193.165.50', '🇮🇶 Ирак (Эрбиль)'],
 ];
 
 export const VALID_SPEED_SIZES: ReadonlySet<number> = new Set([1, 5, 10, 25]);
@@ -562,11 +564,108 @@ export async function runSpeedTest(
   }
 }
 
+export async function checkPublicIp(
+  proxyPort: number | null,
+  timeoutMs = 7000
+): Promise<PublicIpInfo> {
+  const viaProxy = typeof proxyPort === 'number' && proxyPort > 0;
+  const start = Date.now();
+  // Prefer ipinfo.io (not behind Cloudflare) so Cloudflare Workers/BPB show the real exit node location
+  try {
+    const res = await requestHttps({
+      url: 'https://ipinfo.io/json',
+      proxyPort: viaProxy ? proxyPort : null,
+      timeoutMs,
+      maxBodyBytes: 64 * 1024,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = JSON.parse(res.body) as {
+        ip?: string;
+        country?: string;
+        city?: string;
+        org?: string;
+      };
+      if (typeof parsed.ip === 'string' && parsed.ip) {
+        return {
+          ok: true,
+          ip: parsed.ip,
+          country: typeof parsed.city === 'string' && parsed.city ? parsed.city : undefined,
+          countryCode: typeof parsed.country === 'string' ? parsed.country.toUpperCase() : undefined,
+          isp: typeof parsed.org === 'string' ? parsed.org : undefined,
+          viaProxy,
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+  } catch {
+    // Fallback to ipwho.is below
+  }
+
+  try {
+    const res = await requestHttps({
+      url: 'https://ipwho.is/',
+      proxyPort: viaProxy ? proxyPort : null,
+      timeoutMs,
+      maxBodyBytes: 64 * 1024,
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = JSON.parse(res.body) as {
+        success?: boolean;
+        ip?: string;
+        country?: string;
+        country_code?: string;
+        connection?: { isp?: string; org?: string };
+      };
+      if (parsed.success !== false && typeof parsed.ip === 'string' && parsed.ip) {
+        return {
+          ok: true,
+          ip: parsed.ip,
+          country: typeof parsed.country === 'string' ? parsed.country : undefined,
+          countryCode: typeof parsed.country_code === 'string' ? parsed.country_code.toUpperCase() : undefined,
+          isp: parsed.connection?.isp || parsed.connection?.org || undefined,
+          viaProxy,
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+  } catch {
+    // Fallback to 1.1.1.1/cdn-cgi/trace below
+  }
+
+  try {
+    const traceRes = await requestHttps({
+      url: 'https://1.1.1.1/cdn-cgi/trace',
+      proxyPort: viaProxy ? proxyPort : null,
+      timeoutMs,
+      maxBodyBytes: 32 * 1024,
+    });
+    const trace = parseTraceResponse(traceRes.body);
+    if (trace.ip) {
+      return {
+        ok: true,
+        ip: trace.ip,
+        countryCode: trace.loc ? trace.loc.toUpperCase() : undefined,
+        isp: trace.colo ? `Cloudflare (${trace.colo})` : undefined,
+        viaProxy,
+        latencyMs: Date.now() - start,
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      viaProxy,
+      error: err instanceof Error ? err.message : 'Не удалось определить внешний IP.',
+    };
+  }
+  return { ok: false, viaProxy, error: 'Не удалось определить внешний IP.' };
+}
+
 export async function scanCleanIps(
   sniHost: string,
   customIps: string[] = [],
   maxCount = 30,
-  timeoutMs = 3000
+  timeoutMs = 3000,
+  opts?: { realHttpCheck?: boolean; requestPath?: string }
 ): Promise<CleanIpScanResult> {
   const { candidates, skippedPrivate } = collectScanCandidates(customIps, maxCount);
   if (candidates.length === 0) {
@@ -580,13 +679,17 @@ export async function scanCleanIps(
   const concurrency = 8;
   const results: GcoreNodeTestResult[] = new Array(candidates.length);
   let nextIdx = 0;
+  const useReal = Boolean(opts?.realHttpCheck);
+  const reqPath = opts?.requestPath || '/';
 
   const worker = async () => {
     while (true) {
       const idx = nextIdx++;
       if (idx >= candidates.length) break;
       const [ip, label] = candidates[idx];
-      results[idx] = await probeGcoreIp(ip, label, sniHost, timeoutMs);
+      results[idx] = useReal
+        ? await probeGcoreIpReal(ip, label, sniHost, reqPath, timeoutMs)
+        : await probeGcoreIp(ip, label, sniHost, timeoutMs);
     }
   };
 
