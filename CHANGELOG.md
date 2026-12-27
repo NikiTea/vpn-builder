@@ -1,6 +1,80 @@
 # Changelog
 
-## 1.2.2
+Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
+
+## [1.4.3](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.3) — 2026-12-27
+
+- Service-aware node testing for YouTube, Discord and AI (OpenAI and Anthropic API reachability), with selection of the fastest successful node in the current pool and service-aware fallback.
+- Five-stage connection diagnostics for DNS, Gcore TLS, BPB subscription, WebSocket upgrade and an HTTPS request through the tunnel.
+- Validated renewable subscriptions with a profile name and 12-hour update metadata for compatible clients; combined subscriptions are published to Cloudflare KV and must be republished after pool changes.
+- Authenticated local Clash API selects fallback nodes for new connections without restarting sing-box; display active node on the dashboard and tray, preserve manual selection priority.
+- Site-rule status and active-connections screen, including closing individual connections.
+- Keep health-check test fixtures running on Node 22.
+
+## [1.4.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.2) — 2026-12-26
+
+- Fix conflicting request agent settings for Cloudflare/Gcore APIs and diagnostics while using a selected proxy.
+- Fix failover self-lock and preserve Unified VPN when reconnecting or replacing a failed node; stop if no ready profiles remain.
+- Treat failed OS-firewall Kill Switch setup as a failed connection, roll back partial Windows rules, and use .NET SHA-256 in the elevated helper.
+- Gcore auto-setup can use the running personal proxy and cleans up created origin groups if CDN creation fails; Unified VPN can select a free port if the preferred one is occupied.
+- Leak Test now warns when the actual Quad9/AdGuard resolver cannot be determined; direct-IP leakage is a failure.
+- CI uses the macOS Intel runner to build the ARM64 package when native runner capacity delays releases.
+
+## [1.4.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.1) — 2026-12-26
+
+- Fail closed on missing or mismatched SHA-256 for app and BPB Worker updates.
+- Harden elevated TUN helper verification of the sing-box executable, temporary-directory permissions, authentication and socket buffer.
+- Improve Kill Switch rules on Windows (local IP/IPv6), macOS (active pf anchor) and Linux (DHCP/NDP).
+- Harden production CSP, reject development URL injection and validate IPC sender frames and elevated relaunch paths.
+- Redact proxy URLs, real IP and sensitive profile values in logs/UI/diagnostics.
+- Atomic state writes; preserve new security fields in backups; improve country lookup, Gcore request validation, TUN exclusions, proxy restoration and profile-switch safeguards.
+- Add ErrorBoundary, pause WebGL when hidden, improve light-theme contrast, verify gitleaks downloads and update dependencies.
+
+## [1.4.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.0) — 2026-12-26
+
+- Add Unified VPN for a shared pool of ready profiles while keeping account configuration isolated; combined subscription export.
+- Expand the supplied Gcore node list to 17 nodes across 10 countries at release time; automatic egress IP and country/provider check.
+- Add optional Cloudflare API-token sign-in alongside Wrangler OAuth.
+- Add inverse app split tunneling, manual DPI presets, HTTP+TLS Clean IP checks and optional chain proxy.
+- Redacted sing-box configuration viewer and protection against concurrent update downloads.
+
+## [1.3.4](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.4) — 2026-12-26
+
+- Close the running Windows app cleanly before update installation; installer attempts normal shutdown before forced termination.
+- Explicitly preserve AppData (profiles and OAuth state) across uninstall/update.
+- Retry update package and checksum downloads through an active local proxy on qualifying network/TLS errors.
+
+## [1.3.3](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.3) — 2026-12-25
+
+- Live Gcore server selection from My VPN with latency display.
+- Fix TUN interface naming on macOS and firewall interface rules on macOS/Linux.
+- Correct TLS server-name configuration for DoH in TUN mode.
+- Reuse the Windows elevated TUN helper across a session rather than prompting repeatedly.
+- Cache rule sets and improve TUN startup resilience; retry qualifying Gcore API errors through the active local proxy.
+
+## [1.3.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.2) — 2026-12-23
+
+- Add app update download/install with integrity verification; BPB update with backup and rollback, redacted diagnostic ZIP.
+- Add app-based split tunneling, Gcore IP failover and optional fallback to a ready profile.
+- Add an optional OS firewall Kill Switch; native notifications, tray status and configurable global shortcut.
+- Add RU/EN language selection with automatic detection and light/dark/system themes (individual setup labels may still be Russian).
+
+## [1.3.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.1) — 2026-12-23
+
+- Redesigned settings sidebar, compact console, custom selects, reduced-motion-aware transitions and new visual components.
+- Add contextual Cloudflare/Gcore, TLS and TUN error hints.
+- Improve isolation of Wrangler OAuth directories; adjust Gcore origin-group payload and error handling; refresh default node list and refine tunnel-stop thresholds.
+- Fix macOS test hang and CI timeouts.
+
+## [1.3.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.3.0) — 2026-12-23
+
+- Add DoH, TLS 1.3 and uTLS controls, TLS Fragment, configuration through stdin, portable password-encrypted backups and key rotation.
+- Migrate to async safeStorage with compatibility for existing encrypted state; extend secret redaction.
+- Add optional TUN, domain split tunneling, ad-block rule sets, leak and speed checks, live traffic monitor and Clean IP scanner.
+- Add system tray/autostart, scheduled and manual update checks; introduce release SBOM, checksums and provenance.
+- Repair Cloudflare/Wrangler deployment, SSRF validation, external browser routing and Telegram proxy/state handling.
+
+## [1.2.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.2.2) — 2026-12-21
 
 - Add My VPN dashboard (`MyVpn.tsx`) and connection diagnostics (`vpnDiagnostics.ts`) while preserving the dark graphite design.
 - Hardening & security fixes:
@@ -15,7 +89,7 @@
   - Build scripts (`fetch-singbox.mjs`, `fetch-worker.mjs`): pass archive paths via env variables with PowerShell `-LiteralPath` (zero string interpolation).
 - Add hardening and stress test suites (`tests/hardening.test.cjs`, `tests/stress.test.cjs`) — 36 automated unit/regression/stress tests total.
 
-## 1.2.1
+## [1.2.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.2.1) — 2026-12-17
 
 - Add local VPN profile creation and switching, preserving legacy configuration.
 - Isolate profile state, Wrangler OAuth directories and browser profiles.
@@ -36,4 +110,22 @@
 - Fix Gcore API reporting success on failed resource update; serialize BPB deploys; keep subscription test timeout active through response body.
 - CI workflow, Dependabot, expanded regression tests, English overview, security and roadmap docs.
 
-Not included: OS-wide kill switch/TUN, general app-based split tunneling, automatic BPB upgrade/rollback, signed installers, portable password-encrypted backups, multiple independent profiles, full UI translation, tray, light theme, bandwidth test. See ROADMAP.md.
+Not included in this development candidate (later versions added some of these): OS-wide kill switch/TUN, general app-based split tunneling, automatic BPB upgrade/rollback, signed installers, portable password-encrypted backups, multiple independent profiles, full UI translation, tray, light theme, bandwidth test. See ROADMAP.md.
+
+
+## [1.1.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.1.2) — 2026-12-16
+
+- Refresh setup UI, fix Windows process detection, and add ZIP distribution ([release commit](https://github.com/NikiTea/vpn-builder/commit/d138bbf896760c8a31706bb55882683fc54625db)).
+
+## [1.1.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.1.1) — 2026-12-16
+
+- Harden sing-box process lifecycle, system proxy recovery and state backup, and polish UI ([release commit](https://github.com/NikiTea/vpn-builder/commit/590a654f8161647e6cd7f97742df25cfdfc5076e)).
+
+## [1.1.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.1.0) — 2026-12-15
+
+- Introduce Linux runtime support and AppImage/deb/rpm/pacman/tar.gz packages; parallelize x64 and ARM64 builds and avoid duplicate CI runs ([changes](https://github.com/NikiTea/vpn-builder/compare/v1.0.0...v1.1.0)).
+
+## [1.0.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.0.0) — 2026-12-15
+
+- Initial Electron desktop app for Windows and macOS: Cloudflare authentication and deployment, Gcore setup guidance and isolated browser.
+- Polish setup guides and packaging; remove the DigitalPlat setup step and improve component-download handling ([tag history](https://github.com/NikiTea/vpn-builder/commits/v1.0.0)).

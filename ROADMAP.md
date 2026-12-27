@@ -1,6 +1,6 @@
 # Roadmap
 
-## Implemented (up to v1.3.2)
+## Implemented (up to v1.4.3)
 
 - [x] Resume wizard and pending Gcore deployment
 - [x] Local state encryption with async Electron `safeStorage` where available
@@ -17,15 +17,26 @@
 - [x] One-click BPB Worker upgrade with automatic backup & rollback (`bpbUpdate.ts`)
 - [x] Redacted diagnostic bundle ZIP export (`diagnostics.ts`)
 - [x] System tray with live status/IP/traffic tooltip, global toggle hotkey (`CommandOrControl+Shift+V`) and native OS notifications
-- [x] RU/EN interface language with device auto-detection (`auto`/`ru`/`en`) and light/dark/system themes
+- [x] RU/EN language settings (some setup screens remain in Russian) with device auto-detection (`auto`/`ru`/`en`) and light/dark/system themes
 - [x] Sandboxed renderer, strict IPC validation, CSP hardening, log redaction
 - [x] Pinned component versions and SHA-256 download digest verification
 - [x] Cross-platform CI builds (Windows, macOS, Linux) and GitHub Releases
+
+- [x] Persistent elevated TUN helper on Windows, macOS TUN/DNS fixes (1.3.3)
+- [x] Unified VPN pool across ready profiles, token sign-in, inverse app split tunneling, manual DPI presets, chain proxy and egress IP check (1.4.0)
+- [x] Mandatory app/worker update SHA-256, hardened elevated helper, state and firewall handling (1.4.1–1.4.2)
+- [x] Service-specific node selection for YouTube, Discord and AI API reachability, staged diagnostics, renewable subscriptions in KV and live selection for new connections via local Clash API (1.4.3)
+- [x] Site-rule status and connections screen (1.4.3)
 
 ## Remaining / Optional
 
 - [ ] Code signing / notarization — skipped because OV/EV and Apple Developer ID certificates are paid (free OSS option: SignPath Foundation)
 - [ ] Wrangler OAuth vault integration inside `safeStorage`
 - [ ] Selecting among multiple Cloudflare accounts within a single OAuth login
-- [ ] External subscription export presets (v2rayNG / Shadowrocket / Happ / Clash Meta)
+- [ ] Additional, separately validated client-specific subscription formats/presets beyond existing compatible QR and URL export
 - [ ] Live end-to-end OS integration tests across Windows WFP, macOS pf and Linux nftables
+
+- [ ] Complete translation of remaining Russian labels and broader real-device validation.
+- [ ] Evaluate design proposals for LAN gateway, adaptive TLS recovery and routing packages; they are not shipped promises. See [design proposal](docs/connection-architecture.md).
+
+Provider eligibility, account permissions and quotas must be checked before using live deployments. This roadmap is not a guarantee of implementation dates or service availability.
