@@ -9,7 +9,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/NikiTea/vpn-builder/releases/download/v1.4.3/VPN-Builder-Portable-1.4.3.exe#/VPN-Builder.exe",
-            "hash": "72add239899cea0c8913137940dbc93b5c368d89cfef271c08e2c2ac595243e0"
+            "hash": "96a8486a82238de4244584ee0e2a1b7e4e2fa00c1025144b84745bae6baa890c"
         }
     },
     "shortcuts": [
