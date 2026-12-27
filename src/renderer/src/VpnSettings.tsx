@@ -69,6 +69,8 @@ export interface VpnSettingsProps {
   configPreview?: string | null;
   loadingConfigPreview?: boolean;
   downloadingUpdate?: boolean;
+  updateMessage?: string;
+  onHideUpdate?: () => void;
   upgradingBpb?: boolean;
   elevated?: boolean;
   onCopy: (key: string, value: string) => void;
@@ -194,6 +196,8 @@ export function VpnSettings(props: VpnSettingsProps) {
     configPreview = null,
     loadingConfigPreview = false,
     downloadingUpdate = false,
+    updateMessage,
+    onHideUpdate,
     upgradingBpb = false,
     elevated = true,
     onCopy,
@@ -1174,8 +1178,14 @@ export function VpnSettings(props: VpnSettingsProps) {
                     {downloadingUpdate ? tr.downloading : tr.installUpdate}
                   </button>
                 )}
+                {updateInfo?.updateAvailable && (
+                  <button className="ds-btn" onClick={onHideUpdate}>{locale === 'en' ? 'Hide update' : 'Скрыть обновление'}</button>
+                )}
               </div>
             </div>
+            {updateInfo?.updateAvailable && updateMessage && (
+              <p role="status" className="ds-note" style={{ overflowWrap: 'anywhere' }}>{updateMessage}</p>
+            )}
 
             <div className="ds-form-grid">
               <div className="ds-field">

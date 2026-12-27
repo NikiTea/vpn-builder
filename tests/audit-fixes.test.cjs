@@ -767,3 +767,24 @@ test('audit fix #11: Combined VPN reconnect stops immediately when no ready prof
   h.appEmitter.emit('before-quit', { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 10));
 });
+
+test('repeated DNS tunnel failures disconnect the personal proxy and retain the reason', async t => {
+  const h = createIndexHarness({ profiles: { p1: {
+    label: 'primary', projectName: 'project', vlUUID: '11111111-2222-4333-8444-555555555555',
+    trPass: 'pass', securePath: 'path', mainDomain: 'example.pages.dev', gcoreDomain: 'example.gcorecdn.com',
+    nodes: [['92.223.84.84', 'NL']], connectionMode: 'proxy', autoFailoverIp: false, autoFailoverProfile: false,
+  } } });
+  t.after(() => h.appEmitter.emit('before-quit', { preventDefault() {} }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const event = h.getEvent();
+  await h.handlers.get('app:init')(event);
+  assert.equal((await h.handlers.get('myvpn:start')(event)).ok, true);
+  for (let i = 0; i < 6; i++) {
+    h.emitLog('[personal] dns: exchange failed for example.org. IN A: http2: client connection force closed via ClientConn.Close', 'error');
+  }
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const status = h.statusEvents.at(-1);
+  assert.equal(status.myVpnRunning, false);
+  assert.match(status.lastError, /DNS/);
+  assert.ok(h.calls.sysDisable > 0);
+});

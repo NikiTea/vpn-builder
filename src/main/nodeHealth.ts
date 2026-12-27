@@ -352,7 +352,7 @@ export class NodeHealth {
         this.options.publish();
         const retry = this.phase === 'unavailable' && this.options.canFailover() &&
           (this.mode === 'auto' || this.mode === 'priority') &&
-          this.retryCount < Math.min(this.pool.nodes.length - 2, 4);
+          this.retryCount < this.pool.nodes.length - 2;
         if (retry) this.retryCount++;
         this.schedule(retry ? 300 : this.options.busy() ? ACTIVE_INTERVAL : IDLE_INTERVAL);
       }

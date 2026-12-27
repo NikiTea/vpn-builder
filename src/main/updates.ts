@@ -406,6 +406,7 @@ function fetchHttpsViaProxy(
           resp.on('error', (err) => finish(err));
         }
       );
+      req.setTimeout(timeoutMs, () => finish(new Error('Таймаут скачивания обновления через прокси.')));
       req.on('error', (err) => finish(err));
       req.end();
     });
@@ -551,7 +552,7 @@ export async function checkForUpdates(options: CheckUpdatesOptions = {}): Promis
 }
 
 const MAX_UPDATE_BYTES = 450 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 180_000;
+const DOWNLOAD_TIMEOUT_MS = 30_000;
 
 function isValidProxyPort(port: number | null | undefined): port is number {
   return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
@@ -568,7 +569,8 @@ function pipeBinaryResponse(
   res: http.IncomingMessage,
   destPath: string,
   onAbort: () => void,
-  finish: (err: Error | null, value?: { status: number; location?: string; sha256?: string }) => void
+  finish: (err: Error | null, value?: { status: number; location?: string; sha256?: string }) => void,
+  progress?: (bytes: number) => void
 ): () => void {
   const status = res.statusCode ?? 0;
   if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
@@ -610,6 +612,7 @@ function pipeBinaryResponse(
       finish(new Error('Файл обновления превышает допустимый размер (450 МБ).'));
       return;
     }
+    progress?.(total);
     hash.update(chunk);
     if (out && !out.write(chunk)) {
       res.pause();
@@ -643,7 +646,8 @@ function pipeBinaryResponse(
 function downloadBinaryOnce(
   urlStr: string,
   destPath: string,
-  timeoutMs: number
+  timeoutMs: number,
+  progress?: (bytes: number) => void
 ): Promise<{ status: number; location?: string; sha256?: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
@@ -678,9 +682,12 @@ function downloadBinaryOnce(
           res.resume();
           return;
         }
-        closeOut = pipeBinaryResponse(res, destPath, () => req.destroy(), finish);
+        clearTimeout(headerTimer);
+        closeOut = pipeBinaryResponse(res, destPath, () => req.destroy(), finish, progress);
       }
     );
+    const headerTimer = setTimeout(() => req.destroy(new Error('Сервер обновлений не ответил за 15 секунд.')), 15_000);
+    req.once('error', () => clearTimeout(headerTimer));
     req.setTimeout(timeoutMs, () => {
       req.destroy(new Error('Таймаут скачивания обновления.'));
     });
@@ -693,7 +700,8 @@ function downloadBinaryViaProxy(
   urlStr: string,
   proxyPort: number,
   destPath: string,
-  timeoutMs: number
+  timeoutMs: number,
+  progress?: (bytes: number) => void
 ): Promise<{ status: number; location?: string; sha256?: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
@@ -772,9 +780,11 @@ function downloadBinaryViaProxy(
             resp.resume();
             return;
           }
-          closeOut = pipeBinaryResponse(resp, destPath, cleanup, finish);
+          clearTimeout(timer);
+          closeOut = pipeBinaryResponse(resp, destPath, cleanup, finish, progress);
         }
       );
+      req.setTimeout(timeoutMs, () => finish(new Error('Таймаут скачивания обновления через прокси.')));
       req.on('error', (err) => finish(err));
       req.end();
     });
@@ -787,7 +797,8 @@ export async function downloadAndVerifyUpdate(
   destDir: string,
   maxRedirects = 5,
   proxyPort?: number | null,
-  requireSha256 = true
+  requireSha256 = true,
+  report?: (message: string) => void
 ): Promise<UpdateDownloadResult> {
   if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url)) {
     return { ok: false, error: 'Недопустимый URL файла обновления.' };
@@ -814,6 +825,12 @@ export async function downloadAndVerifyUpdate(
     let downloadedHash = '';
     let gotFile = false;
     let preferProxy = false;
+    let lastReport = 0;
+    const progress = (bytes: number) => {
+      if (Date.now() - lastReport < 1500) return;
+      lastReport = Date.now();
+      report?.(`Обновление · Получено ${(bytes / 1048576).toFixed(1)} МБ`);
+    };
     for (let i = 0; i <= maxRedirects; i++) {
       if (!isAllowedGithubUrl(current)) {
         return { ok: false, error: 'Запрещённый адрес перенаправления при скачивании.' };
@@ -821,32 +838,34 @@ export async function downloadAndVerifyUpdate(
       let res: { status: number; location?: string; sha256?: string };
       if (preferProxy && isValidProxyPort(proxyPort)) {
         try {
-          res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+          res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
         } catch (proxyErr) {
           if (isTransientDownloadError(proxyErr)) {
-            res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+            res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
           } else {
             throw proxyErr;
           }
         }
       } else {
         try {
-          res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+          report?.('Обновление · Подключение к ' + new URL(current).hostname);
+          res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
         } catch (directErr) {
           if (isValidProxyPort(proxyPort)) {
+            report?.('Обновление · Прямое подключение не удалось. Пробуем через прокси.');
             preferProxy = true;
             try {
-              res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+              res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
             } catch (proxyErr) {
               if (isTransientDownloadError(proxyErr)) {
-                res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS);
+                res = await downloadBinaryViaProxy(current, proxyPort, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
               } else {
                 throw proxyErr;
               }
             }
           } else if (isTransientDownloadError(directErr)) {
             await new Promise((r) => setTimeout(r, 800));
-            res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS);
+            res = await downloadBinaryOnce(current, tmpPath, DOWNLOAD_TIMEOUT_MS, progress);
           } else {
             throw directErr;
           }

@@ -193,8 +193,35 @@ export default function App() {
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [portablePass, setPortablePass] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [noticeVersion, setNoticeVersion] = useState('');
+  const [hiddenUpdate, setHiddenUpdate] = useState(() => localStorage.getItem('vpn.hiddenUpdate') || '');
+  const firstScreen = React.useRef<string | null>(null);
+  const leftFirstScreen = React.useRef(false);
+  useEffect(() => {
+    if (initializing) return;
+    const screen = step + '/' + finalTab;
+    firstScreen.current ??= screen;
+    if (firstScreen.current !== screen) leftFirstScreen.current = true;
+    if (leftFirstScreen.current) {
+      setNoticeVersion('');
+      return;
+    }
+    const version = updateInfo?.latestVersion;
+    if (version && updateInfo.updateAvailable && updateInfo.severity === 'critical' &&
+        hiddenUpdate !== version && localStorage.getItem('vpn.seenCriticalUpdate') !== version) {
+      localStorage.setItem('vpn.seenCriticalUpdate', version);
+      setNoticeVersion(version);
+    }
+  }, [initializing, step, finalTab, updateInfo, hiddenUpdate]);
+  const hideUpdate = () => {
+    const version = updateInfo?.latestVersion;
+    if (!version) return;
+    setHiddenUpdate(version);
+    localStorage.setItem('vpn.hiddenUpdate', version);
+    setNoticeVersion('');
+  };
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState('');
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [upgradingBpb, setUpgradingBpb] = useState(false);
   const [leakReport, setLeakReport] = useState<LeakTestReport | null>(null);
@@ -303,6 +330,7 @@ export default function App() {
     if (!window.vpnApi) return;
     let cancelled = false;
     const unsubLog = window.vpnApi.onLog((ev) => {
+      if (ev.source === 'app' && ev.message.startsWith('Обновление · ')) setUpdateMessage(ev.message);
       const id = logIdRef.current++;
       setLogs((prev) => [...prev.slice(-150), { ...ev, id }]);
     });
@@ -320,7 +348,6 @@ export default function App() {
     const unsubUpdate = window.vpnApi.onUpdateAvailable?.((info) => {
       if (info?.updateAvailable) {
         setUpdateInfo(info);
-        setUpdateDismissed(false);
       }
     });
 
@@ -1243,19 +1270,23 @@ export default function App() {
 
   const handleDownloadUpdate = async () => {
     if (downloadingUpdate) return;
+    setUpdateMessage('Запрашиваем файл обновления…');
     setDownloadingUpdate(true);
     try {
       const res = await window.vpnApi.downloadUpdate();
       if (res.ok) {
+        setUpdateMessage('Обновление скачано.');
         toast.success(
           res.sha256Verified
             ? 'Обновление скачано и проверено (SHA-256)'
             : 'Обновление скачано'
         );
       } else {
+        setUpdateMessage(res.error || 'Не удалось скачать обновление.');
         setBanner({ type: 'err', text: res.error || 'Не удалось скачать обновление.' });
       }
     } catch (error) {
+      setUpdateMessage(String(error));
       setBanner({ type: 'err', text: String(error) });
     } finally {
       setDownloadingUpdate(false);
@@ -1319,7 +1350,8 @@ export default function App() {
     try {
       const info = await window.vpnApi.checkUpdates();
       setUpdateInfo(info);
-      setUpdateDismissed(false);
+      setHiddenUpdate('');
+      localStorage.removeItem('vpn.hiddenUpdate');
       if (!info.ok) {
         setBanner({ type: 'warn', text: info.error || 'Не удалось проверить обновления.' });
       } else if (!info.updateAvailable) {
@@ -1547,8 +1579,7 @@ export default function App() {
             </button>
           </React.Fragment>)}
         </nav>}
-        <AnimatePresence initial={false}>
-        {updateInfo?.updateAvailable && !updateDismissed && (
+        {updateInfo?.updateAvailable && updateInfo.severity === 'critical' && noticeVersion === updateInfo.latestVersion && (
           <motion.div
             key="update-banner"
             role="status"
@@ -1570,7 +1601,7 @@ export default function App() {
                 <strong>{updateInfo.title || `v${updateInfo.latestVersion}`}</strong>
                 <span className="muted">({updateInfo.currentVersion} → {updateInfo.latestVersion})</span>
               </div>
-              <button className="sm" aria-label="Скрыть уведомление об обновлении" onClick={() => setUpdateDismissed(true)}>×</button>
+              <button className="sm" aria-label="Скрыть уведомление об обновлении" onClick={hideUpdate}>×</button>
             </div>
             {updateInfo.changelog && (
               <pre className="update-changelog">{updateInfo.changelog}</pre>
@@ -1581,6 +1612,7 @@ export default function App() {
                 <pre className="update-changelog mono">{updateInfo.sha256Summary}</pre>
               </details>
             )}
+            {updateMessage && <div style={{ overflowWrap: 'anywhere' }}>{updateMessage}</div>}
             <div className="row-wrap">
               {updateInfo.downloadAsset && (
                 <button
@@ -1613,7 +1645,6 @@ export default function App() {
             </div>
           </motion.div>
         )}
-        </AnimatePresence>
         <AnimatePresence initial={false}>
           {banner && (() => {
             const cleanBanner = stripAnsi(banner.text);
@@ -2096,7 +2127,9 @@ export default function App() {
                 newIpName={newIpName}
                 confirmRotate={confirmRotate}
                 portablePass={portablePass}
-                updateInfo={updateInfo}
+                updateInfo={hiddenUpdate && hiddenUpdate === updateInfo?.latestVersion ? null : updateInfo}
+                updateMessage={updateMessage}
+                onHideUpdate={hideUpdate}
                 checkingUpdate={checkingUpdate}
                 scanCustomIps={scanCustomIps}
                 scanningIps={scanningIps}

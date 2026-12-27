@@ -242,7 +242,7 @@ test('installer auto-closes running app and preserves userData configs', () => {
   assert.match(builderYml, /deleteAppDataOnUninstall:\s*false/);
 
   const mainSrc = fs.readFileSync(path.join(rootDir, 'src', 'main', 'index.ts'), 'utf8');
-  assert.match(mainSrc, /updates:download[\s\S]*?downloadAndVerifyUpdate\([^)]*proxyPort\)/);
+  assert.match(mainSrc, /updates:download[\s\S]*?downloadAndVerifyUpdate\([^)]*proxyPort\b/);
   assert.match(mainSrc, /updates:download[\s\S]*?isQuitting = true[\s\S]*?releaseSingleInstanceLock\(\)[\s\S]*?app\.quit\(\)/);
 });
 

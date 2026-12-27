@@ -12,6 +12,8 @@ const browser = process.env.CHROME_BIN || ({
 })[process.platform];
 
 function setup() {
+  localStorage.removeItem('vpn.seenCriticalUpdate');
+  localStorage.removeItem('vpn.hiddenUpdate');
   let state = {
     nodes: [['192.0.2.1', 'Example'], ['192.0.2.3', 'Other']],
     mainDomain: 'pages.example.org',
@@ -24,7 +26,9 @@ function setup() {
   window.nodeWrites = 0;
   window.emitProxyStatus = next => notifyProxyStatus(status = next);
   window.vpnApi = {
-    onLog: () => () => {},
+    onLog: callback => { window.emitUpdateLog = message => callback({ source: 'app', message }); return () => {}; },
+    onUpdateAvailable: callback => { window.showUpdate = callback; return () => {}; },
+    downloadUpdate: () => new Promise(resolve => { window.finishDownload = resolve; }),
     onProxyStatus: callback => { notifyProxyStatus = callback; return () => {}; },
     init: async () => ({
       status, oauthLoggedIn: true, state,
@@ -96,6 +100,22 @@ async function checkRenderer() {
     throw new Error('Configured profile did not open its dashboard');
   }
   await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'));
+  window.showUpdate({ updateAvailable: true, severity: 'important', currentVersion: '1', latestVersion: '2', downloadAsset: {} });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  if (document.querySelector('.update-banner')) throw new Error('Noncritical startup banner');
+  const critical = { ok: true, updateAvailable: true, severity: 'critical', currentVersion: '1', latestVersion: '3', downloadAsset: {} };
+  window.showUpdate(critical);
+  await click('Скачать и установить');
+  window.emitUpdateLog('Обновление · Получено 2.0 МБ');
+  await waitFor(() => button('Скачиваем…')?.disabled && hasText('Получено 2.0 МБ'));
+  window.finishDownload({ ok: false, error: 'Сервер обновлений не ответил' });
+  await waitFor(() => document.querySelector('.update-banner').textContent.includes('Сервер обновлений не ответил'));
+  await click('Скачать и установить');
+  window.finishDownload({ ok: true, sha256Verified: true });
+  await waitFor(() => hasText('Обновление скачано.'));
+  document.querySelector('[aria-label="Скрыть уведомление об обновлении"]').click();
+  window.showUpdate({ ...critical });
+  await waitFor(() => !document.querySelector('.update-banner'));
   await click('Открыть в Hiddify');
   await waitFor(() => hasText('Подтвердите добавление профиля'));
   await click('Проверить подключение');

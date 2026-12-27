@@ -75,7 +75,7 @@ let combinedActive = false;
 let switchProfileFn: ((id?: string, fromFailover?: boolean) => Promise<{ ok: boolean; error?: string }>) | null = null;
 let startMyVpnFn: ((failoverEpoch?: number) => Promise<{ ok: boolean; error?: string; status: ProxyStatus }>) | null = null;
 let startCombinedFn: ((failoverEpoch?: number) => Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }>) | null = null;
-let stopMyVpnFn: (() => Promise<ProxyStatus>) | null = null;
+let stopMyVpnFn: ((expectedSession?: number, reason?: string) => Promise<ProxyStatus>) | null = null;
 function formatBpsCompact(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '0 B/s';
   if (bps < 1024) return `${Math.round(bps)} B/s`;
@@ -177,6 +177,7 @@ async function startMonitoring(): Promise<void> {
   const { probeService } = await import('./serviceTest');
   if (!current()) return;
   lastTrafficAt = Date.now();
+  let exhaustedSince: number | undefined;
   nodeHealth = new NodeHealth({
     pool, clashPort, clashSecret, urls: NODE_CHECK_URLS, probe: probeVpnNode, serviceProbe: probeService, current,
     online: () => electronNet?.isOnline?.() ?? true,
@@ -186,10 +187,15 @@ async function startMonitoring(): Promise<void> {
     publish: () => {
       emitProxyStatus(false);
       if (nodeHealth?.status.phase === 'ready') autoStopTriggered = false;
-      if (nodeHealth?.exhausted && cachedAutoFailoverProfile && !combinedActive && !autoStopTriggered &&
+      if (!nodeHealth?.exhausted || nodeHealth.status.serviceGoal) {
+        exhaustedSince = undefined;
+        return;
+      }
+      exhaustedSince ??= Date.now();
+      if (Date.now() - exhaustedSince >= 5000 && !failoverInProgress && !autoStopTriggered &&
           !killSwitch.active && !singbox.personal.helperKillSwitchActive) {
         autoStopTriggered = true;
-        void attemptTunnelFailover('HTTP 204', epoch);
+        void attemptTunnelFailover('все узлы недоступны', epoch);
       }
     },
     switched: node => {
@@ -696,7 +702,7 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
     // fallback
   }
   const isStale = (): boolean =>
-    Boolean(monitored && (monitored !== nodeHealth || !monitored.exhausted || !cachedAutoFailoverProfile)) ||
+    Boolean(monitored && (monitored !== nodeHealth || !monitored.exhausted || monitored.status.serviceGoal)) ||
     sessionEpoch !== personalSessionEpoch ||
     !desiredPersonal ||
     switching ||
@@ -714,7 +720,7 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
     const state = await loadState();
     if (isStale()) return;
     const sniHost = state.gcoreDomain?.trim() || '';
-    if (monitored && state.killSwitch) return;
+    if (state.killSwitch || killSwitch.active || singbox.personal.helperKillSwitchActive) return;
     if (!monitored && cachedAutoFailoverIp && sniHost) {
       emitLog('myvpn', 'Автоподбор Gcore IP: ищем рабочий узел…', 'info');
       const currentFirstIp = state.nodes[0]?.[0] || '';
@@ -747,7 +753,7 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
       }
     }
 
-    if (cachedAutoFailoverProfile) {
+    if (cachedAutoFailoverProfile && !(monitored && wasCombined)) {
       if (isStale()) return;
       const currentId = getActiveProfileId();
       failoverProfileTriedIds.add(currentId);
@@ -774,12 +780,14 @@ async function attemptTunnelFailover(codeHint: string, sessionEpoch: number): Pr
       }
     }
 
-    if (monitored || isStale()) return;
-    lastError = `Туннель не отвечает (Gcore/Cloudflare возвращает ${codeHint}). VPN автоматически отключён, чтобы не пропал интернет. Проверьте WAAP (Disabled) и WebSockets в Gcore.`;
-    emitLog('myvpn', lastError, 'error');
-    emitProxyStatus();
-    await stopMyVpnFn?.().catch(() => {});
+    if (isStale()) return;
+    const reason = `Туннель не отвечает (${codeHint}). Автоотключение VPN. Проверьте доступность узлов и выберите рабочий IP.`;
+    emitLog('myvpn', reason, 'error');
+    await stopMyVpnFn?.(sessionEpoch, reason);
+  } catch (error) {
+    emitLog('myvpn', `Ошибка восстановления VPN: ${error instanceof Error ? error.message : String(error)}`, 'error');
   } finally {
+    if (sessionEpoch === personalSessionEpoch) autoStopTriggered = false;
     failoverInProgress = false;
   }
 }
@@ -789,7 +797,7 @@ const TUNNEL_EOF_WINDOW_MS = 15_000;
 const TUNNEL_EOF_THRESHOLD = 18;
 const TUNNEL_HTTP_FAIL_RE = /unexpected HTTP response status:\s*(?:403|502|503)/i;
 const TUNNEL_EOF_RE = /outbound\/(?:vless|trojan)[^\n]*:\s*EOF/i;
-const TUNNEL_DNS_TLS_FAIL_RE = /dns:\s*exchange failed.*x509:|cannot validate certificate for/i;
+const TUNNEL_DNS_TLS_FAIL_RE = /dns:\s*exchange failed.*(?:x509:|client connection force closed|context deadline exceeded|i\/o timeout)|cannot validate certificate for/i;
 const BENIGN_IPV6_DIRECT_RE = /outbound\/direct\[direct\]:\s*dial\s+(?:tcp|udp)\s+\[[^\]]+\]:\d+:.*(?:unreachable network|network is unreachable)/i;
 
 const singbox = new SingboxManager(
@@ -822,13 +830,13 @@ const singbox = new SingboxManager(
       personalHandshakeErrors[bucketKey] = bucket;
       if (bucket.length >= threshold) {
         autoStopTriggered = true;
-        const codeHint = isDnsTlsFail ? 'DNS-TLS' : /503/.test(msg) ? '503' : /403/.test(msg) ? '403' : 'EOF';
+        const codeHint = isDnsTlsFail ? 'ошибка DNS' : /503/.test(msg) ? '503' : /403/.test(msg) ? '403' : 'EOF';
         emitLog('myvpn', `Обнаружена деградация узла (${codeHint}).`, 'warn');
         notifyUser(
           cachedLocale === 'en' ? 'VPN node issue detected' : 'Обнаружен сбой узла VPN',
           cachedLocale === 'en'
-            ? `Gcore/Cloudflare returned ${codeHint}. Attempting recovery…`
-            : `Gcore/Cloudflare вернул ${codeHint}. Пробуем восстановить…`
+            ? `Tunnel failure (${codeHint}). Attempting recovery…`
+            : `Сбой туннеля (${codeHint}). Пробуем восстановить…`
         );
         void attemptTunnelFailover(codeHint, personalSessionEpoch);
       }
@@ -1664,7 +1672,7 @@ function registerIpcHandlers(): void {
   startMyVpnFn = startMyVpnInternal;
   handle('myvpn:start', async () => startMyVpnInternal());
 
-  const stopMyVpnInternal = async (expectedSession?: number) => serializePersonal(async () => {
+  const stopMyVpnInternal = async (expectedSession?: number, reason?: string) => serializePersonal(async () => {
     if (switching || (expectedSession !== undefined && expectedSession !== personalSessionEpoch)) return getProxyStatus();
     desiredPersonal = false;
     personalSessionEpoch++;
@@ -1676,7 +1684,7 @@ function registerIpcHandlers(): void {
     speedTestAbort?.abort();
     stopNodeHealth();
     trafficMonitor.stop();
-    lastError = null;
+    lastError = reason ?? null;
     try {
       await sysProxy.disable();
       appliedSysProxyPort = null;
@@ -2251,7 +2259,7 @@ function registerIpcHandlers(): void {
       const destDir = path.join(app.getPath('userData'), 'updates');
       const proxyPort = singbox.personal.isRunning ? singbox.personal.port : singbox.bootstrap.port;
       emitLog('app', `Скачиваем обновление ${info.downloadAsset.name}…`, 'info');
-      const res = await downloadAndVerifyUpdate(info.downloadAsset, destDir, 5, proxyPort);
+      const res = await downloadAndVerifyUpdate(info.downloadAsset, destDir, 5, proxyPort, true, message => emitLog('app', message));
       if (!res.ok || !res.filePath) {
         emitLog('app', `Ошибка скачивания обновления: ${res.error}`, 'error');
         return res;
