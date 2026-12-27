@@ -126,6 +126,7 @@ export function collectScanCandidates(
 
 interface HttpRawOptions {
   url: string;
+  proxyAuthorization?: string;
   method?: 'GET' | 'POST';
   proxyPort?: number | null;
   timeoutMs?: number;
@@ -156,7 +157,7 @@ function formatConnectTarget(parsed: URL): { hostHeader: string; connectPath: st
   };
 }
 
-function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
+export function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
   const method = options.method ?? 'GET';
   const timeoutMs = options.timeoutMs ?? 10_000;
   const maxBodyBytes = options.maxBodyBytes ?? 256 * 1024;
@@ -172,6 +173,7 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
     let rawSocket: net.Socket | null = null;
     let tlsSocket: tls.TLSSocket | null = null;
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       if (timer) clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
@@ -201,7 +203,7 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
     }
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    const timer = setTimeout(() => finish(new Error('Таймаут сетевого запроса.')), timeoutMs);
+    timer = setTimeout(() => finish(new Error('Таймаут сетевого запроса.')), timeoutMs);
 
     const writeUploadStream = (targetReq: http.ClientRequest): Promise<number> => {
       if (uploadBytes === 0) {
@@ -300,6 +302,8 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
         port: options.proxyPort,
         method: 'CONNECT',
         path: connectPath,
+        agent: false,
+        headers: options.proxyAuthorization ? { 'Proxy-Authorization': options.proxyAuthorization } : undefined,
       });
       connectReq.on('error', (err) => finish(err));
       connectReq.on('connect', (res, socket) => {
@@ -333,6 +337,16 @@ function requestHttps(options: HttpRawOptions): Promise<HttpRawResult> {
       sendOverRequest();
     }
   });
+}
+
+export async function probeVpnNode(
+  port: number, tag: string, password: string, url: string, signal: AbortSignal
+): Promise<number | null> {
+  const result = await requestHttps({
+    url, proxyPort: port, signal, timeoutMs: 1700, maxBodyBytes: 1024,
+    proxyAuthorization: 'Basic ' + Buffer.from(tag + ':' + password).toString('base64'),
+  });
+  return result.status === 204 ? result.elapsedMs : null;
 }
 
 export async function runLeakTest(options: {
@@ -741,6 +755,42 @@ export async function scanCleanIps(
     results: rankCleanIpResults(results),
     skippedPrivate,
   };
+}
+
+export async function inspectConnections(port: number, secret: string, closeId?: string) {
+  if (closeId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(closeId)) {
+    throw new Error('Invalid connection');
+  }
+  const response = await fetch('http://127.0.0.1:' + port + '/connections' + (closeId ? '/' + closeId : ''), {
+    method: closeId ? 'DELETE' : 'GET',
+    headers: { Authorization: 'Bearer ' + secret },
+    redirect: 'error',
+    signal: AbortSignal.timeout(3500),
+  });
+  if (!response.ok) throw new Error('Connection API unavailable');
+  if (closeId) return [];
+  const { connections } = await response.json() as { connections: unknown };
+  if (connections === null) return [];
+  if (!Array.isArray(connections)) throw new Error('Invalid response');
+  const text = (value: unknown) => typeof value === 'string' ? value.slice(0, 512) : '';
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  return connections.filter(entry => !String(entry.metadata?.type ?? '').includes('health-in')).map(entry => {
+    const meta = entry.metadata ?? {};
+    const path = text(meta.processPath || meta.process);
+    const ip = text(meta.destinationIP);
+    const portText = String(meta.destinationPort || '');
+    return {
+      id: text(entry.id),
+      application: path.split(/[\\/]/).pop() || '',
+      host: text(meta.host),
+      destination: (ip.includes(':') ? '[' + ip + ']' : ip) + (portText ? ':' + portText : ''),
+      network: text(meta.network),
+      chain: Array.isArray(entry.chains) ? entry.chains.map(text).filter(Boolean) : [],
+      rule: text(entry.rule),
+      upload: count(entry.upload),
+      download: count(entry.download),
+    };
+  });
 }
 
 export class TrafficMonitor {

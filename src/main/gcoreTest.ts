@@ -2,12 +2,74 @@ import dns from 'node:dns';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
+import crypto from 'node:crypto';
 import type { GcoreNodeTestResult, SubTestResult } from '../shared/types';
 
 const HOSTNAME_RE =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const SECURE_PATH_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const MAX_SUB_BODY_BYTES = 512 * 1024;
+
+export async function diagnoseConnectionPath(state: import('../shared/types').BuilderState): Promise<import('../shared/types').DiagnosticStep[]> {
+  const steps: import('../shared/types').DiagnosticStep[] = [];
+  const host = normalizeAndValidatePublicHostname(state.gcoreDomain ?? '');
+  const labels = ['DNS', 'Сертификат Gcore', 'Подписка BPB', 'WebSocket'];
+  if (!host) return labels.map(label => ({ label, status: 'skip', detail: 'Укажите публичный домен Gcore.' }));
+  let records: Awaited<ReturnType<typeof dns.promises.resolve4>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    records = await Promise.race([
+      dns.promises.resolve4(host),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error()), 5000); }),
+    ]);
+    if (!records.length || records.some(isPrivateOrReservedIp)) throw new Error();
+    steps.push({ label: labels[0], status: 'ok', detail: 'Получены публичные IPv4-адреса.' });
+  } catch {
+    return labels.map((label, index) => ({ label, status: index === 0 ? 'fail' : 'skip',
+      detail: index === 0 ? 'Проверьте домен Gcore и системный DNS.' : 'Сначала восстановите DNS.' }));
+  } finally { clearTimeout(timer); }
+  const ip = state.nodes.find(([address]) => net.isIP(address) === 4 && !isPrivateOrReservedIp(address))?.[0] ?? records[0];
+  const certificate = await probeGcoreIp(ip, '', host);
+  steps.push({ label: labels[1], status: certificate.ok ? 'ok' : 'fail',
+    detail: certificate.ok ? 'Сертификат и имя сервера подтверждены.' : 'TLS не установлено. Проверьте сертификат, IP и доступность CDN. Причину DPI этот тест не определяет.' });
+  const subscription = await testDirectSubscription(host, state.securePath);
+  steps.push({ label: labels[2], status: subscription.ok ? 'ok' : 'fail',
+    detail: subscription.ok ? 'Подписка доступна и содержит узлы.' : 'Проверьте путь подписки, публикацию BPB и настройки WAAP.' });
+  if (!certificate.ok) {
+    steps.push({ label: labels[3], status: 'skip', detail: 'Сначала восстановите TLS-соединение.' });
+    return steps;
+  }
+  const websocket = await new Promise<boolean>(resolve => {
+    const key = crypto.randomBytes(16).toString('base64');
+    const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    let response = '';
+    let settled = false;
+    const socket = tls.connect({ host: ip, port: 443, servername: host, rejectUnauthorized: true,
+      checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(host, cert) }, () => {
+      socket.write('GET /vl/gcore HTTP/1.1\r\nHost: ' + host + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n\r\n');
+    });
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      socket.destroy();
+      resolve(ok);
+    };
+    const deadline = setTimeout(() => finish(false), 5000);
+    socket.on('error', () => finish(false));
+    socket.on('close', () => finish(false));
+    socket.on('data', chunk => {
+      response += chunk.toString('latin1');
+      if (response.length > 16_384) return finish(false);
+      if (!response.includes('\r\n\r\n')) return;
+      finish(/^HTTP\/1\.[01] 101\b/.test(response) &&
+        response.split('\r\n').some(line => /^sec-websocket-accept:/i.test(line) && line.slice(line.indexOf(':') + 1).trim() === accept));
+    });
+  });
+  steps.push({ label: labels[3], status: websocket ? 'ok' : 'fail',
+    detail: websocket ? 'Сервер подтвердил переключение протокола.' : 'WebSocket не подтверждён. Проверьте WebSockets в Gcore, путь /vl/gcore и WAAP.' });
+  return steps;
+}
 
 function parseIpv4Parts(ip: string): [number, number, number, number] | null {
   if (net.isIP(ip) !== 4) return null;

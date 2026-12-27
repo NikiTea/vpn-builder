@@ -745,6 +745,7 @@ test('singbox startPersonal falls back to getFreePort on second attempt when pre
   const freePort = await listenServer(listener);
   const triedPorts = [];
   let attempt = 0;
+  let allocation = 0;
 
   const sb = loadTsModule('src/main/singbox.ts', {
     platform: 'win32',
@@ -757,7 +758,8 @@ test('singbox startPersonal falls back to getFreePort on second attempt when pre
           const origAddress = srv.address.bind(srv);
           srv.address = () => {
             const addr = origAddress();
-            return addr ? { ...addr, port: freePort } : null;
+            // The first attempt needs two auxiliary ports. The retry uses the test listener.
+            return addr && ++allocation === 3 ? { ...addr, port: freePort } : addr;
           };
           return srv;
         },

@@ -26,6 +26,40 @@ function sanitizeCommentText(raw: string): string {
   return raw.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
 }
 
+export function validateGeneratedSubscription(state: BuilderState): string[] {
+  const host = normalizeGcoreDomain(state.gcoreDomain || 'your-resource.gcorecdn.com');
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(state.vlUUID)) throw new Error('Проверьте UUID подписки.');
+  if (!Array.isArray(state.nodes) || !state.nodes.length || state.nodes.length > 100) throw new Error('Подписка должна содержать от 1 до 100 узлов.');
+  const links = state.nodes.map(([ip, name]) => {
+    const url = new URL('vless://' + state.vlUUID + '@' + normalizeNodeAddress(ip) + ':443');
+    if (!url.hostname || /[\s\r\n\0/?#@]/.test(ip) || url.port !== '443') throw new Error('Некорректный адрес узла подписки.');
+    url.search = new URLSearchParams({ encryption: 'none', security: 'tls', sni: host,
+      fp: ALLOWED_UTLS_FINGERPRINTS.has(state.utlsFingerprint ?? '') ? state.utlsFingerprint! : 'chrome',
+      alpn: 'http/1.1', type: 'ws', host, eh: 'Sec-WebSocket-Protocol', ed: '2560', path: '/vl/gcore' }).toString();
+    url.hash = name || ip;
+    return url.href;
+  });
+  if (new Set(links.map(link => new URL(link).host)).size !== links.length) throw new Error('Подписка содержит повторяющиеся адреса.');
+  return links;
+}
+
+export async function publishCombinedSubscription(
+  profiles: BuilderState[], bootstrapPort: number | null, onLog: CfLogFn,
+): Promise<string> {
+  const links = profiles.flatMap(validateGeneratedSubscription);
+  if (!links.length || links.length > 1000) throw new Error('Общая подписка должна содержать от 1 до 1000 узлов.');
+  const { accId, token } = await ensureAccountInfo(bootstrapPort, onLog);
+  const state = await loadState();
+  if (!state.kvNamespaceId || !state.gcoreDomain || !state.mainDomain) throw new Error('Сначала опубликуйте текущий профиль.');
+  const response = await cfRequest(token, '/accounts/' + encodeURIComponent(accId) + '/storage/kv/namespaces/' +
+    encodeURIComponent(state.kvNamespaceId) + '/values/' + encodeURIComponent('builder-combined-' + state.securePath), {
+    method: 'PUT', body: { links, title: state.subscriptionTitle || state.projectName },
+    bootstrapPort, useExplicitToken: Boolean(state.cfApiToken?.trim()),
+  });
+  unwrapCf(response, 'Публикация общей подписки');
+  return 'https://' + normalizeGcoreDomain(state.gcoreDomain) + '/' + state.securePath + '/combined';
+}
+
 function normalizeGcoreDomain(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -163,6 +197,8 @@ export async function deployBpbPages(
     normalizeGcoreDomain(gcoreDomain);
   }
 
+  const draft = await loadState();
+  validateGeneratedSubscription({ ...draft, gcoreDomain: gcoreDomain || draft.gcoreDomain });
   const { accId, accEmail, token } = await ensureAccountInfo(bootstrapPort, onLog);
   const state = await loadState();
   const useExplicitToken = Boolean(state.cfApiToken?.trim());
@@ -318,6 +354,23 @@ const __gcoreSubWrapper = {
     const host = ${JSON.stringify(gcoreHost)};
     const uuid = EMBEDED_SETTINGS.vlUUID;
     const nodes = ${nodesJson};
+    if (url.pathname === base + "/combined") {
+      let saved;
+      try { saved = await env.kv.get("builder-combined-" + EMBEDED_SETTINGS.securePath, "json"); } catch {}
+      if (!saved || !Array.isArray(saved.links) || !saved.links.length ||
+          saved.links.some(link => typeof link !== "string" || !link.startsWith("vless://"))) {
+        return new Response("Subscription unavailable", { status: 503, headers: { "cache-control": "no-store" } });
+      }
+      return new Response(btoa(saved.links.join("\\n")), {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "profile-title": "base64:" + btoa(unescape(encodeURIComponent(String(saved.title || "VPN Builder")))),
+          "profile-update-interval": "12",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff"
+        }
+      });
+    }
     if (url.pathname === base + "/gcore") {
       const links = [
         "warp://autogen?mode=masque&vhttp=auto#" + encodeURIComponent("0. WARP MASQUE (Fast UDP)"),
@@ -329,7 +382,8 @@ const __gcoreSubWrapper = {
         status: 200,
         headers: {
           "content-type": "text/plain; charset=utf-8",
-          "profile-title": "VPN Builder Gcore + WARP",
+          "profile-title": ${JSON.stringify('base64:' + Buffer.from((state.subscriptionTitle || state.projectName).replace(/[\r\n\0]/g, ' ').slice(0, 80)).toString('base64'))},
+          "profile-update-interval": "12",
           "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
           "x-content-type-options": "nosniff",
           "referrer-policy": "no-referrer"

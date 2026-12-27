@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, Copy, Layers, Plus, Power, RefreshCw } from 'lucide-react';
 import type { ProfileOverviewItem, ProxyStatus } from '../../shared/types';
+import { ActiveNode } from './MyVpn';
 import { MOTION_SPRING_PRESS, MOTION_TAB } from './lib/motionTokens';
 
 export interface AllVpnTabProps {
@@ -33,6 +34,17 @@ export function AllVpnTab({
   onAddProfile,
   onCopyText,
 }: AllVpnTabProps) {
+  const [publishing, setPublishing] = useState(false);
+  const [published, setPublished] = useState('');
+  async function publish() {
+    setPublishing(true);
+    setPublished('');
+    try {
+      const result = await window.vpnApi.publishCombinedSubscription();
+      setPublished(result.url || result.error || 'Не удалось опубликовать подписку.');
+    } catch { setPublished('Не удалось опубликовать подписку. Повторите попытку.'); }
+    finally { setPublishing(false); }
+  }
   const readyProfiles = profiles.filter((p) => p.ready);
   const totalNodes = readyProfiles.reduce((acc, p) => acc + p.nodesCount, 0);
   const combinedRunning = Boolean(status?.myVpnRunning && status?.combinedActive);
@@ -54,7 +66,7 @@ export function AllVpnTab({
               Общий VPN (все аккаунты вместе)
             </h2>
             <p className="ds-subtitle">
-              Объединяет все ваши готовые профили Cloudflare + Gcore в один туннель с авто-переключением (urltest). Если один аккаунт упрётся в лимит — трафик автоматически уйдёт на другой. У каждого профиля остаются свои отдельные API-доступы.
+              Объединяет готовые профили Cloudflare + Gcore. При сбое новые соединения могут перейти на проверенный резервный узел из общего пула.
             </p>
           </div>
           <div className="ds-actions">
@@ -69,6 +81,16 @@ export function AllVpnTab({
           </div>
         </div>
 
+        {combinedRunning && <ActiveNode status={status} />}
+        <details>
+          <summary>Общая обновляемая ссылка</summary>
+          <p className="muted">Публикует узлы всех готовых профилей в Cloudflare текущего аккаунта. Добавьте ссылку на телефоне один раз. После изменения общего пула опубликуйте его повторно. Интервал обновления клиента — 12 часов.</p>
+          <button disabled={publishing || busy || !readyProfiles.length} aria-busy={publishing} onClick={() => void publish()}>
+            {publishing ? 'Публикуем…' : 'Проверить и опубликовать общую ссылку'}
+          </button>
+          {published && <p className="mono" role="status">{published}</p>}
+          {published.startsWith('https://') && <button onClick={() => onCopyText('combined-url', published)}>Копировать ссылку</button>}
+        </details>
         <div className="kv-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className={`badge ${combinedRunning ? 'ok' : ''}`}>

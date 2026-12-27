@@ -143,6 +143,33 @@ test('real sing-box.exe validates full 3x2x2 matrix of tlsFragment x adBlock x s
   }
 });
 
+test('site routing and preview agree on subdomains, app overrides and direct conflicts', () => {
+  const sb = loadSingbox();
+  const state = {
+    gcoreDomain: 'example.gcorecdn.com', nodes: [['192.0.2.1', 'Example']],
+    vlUUID: '11111111-2222-4333-8444-555555555555',
+    splitMode: 'sites', vpnDomains: ['example.org'], directDomains: ['local.example.org'],
+    directApps: ['browser.exe'], appsSplitMode: 'exclude',
+  };
+  const cfg = sb.buildPersonalSingboxConfig(10809, state);
+  checkWithSingbox(cfg, 'sites');
+  assert.equal(cfg.route.final, 'direct');
+  assert.equal(cfg.dns.final, 'local');
+  assert.equal(cfg.dns.rules[0].server, 'remote');
+  const sites = cfg.route.rules.filter(r => r.domain_suffix);
+  assert.equal(sites[0].outbound, 'direct');
+  assert.equal(sites[1].outbound, 'proxy');
+  assert.match(sb.previewRoute(state, 'news.example.org', 'browser.exe'), /^Через VPN/);
+  assert.match(sb.previewRoute(state, 'local.example.org', 'browser.exe'), /^Напрямую/);
+  assert.match(sb.previewRoute(state, 'otherexample.org', ''), /^Напрямую/);
+  const inverse = { ...state, appsSplitMode: 'include' };
+  const inverseConfig = sb.buildPersonalSingboxConfig(10809, inverse);
+  checkWithSingbox(inverseConfig, 'sites and applications');
+  assert.equal(inverseConfig.dns.rules[0].server, 'local');
+  assert.match(sb.previewRoute(inverse, 'local.example.org', 'browser.exe'), /^Напрямую/);
+  assert.match(sb.previewRoute(inverse, 'example.net', 'browser.exe'), /^Через VPN/);
+});
+
 test('disableRemoteRuleSets fallback produces valid config without rule_set or http_clients', () => {
   const sb = loadSingbox();
   const cfg = sb.buildPersonalSingboxConfig(

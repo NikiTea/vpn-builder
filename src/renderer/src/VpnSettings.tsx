@@ -33,12 +33,15 @@ import {
   MOTION_SWAP,
   MOTION_TAB,
 } from './lib/motionTokens';
+import { SiteRules } from './SiteRules';
 import { DsSelect } from './components/DsSelect';
 import { I18N, resolveLocale } from './lib/i18n';
 
 export type SettingsSection = 'nodes' | 'access' | 'security' | 'routing' | 'backup';
 
 export interface VpnSettingsProps {
+  initialSection?: SettingsSection;
+  siteToEdit?: string;
   state: BuilderState | null;
   status: ProxyStatus | null;
   panelUrl: string;
@@ -61,7 +64,6 @@ export interface VpnSettingsProps {
   scanResults: GcoreNodeTestResult[];
   selectedScanIps: Set<string>;
   scanSkipped: number;
-  directDomainsText: string;
   directAppsText?: string;
   chainProxyDraft?: string;
   configPreview?: string | null;
@@ -77,8 +79,9 @@ export interface VpnSettingsProps {
     utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
     tlsFragment?: 'off' | 'fragment' | 'record';
     adBlock?: boolean;
-    splitMode?: 'all' | 'foreign';
+    splitMode?: 'all' | 'foreign' | 'sites';
     directDomains?: string[];
+    vpnDomains?: string[];
     directApps?: string[];
     appsSplitMode?: 'exclude' | 'include';
     chainProxyUrl?: string;
@@ -99,7 +102,6 @@ export interface VpnSettingsProps {
   onExportDiagnostics?: () => void;
   onPickDirectApp?: () => void;
   onRelaunchElevated?: () => void;
-  onSetDirectDomainsText: (value: string) => void;
   onSetDirectAppsText?: (value: string) => void;
   onRunNodePing: () => void;
   onRedeployWithIps: () => void;
@@ -187,7 +189,6 @@ export function VpnSettings(props: VpnSettingsProps) {
     scanResults,
     selectedScanIps,
     scanSkipped,
-    directDomainsText,
     directAppsText = '',
     chainProxyDraft = '',
     configPreview = null,
@@ -213,7 +214,6 @@ export function VpnSettings(props: VpnSettingsProps) {
     onExportDiagnostics,
     onPickDirectApp,
     onRelaunchElevated,
-    onSetDirectDomainsText,
     onSetDirectAppsText,
     onRunNodePing,
     onRedeployWithIps,
@@ -228,7 +228,7 @@ export function VpnSettings(props: VpnSettingsProps) {
     onToggleScanIp,
   } = props;
 
-  const [activeTab, setActiveTab] = useState<SettingsSection>('nodes');
+  const [activeTab, setActiveTab] = useState<SettingsSection>(props.initialSection ?? 'nodes');
   const [hotkeyDraft, setHotkeyDraft] = useState<string>(state?.hotkey ?? 'CommandOrControl+Shift+V');
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [showChainProxy, setShowChainProxy] = useState(false);
@@ -1044,42 +1044,17 @@ export function VpnSettings(props: VpnSettingsProps) {
                   ariaLabel="Режим маршрутизации"
                   value={state?.splitMode || 'all'}
                   disabled={busy}
-                  onValueChange={(v) => onSecuritySetting({ splitMode: v as 'all' | 'foreign' })}
+                  onValueChange={(v) => onSecuritySetting({ splitMode: v as 'all' | 'foreign' | 'sites' })}
                   options={[
                     { value: 'all', label: 'Весь трафик через VPN' },
+                    { value: 'sites', label: 'Только выбранные сайты через VPN' },
                     { value: 'foreign', label: 'Только зарубежный (.ru, банки, Госуслуги — напрямую)' },
                   ]}
                 />
               </div>
 
-              <label className="ds-field ds-field-full">
-                <span className="ds-field-label">Свои домены-исключения (напрямую, до 200)</span>
-                <textarea
-                  className="ds-textarea ds-mono"
-                  aria-label="Домены-исключения"
-                  placeholder={'example.ru\nmybank.com'}
-                  value={directDomainsText}
-                  disabled={busy}
-                  onChange={(e) => onSetDirectDomainsText(e.target.value)}
-                />
-              </label>
             </div>
-
-            <div className="ds-actions">
-              <button
-                className="ds-btn ds-btn-primary"
-                disabled={busy}
-                onClick={() => {
-                  const list = directDomainsText
-                    .split(/[\s,;]+/)
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                  onSecuritySetting({ directDomains: list });
-                }}
-              >
-                Сохранить исключения
-              </button>
-            </div>
+            <SiteRules state={state} busy={busy} site={props.siteToEdit} onSave={onSecuritySetting} />
 
             <div className="ds-divider" />
 
@@ -1125,7 +1100,7 @@ export function VpnSettings(props: VpnSettingsProps) {
                 </span>
                 <span className="ds-note">
                   {state?.appsSplitMode === 'include'
-                    ? 'В этом режиме весь остальной трафик ОС идёт напрямую, а через VPN работают только указанные программы (удобно для браузера/Discord при включённых играх).'
+                    ? 'Для остальных программ действует прямое подключение. Правила сайтов имеют приоритет.'
                     : tr.directAppsHint}
                 </span>
                 <textarea

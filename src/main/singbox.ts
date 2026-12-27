@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { app } from 'electron';
-import type { BuilderState, DnsUpstream, TlsFragmentMode, UtlsFingerprint } from '../shared/types';
+import type { BuilderState, DnsUpstream, TlsFragmentMode, UtlsFingerprint, VpnNode } from '../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from './bootstrap.generated';
 import type { ElevatedTunProcess } from './elevatedTun';
 
@@ -50,61 +50,27 @@ export function getFreePort(): Promise<number> {
   });
 }
 
-async function getDistinctFreePort(excludePort: number): Promise<number> {
-  let candidate = await getFreePort();
-  for (let attempts = 0; attempts < 5 && candidate === excludePort; attempts++) {
-    candidate = await getFreePort();
-  }
-  return candidate;
-}
-
-async function getDistinctFreePorts(excludePort?: number): Promise<[number, number]> {
-  const servers: net.Server[] = [];
-  const ports: number[] = [];
-  const closeAll = () =>
-    Promise.all(
-      servers.map(
-        (s) =>
-          new Promise<void>((res) => {
-            try {
-              s.close(() => res());
-            } catch {
-              res();
-            }
-          })
-      )
-    );
+async function allocateVpnPorts(preferredPort?: number): Promise<[number, number, number]> {
+  const ports: number[] = preferredPort ? [preferredPort] : [];
+  const listeners: net.Server[] = [];
   try {
-    for (let attempts = 0; attempts < 6 && ports.length < 2; attempts++) {
-      const { srv, port } = await new Promise<{ srv: net.Server; port: number }>((resolve, reject) => {
-        const s = net.createServer();
-        s.unref();
-        s.on('error', reject);
-        s.listen(0, '127.0.0.1', () => {
-          const addr = s.address();
-          const p = typeof addr === 'object' && addr ? addr.port : 0;
-          if (!p) {
-            s.close(() => reject(new Error('Не удалось получить свободный порт')));
-            return;
-          }
-          resolve({ srv: s, port: p });
-        });
+    while (ports.length < 3) {
+      const listener = net.createServer();
+      listener.unref();
+      await new Promise<void>((resolve, reject) => {
+        listener.once('error', reject);
+        listener.listen(0, '127.0.0.1', resolve);
       });
-      servers.push(srv);
-      if (port !== excludePort && !ports.includes(port)) {
-        ports.push(port);
-      }
+      listeners.push(listener);
+      const address = listener.address();
+      if (!address || typeof address === 'string') throw new Error('Не удалось выделить локальный порт.');
+      if (!ports.includes(address.port)) ports.push(address.port);
+      if (listeners.length > 6) throw new Error('Не удалось выделить разные локальные порты.');
     }
+    return [ports[0], ports[1], ports[2]];
   } finally {
-    await closeAll();
+    await Promise.all(listeners.map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
   }
-  if (ports.length >= 2) {
-    return [ports[0], ports[1]];
-  }
-  // Fallback for mocked net.createServer environments that always return a single port
-  const first = ports[0] ?? (await getFreePort());
-  const second = await getDistinctFreePort(first);
-  return [first, second];
 }
 
 async function waitForListener(port: number, running: () => boolean, timeoutMs = 4000): Promise<void> {
@@ -178,6 +144,8 @@ function buildDnsConfig(
   upstream?: DnsUpstream,
   opts?: {
     adBlockRuleSet?: boolean;
+    vpnDomains?: string[];
+    directDomains?: string[];
     inverseSplit?: { processNames: string[]; processPaths: string[] };
   }
 ): Record<string, unknown> {
@@ -191,6 +159,12 @@ function buildDnsConfig(
   const dnsRules: Array<Record<string, unknown>> = [];
   if (opts?.adBlockRuleSet) {
     dnsRules.push({ rule_set: ['geosite-ads'], action: 'reject' });
+  }
+  if (opts?.directDomains?.length) {
+    dnsRules.push({ domain_suffix: opts.directDomains, server: 'local' });
+  }
+  if (opts?.vpnDomains?.length) {
+    dnsRules.push({ domain_suffix: opts.vpnDomains, server: 'remote' });
   }
   if (opts?.inverseSplit) {
     if (opts.inverseSplit.processNames.length > 0) {
@@ -349,7 +323,7 @@ function isLoopbackOrUnspecifiedHost(host: string): boolean {
   return false;
 }
 
-function normalizeDirectDomain(raw: string): string | null {
+export function normalizeDirectDomain(raw: string): string | null {
   if (typeof raw !== 'string') return null;
   let value = raw.trim().toLowerCase();
   if (!value || /[\r\n\0\s]/.test(value)) return null;
@@ -362,13 +336,15 @@ function normalizeDirectDomain(raw: string): string | null {
   if (hashIdx !== -1) value = value.slice(0, hashIdx);
   const colonIdx = value.lastIndexOf(':');
   if (colonIdx !== -1 && !value.includes(']')) {
+    if (!/^\d+$/.test(value.slice(colonIdx + 1))) return null;
     value = value.slice(0, colonIdx);
   }
   value = value.replace(/^\*+\./, '').replace(/^\.+|\.+$/g, '');
-  if (!value || net.isIP(value) !== 0) return null;
+  if (!value || value.includes('@') || net.isIP(value) !== 0) return null;
   try {
     const ascii = new URL(`http://${value}`).hostname.replace(/\.+$/, '');
-    if (!ascii || /[\s\r\n\0/?#]/.test(ascii) || net.isIP(ascii) !== 0) return null;
+    if (!ascii || ascii.length > 253 || net.isIP(ascii) !== 0 ||
+        !ascii.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
     return ascii;
   } catch {
     return null;
@@ -441,60 +417,64 @@ export function redactSingboxConfigForPreview(config: Record<string, unknown>): 
 export interface ClashApiConfig {
   port: number;
   secret: string;
+  probe?: { port: number; password: string };
 }
 
-export function buildPersonalSingboxConfig(
-  listenPort: number,
-  state: BuilderState,
-  clashApi?: ClashApiConfig,
-  opts?: { disableRemoteRuleSets?: boolean; cacheFilePath?: string }
-): Record<string, unknown> {
-  const gcoreHost = state.gcoreDomain?.trim() || '';
-  if (!gcoreHost) {
-    throw new Error('Gcore-домен не задан в настройках');
-  }
-  const nodeIps = extractValidNodeIps(state.nodes);
+type ReadyProfile = { id: string; label: string; state: BuilderState };
+type PoolNode = VpnNode & { profileId: string; host: string; uuid: string };
+type ConfigOptions = { disableRemoteRuleSets?: boolean; cacheFilePath?: string };
 
-  const tlsOpts = {
-    strictTls13: state.strictTls13,
-    utlsFingerprint: state.utlsFingerprint,
-    tlsFragment: state.tlsFragment,
-  };
-  const vlessOutbounds = nodeIps.map((ip, idx) =>
-    buildVlessOutbound(
-      `node-${idx + 1}`,
-      ip,
-      443,
-      state.vlUUID,
-      gcoreHost,
-      gcoreHost,
-      '/vl/gcore',
-      tlsOpts
-    )
-  );
-  const tags = vlessOutbounds.map((o) => String(o.tag));
+export interface ActivePool {
+  nodes: VpnNode[];
+  probe: { port: number; password: string };
+  mode: string;
+}
 
-  const useRemoteRuleSets = !opts?.disableRemoteRuleSets;
+export const NODE_CHECK_URLS = ['https://www.gstatic.com/generate_204', 'https://cp.cloudflare.com/generate_204'] as const;
+
+function createPool(state: BuilderState, profiles?: ReadyProfile[]): PoolNode[] {
+  const pool: PoolNode[] = [];
+  const sources = profiles ?? [{ id: state.projectName, state }];
+  sources.forEach((profile, index) => {
+    const host = profile.state.gcoreDomain?.trim();
+    if (!host || !profile.state.vlUUID) return;
+    const nodes = Array.isArray(profile.state.nodes) ? profile.state.nodes : [];
+    nodes.forEach((entry, nodeIndex) => {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string') return;
+      const [address, name] = entry;
+      const ip = address.trim();
+      if (!ip || /[\s\r\n\0]/.test(ip)) return;
+      const tag = profiles ? `p${index + 1}-n${nodeIndex + 1}` : `node-${pool.length + 1}`;
+      pool.push({ tag, ip, name: name || ip, host, uuid: profile.state.vlUUID, profileId: profile.id });
+    });
+  });
+  if (!pool.length) throw new Error(profiles ? 'Нет готовых узлов Gcore для подключения.' : 'Список Gcore IP пуст');
+  return pool;
+}
+
+function selectionMode(state: BuilderState, pool: PoolNode[]): string {
+  if (state.selectedNodeTag === 'priority') return 'priority';
+  return pool.find(node => node.tag === state.selectedNodeTag)?.tag ?? 'auto';
+}
+
+function buildRouting(state: BuilderState, disableRemoteRuleSets = false) {
+  const useRemoteRuleSets = !disableRemoteRuleSets;
   const adBlockEnabled = Boolean(state.adBlock);
   const splitForeign = state.splitMode === 'foreign';
   const tunEnabled = state.connectionMode === 'tun';
-  const customDirectDomains = Array.isArray(state.directDomains)
-    ? state.directDomains
-        .map((d) => (typeof d === 'string' ? normalizeDirectDomain(d) : null))
-        .filter((d): d is string => Boolean(d))
-    : [];
-
+  const domains = (list?: string[]) => (list ?? []).map(normalizeDirectDomain).filter((d): d is string => Boolean(d));
+  const customDirectDomains = domains(state.directDomains);
+  const vpnDomains = domains(state.vpnDomains);
   const chainOutbound = state.chainProxyUrl ? parseChainProxyOutbound(state.chainProxyUrl) : null;
   const primaryOutbound = chainOutbound ? 'chain' : 'proxy';
-  const appsIncludeOnly = state.appsSplitMode === 'include';
 
   const customDirectApps = Array.isArray(state.directApps)
     ? state.directApps.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
     : [];
   const directProcessNames = customDirectApps.filter((a) => !a.includes('/') && !a.includes('\\'));
   const directProcessPaths = customDirectApps.filter((a) => a.includes('/') || a.includes('\\'));
-  const hasAppList = directProcessNames.length > 0 || directProcessPaths.length > 0;
-  const isInverseSplit = appsIncludeOnly && hasAppList;
+  const isInverseSplit = appsOnly(state);
+  const directByDefault = isInverseSplit || state.splitMode === 'sites';
 
   const ruleSets: Array<Record<string, unknown>> = [];
   if (useRemoteRuleSets && adBlockEnabled) {
@@ -518,7 +498,7 @@ export function buildPersonalSingboxConfig(
     });
   }
 
-  // Strict rule order: sniff -> hijack-dns -> (tun: sing-box direct) -> reject (ads) -> private/direct -> ru/direct -> final auto
+  // Local networks and ad blocking take priority over explicit site and application rules.
   const rules: Array<Record<string, unknown>> = [
     { action: 'sniff' },
     { protocol: 'dns', action: 'hijack-dns' },
@@ -530,35 +510,29 @@ export function buildPersonalSingboxConfig(
     rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
   }
 
-  if (isInverseSplit) {
-    // Inverse Split Tunneling: private LAN stays direct, ONLY listed apps go through VPN, everything else goes direct.
-    rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+  rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+  if (customDirectDomains.length && (vpnDomains.length || isInverseSplit)) {
+    rules.push({ domain_suffix: customDirectDomains, action: 'route', outbound: 'direct' });
+  }
+  if (vpnDomains.length) {
     if (chainOutbound?.type === 'http') {
-      if (directProcessNames.length > 0) {
-        rules.push({ network: 'udp', process_name: directProcessNames, action: 'route', outbound: 'proxy' });
-      }
-      if (directProcessPaths.length > 0) {
-        rules.push({ network: 'udp', process_path: directProcessPaths, action: 'route', outbound: 'proxy' });
-      }
+      rules.push({ domain_suffix: vpnDomains, network: 'udp', action: 'route', outbound: 'proxy' });
     }
-    if (directProcessNames.length > 0) {
-      rules.push({ process_name: directProcessNames, action: 'route', outbound: primaryOutbound });
+    rules.push({ domain_suffix: vpnDomains, action: 'route', outbound: primaryOutbound });
+  }
+
+  for (const [field, entries] of [['process_name', directProcessNames], ['process_path', directProcessPaths]] as const) {
+    if (!entries.length) continue;
+    if (isInverseSplit && chainOutbound?.type === 'http') {
+      rules.push({ network: 'udp', [field]: entries, action: 'route', outbound: 'proxy' });
     }
-    if (directProcessPaths.length > 0) {
-      rules.push({ process_path: directProcessPaths, action: 'route', outbound: primaryOutbound });
-    }
-  } else {
-    if (directProcessNames.length > 0) {
-      rules.push({ process_name: directProcessNames, action: 'route', outbound: 'direct' });
-    }
-    if (directProcessPaths.length > 0) {
-      rules.push({ process_path: directProcessPaths, action: 'route', outbound: 'direct' });
-    }
-    rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+    rules.push({ [field]: entries, action: 'route', outbound: isInverseSplit ? primaryOutbound : 'direct' });
+  }
+  if (!isInverseSplit) {
     const directSuffixes = Array.from(
       new Set([
         ...(splitForeign ? RU_DIRECT_DOMAIN_SUFFIXES : []),
-        ...customDirectDomains,
+        ...(vpnDomains.length ? [] : customDirectDomains),
       ])
     );
     if (directSuffixes.length > 0) {
@@ -567,25 +541,72 @@ export function buildPersonalSingboxConfig(
     if (useRemoteRuleSets && splitForeign) {
       rules.push({ rule_set: ['geoip-ru'], action: 'route', outbound: 'direct' });
     }
-    if (chainOutbound?.type === 'http') {
+    if (!directByDefault && chainOutbound?.type === 'http') {
       // HTTP proxy outbounds do not support UDP; route UDP via first-hop proxy instead of blackholing
       rules.push({ network: 'udp', action: 'route', outbound: 'proxy' });
     }
   }
 
-  const route: Record<string, unknown> = {
+  const route = {
     default_domain_resolver: 'local',
+    find_process: true,
     rules,
-    final: isInverseSplit ? 'direct' : primaryOutbound,
+    final: directByDefault ? 'direct' : primaryOutbound,
+    ...(tunEnabled ? { auto_detect_interface: true } : {}),
+    ...(ruleSets.length ? { default_http_client: 'proxy-http', rule_set: ruleSets } : {}),
   };
-  if (tunEnabled) {
-    route.auto_detect_interface = true;
-  }
-  if (ruleSets.length > 0) {
-    route.default_http_client = 'proxy-http';
-    route.rule_set = ruleSets;
-  }
+  return { route, ruleSets, chainOutbound, primaryOutbound, tunEnabled, directProcessNames, directProcessPaths,
+    isInverseSplit, directByDefault, vpnDomains, customDirectDomains, useRemoteRuleSets, adBlockEnabled };
+}
 
+export function previewRoute(state: BuilderState, rawDomain: string, application: string): string {
+  const domain = normalizeDirectDomain(rawDomain);
+  if (!domain) throw new Error('Укажите домен сайта.');
+  const { route } = buildRouting(state);
+  const name = application.split(/[\\/]/).pop();
+  const result = (outbound: unknown, reason: string) => (outbound === 'direct' ? 'Напрямую' : 'Через VPN') + ' · ' + reason;
+  for (const rule of route.rules) {
+    if (rule.network || rule.action !== 'route') continue;
+    const suffix = (rule.domain_suffix as string[] | undefined)?.find(d => domain === d || domain.endsWith('.' + d));
+    if (suffix) return result(rule.outbound, 'домен ' + suffix);
+    if ((rule.process_name as string[] | undefined)?.some(app => app === name) ||
+        (rule.process_path as string[] | undefined)?.some(app => app === application)) {
+      return result(rule.outbound, 'приложение ' + application);
+    }
+    if (rule.rule_set) return 'Зависит от IP сайта. Российские IP идут напрямую, остальные — через VPN.';
+  }
+  return result(route.final, 'маршрут по умолчанию');
+}
+
+export function buildPersonalSingboxConfig(
+  listenPort: number,
+  state: BuilderState,
+  clashApi?: ClashApiConfig,
+  opts?: ConfigOptions
+): Record<string, unknown> {
+  if (!state.gcoreDomain?.trim()) throw new Error('Gcore-домен не задан в настройках');
+  return buildPoolConfig(listenPort, state, createPool(state), clashApi, opts);
+}
+
+export function buildCombinedSingboxConfig(
+  listenPort: number,
+  profiles: ReadyProfile[],
+  activeState: BuilderState,
+  clashApi?: ClashApiConfig,
+  opts?: ConfigOptions
+): Record<string, unknown> {
+  return buildPoolConfig(listenPort, activeState, createPool(activeState, profiles), clashApi, opts);
+}
+
+function buildPoolConfig(
+  listenPort: number, state: BuilderState, pool: PoolNode[], clashApi?: ClashApiConfig, opts?: ConfigOptions
+): Record<string, unknown> {
+  const tags = pool.map(node => node.tag);
+  const vlessOutbounds = pool.map(({ tag, ip, uuid, host }) =>
+    buildVlessOutbound(tag, ip, 443, uuid, host, host, '/vl/gcore', state)
+  );
+  const { route, ruleSets, chainOutbound, primaryOutbound, tunEnabled, directProcessNames, directProcessPaths,
+    isInverseSplit, directByDefault, vpnDomains, customDirectDomains, useRemoteRuleSets, adBlockEnabled } = buildRouting(state, opts?.disableRemoteRuleSets);
   const inbounds: Array<Record<string, unknown>> = [
     {
       type: 'mixed',
@@ -595,7 +616,7 @@ export function buildPersonalSingboxConfig(
     },
   ];
   if (tunEnabled) {
-    const excludeAddrs = nodeIps
+    const excludeAddrs = pool.map(node => node.ip)
       .map((ip) => ip.replace(/^\[|\]$/g, ''))
       .map((bare) => (net.isIP(bare) === 4 ? `${bare}/32` : net.isIP(bare) === 6 ? `${bare}/128` : null))
       .filter((cidr): cidr is string => Boolean(cidr));
@@ -612,17 +633,36 @@ export function buildPersonalSingboxConfig(
     inbounds.push(tunInbound);
   }
 
-  const defaultSelected =
-    state.selectedNodeTag && tags.includes(state.selectedNodeTag)
-      ? state.selectedNodeTag
-      : 'auto';
+  const mode = selectionMode(state, pool);
+  const defaultSelected = mode === 'priority' ? tags[0] : mode;
+  const probeOutbounds: Record<string, unknown>[] = [];
+  if (clashApi?.probe) {
+    const { port, password } = clashApi.probe;
+    if (!password || !Number.isInteger(port) || port < 1 || port > 65535 ||
+        port === listenPort || port === clashApi.port) throw new Error('Некорректный порт проверки узлов.');
+    inbounds.push({
+      type: 'mixed', tag: 'health-in', listen: '127.0.0.1', listen_port: port,
+      users: tags.map(username => ({ username, password })),
+    });
+    const checkHosts = [...NODE_CHECK_URLS.map(url => new URL(url).hostname),
+      'i.ytimg.com', 'discord.com', 'api.openai.com', 'api.anthropic.com'];
+    const checks = tags.map(tag => {
+      const outbound = chainOutbound ? 'health-' + tag : tag;
+      if (chainOutbound) probeOutbounds.push({ ...chainOutbound, tag: outbound, detour: tag });
+      return { inbound: 'health-in', auth_user: tag, domain: checkHosts, port: 443, action: 'route', outbound };
+    });
+    // Match before split tunneling. Unknown clients and targets must never reach the default route.
+    route.rules.unshift(...checks, { inbound: 'health-in', action: 'reject' });
+  }
 
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: false },
     dns: buildDnsConfig(primaryOutbound, state.dnsUpstream, {
       adBlockRuleSet: useRemoteRuleSets && adBlockEnabled,
-      inverseSplit: isInverseSplit
-        ? { processNames: directProcessNames, processPaths: directProcessPaths }
+      vpnDomains: directByDefault ? vpnDomains : undefined,
+      directDomains: isInverseSplit ? customDirectDomains : undefined,
+      inverseSplit: directByDefault
+        ? { processNames: isInverseSplit ? directProcessNames : [], processPaths: isInverseSplit ? directProcessPaths : [] }
         : undefined,
     }),
     inbounds,
@@ -633,17 +673,19 @@ export function buildPersonalSingboxConfig(
         tag: 'proxy',
         outbounds: ['auto', ...tags],
         default: defaultSelected,
-        interrupt_exist_connections: true,
+        interrupt_exist_connections: false,
       },
       {
         type: 'urltest',
         tag: 'auto',
         outbounds: tags,
-        url: 'https://www.gstatic.com/generate_204',
+        url: NODE_CHECK_URLS[0],
         interval: '1m',
         tolerance: 50,
+        interrupt_exist_connections: false,
       },
       ...vlessOutbounds,
+      ...probeOutbounds,
       { type: 'direct', tag: 'direct' },
     ],
     route,
@@ -656,9 +698,14 @@ export function buildPersonalSingboxConfig(
     experimental.cache_file = {
       enabled: true,
       path: opts.cacheFilePath,
+      cache_id: crypto.createHash('sha256').update(JSON.stringify([
+        state.projectName, mode, pool.map(n => [n.tag, n.profileId, n.ip, n.host, n.uuid]),
+      ])).digest('hex'),
     };
   }
-  if (clashApi && Number.isInteger(clashApi.port) && clashApi.port > 0 && clashApi.port <= 65535 && clashApi.secret) {
+  if (clashApi) {
+    if (!Number.isInteger(clashApi.port) || clashApi.port < 1 || clashApi.port > 65535 ||
+        clashApi.port === listenPort || !clashApi.secret.trim()) throw new Error('Некорректные параметры Clash API.');
     experimental.clash_api = {
       external_controller: `127.0.0.1:${clashApi.port}`,
       secret: clashApi.secret,
@@ -668,94 +715,6 @@ export function buildPersonalSingboxConfig(
     config.experimental = experimental;
   }
   return config;
-}
-
-export function buildCombinedSingboxConfig(
-  listenPort: number,
-  profiles: Array<{ id: string; label: string; state: BuilderState }>,
-  activeState: BuilderState,
-  clashApi?: ClashApiConfig,
-  opts?: { disableRemoteRuleSets?: boolean; cacheFilePath?: string }
-): Record<string, unknown> {
-  if (!Array.isArray(profiles) || profiles.length === 0) {
-    throw new Error('Нет ни одного готового профиля VPN для объединения.');
-  }
-  const vlessOutbounds: Array<Record<string, unknown>> = [];
-  const allNodeIps: string[] = [];
-  const tlsOpts = {
-    strictTls13: activeState.strictTls13,
-    utlsFingerprint: activeState.utlsFingerprint,
-    tlsFragment: activeState.tlsFragment,
-  };
-
-  let firstValidProfile: { gcoreDomain: string; vlUUID: string } | null = null;
-  profiles.forEach((prof, pIdx) => {
-    const host = prof.state.gcoreDomain?.trim() || '';
-    if (!host || !prof.state.vlUUID) return;
-    const ips = (Array.isArray(prof.state.nodes) ? prof.state.nodes : [])
-      .map((entry) => (Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0].trim() : ''))
-      .filter((ip) => ip.length > 0 && !/[\s\r\n\0]/.test(ip));
-    if (ips.length > 0 && !firstValidProfile) {
-      firstValidProfile = { gcoreDomain: host, vlUUID: prof.state.vlUUID };
-    }
-    ips.forEach((ip, nIdx) => {
-      allNodeIps.push(ip);
-      vlessOutbounds.push(
-        buildVlessOutbound(
-          `p${pIdx + 1}-n${nIdx + 1}`,
-          ip,
-          443,
-          prof.state.vlUUID,
-          host,
-          host,
-          '/vl/gcore',
-          tlsOpts
-        )
-      );
-    });
-  });
-
-  if (vlessOutbounds.length === 0 || !firstValidProfile) {
-    throw new Error('В готовых профилях не найдено ни одного рабочего узла Gcore.');
-  }
-
-  const seedProfile = firstValidProfile as { gcoreDomain: string; vlUUID: string };
-  // Reuse activeState routing/DNS/TUN/Chain settings via buildPersonalSingboxConfig, then swap outbounds
-  const base = buildPersonalSingboxConfig(
-    listenPort,
-    {
-      ...activeState,
-      gcoreDomain: seedProfile.gcoreDomain,
-      vlUUID: seedProfile.vlUUID,
-      nodes: allNodeIps.map((ip, i) => [ip, `node-${i + 1}`] as [string, string]),
-      selectedNodeTag: 'auto',
-    },
-    clashApi,
-    opts
-  );
-  const tags = vlessOutbounds.map((o) => String(o.tag));
-  const chainOutbound = activeState.chainProxyUrl ? parseChainProxyOutbound(activeState.chainProxyUrl) : null;
-  base.outbounds = [
-    ...(chainOutbound ? [chainOutbound] : []),
-    {
-      type: 'selector',
-      tag: 'proxy',
-      outbounds: ['auto', ...tags],
-      default: 'auto',
-      interrupt_exist_connections: true,
-    },
-    {
-      type: 'urltest',
-      tag: 'auto',
-      outbounds: tags,
-      url: 'https://www.gstatic.com/generate_204',
-      interval: '1m',
-      tolerance: 50,
-    },
-    ...vlessOutbounds,
-    { type: 'direct', tag: 'direct' },
-  ];
-  return base;
 }
 
 export function buildTelegramSocksConfig(
@@ -1166,10 +1125,29 @@ class SingboxProcess {
   }
 }
 
+function appsOnly(state: BuilderState): boolean {
+  return state.appsSplitMode === 'include' && Boolean(state.directApps?.some(app => app.trim()));
+}
+
+function hasRemoteRules(state: BuilderState): boolean {
+  return Boolean(state.adBlock || (state.splitMode === 'foreign' && !appsOnly(state)));
+}
+
 export class SingboxManager {
   public readonly bootstrap: SingboxProcess;
   public readonly personal: SingboxProcess;
   public readonly telegram: SingboxProcess;
+  public ruleStatus?: import('../shared/types').RuleStatus;
+
+  private recordRules(state: BuilderState, fallback: boolean): void {
+    const remote = fallback ? 'unavailable' : 'active';
+    this.ruleStatus = {
+      ads: state.adBlock ? remote : 'off',
+      geoIp: state.splitMode === 'foreign' && !appsOnly(state) ? remote : 'off',
+    };
+  }
+
+  public personalPool?: ActivePool;
   public personalClashPort: number | null = null;
   public personalClashSecret: string | null = null;
 
@@ -1217,257 +1195,79 @@ export class SingboxManager {
   async startPersonal(
     state: BuilderState,
     preferredPort?: number,
-    opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
+    opts?: { useElevatedHelper?: boolean }
   ): Promise<number> {
-    const usesRemoteRules = Boolean(state.adBlock || state.splitMode === 'foreign');
-    const listenerTimeoutMs = usesRemoteRules ? 12_000 : 4000;
-    const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
-    if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
-      const [port, clashPort] = await getDistinctFreePorts();
-      const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildPersonalSingboxConfig(
-        port,
-        state,
-        { port: clashPort, secret: clashSecret },
-        { cacheFilePath }
-      );
-      try {
-        const startedPort = await this.personal.startElevated(
-          cfg,
-          port,
-          opts.killSwitchIps || [],
-          listenerTimeoutMs
-        );
-        this.personalClashPort = clashPort;
-        this.personalClashSecret = clashSecret;
-        return startedPort;
-      } catch (err) {
-        this.personalClashPort = null;
-        this.personalClashSecret = null;
-        if (err instanceof StartCancelledError) throw err;
-        const uacCancelled = err instanceof Error && /прав администратора отмен/i.test(err.message);
-        if (usesRemoteRules && !uacCancelled) {
-          this.onLog(
-            '[personal] Не удалось загрузить удалённые списки правил (rule_set) в TUN-режиме — запускаем без них (AdGuard DoH и списки доменов сохраняются).',
-            'warn'
-          );
-          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
-          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
-          const fallbackCfg = buildPersonalSingboxConfig(
-            fallbackPort,
-            state,
-            { port: fallbackClashPort, secret: fallbackClashSecret },
-            { disableRemoteRuleSets: true, cacheFilePath }
-          );
-          try {
-            const startedPort = await this.personal.startElevated(
-              fallbackCfg,
-              fallbackPort,
-              opts.killSwitchIps || [],
-              4000
-            );
-            this.personalClashPort = fallbackClashPort;
-            this.personalClashSecret = fallbackClashSecret;
-            return startedPort;
-          } catch (fbErr) {
-            this.personalClashPort = null;
-            this.personalClashSecret = null;
-            throw fbErr;
-          }
-        }
-        throw err;
-      }
-    }
-    const hasValidPreferred =
-      typeof preferredPort === 'number' &&
-      Number.isInteger(preferredPort) &&
-      preferredPort > 0 &&
-      preferredPort <= 65535;
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let port: number;
-      let clashPort: number;
-      if (attempt === 0 && hasValidPreferred) {
-        port = preferredPort!;
-        const [candidateClash] = await getDistinctFreePorts(port);
-        clashPort = candidateClash;
-      } else {
-        [port, clashPort] = await getDistinctFreePorts();
-      }
-      const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildPersonalSingboxConfig(
-        port,
-        state,
-        { port: clashPort, secret: clashSecret },
-        { cacheFilePath }
-      );
-      try {
-        const startedPort = await this.personal.start(cfg, port, listenerTimeoutMs);
-        this.personalClashPort = clashPort;
-        this.personalClashSecret = clashSecret;
-        return startedPort;
-      } catch (err) {
-        this.personalClashPort = null;
-        this.personalClashSecret = null;
-        if (err instanceof StartCancelledError) throw err;
-        lastErr = err;
-        if (attempt === 1 && usesRemoteRules) {
-          this.onLog(
-            '[personal] Не удалось загрузить удалённые списки правил (rule_set) — запускаем без них (AdGuard DoH сохраняется, если выбран).',
-            'warn'
-          );
-          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
-          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
-          const fallbackCfg = buildPersonalSingboxConfig(
-            fallbackPort,
-            state,
-            { port: fallbackClashPort, secret: fallbackClashSecret },
-            { disableRemoteRuleSets: true, cacheFilePath }
-          );
-          try {
-            const startedPort = await this.personal.start(fallbackCfg, fallbackPort, 4000);
-            this.personalClashPort = fallbackClashPort;
-            this.personalClashSecret = fallbackClashSecret;
-            return startedPort;
-          } catch (fbErr) {
-            this.personalClashPort = null;
-            this.personalClashSecret = null;
-            if (fbErr instanceof StartCancelledError) throw fbErr;
-            lastErr = fbErr;
-          }
-        }
-      }
-    }
-    throw lastErr;
+    return this.startPool(state, undefined, preferredPort, opts);
   }
 
   async startCombined(
-    profiles: Array<{ id: string; label: string; state: BuilderState }>,
+    profiles: ReadyProfile[],
     activeState: BuilderState,
     preferredPort?: number,
-    opts?: { useElevatedHelper?: boolean; killSwitchIps?: string[] }
+    opts?: { useElevatedHelper?: boolean }
   ): Promise<number> {
-    const usesRemoteRules = Boolean(activeState.adBlock || activeState.splitMode === 'foreign');
-    const listenerTimeoutMs = usesRemoteRules ? 12_000 : 4000;
-    const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
-    if (opts?.useElevatedHelper && this.supportsElevatedTunHelper()) {
-      const [port, clashPort] = await getDistinctFreePorts();
-      const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildCombinedSingboxConfig(
-        port,
-        profiles,
-        activeState,
-        { port: clashPort, secret: clashSecret },
-        { cacheFilePath }
-      );
-      try {
-        const startedPort = await this.personal.startElevated(
-          cfg,
-          port,
-          opts.killSwitchIps || [],
-          listenerTimeoutMs
-        );
-        this.personalClashPort = clashPort;
-        this.personalClashSecret = clashSecret;
-        return startedPort;
-      } catch (err) {
-        this.personalClashPort = null;
-        this.personalClashSecret = null;
-        if (err instanceof StartCancelledError) throw err;
-        const uacCancelled = err instanceof Error && /прав администратора отмен/i.test(err.message);
-        if (usesRemoteRules && !uacCancelled) {
-          this.onLog('Общий VPN: не удалось загрузить rule_set в TUN-режиме — пробуем запуск без удалённых правил...', 'warn');
-          const [fallbackPort, fallbackClashPort] = await getDistinctFreePorts();
-          const fallbackClashSecret = crypto.randomBytes(32).toString('hex');
-          const fallbackCfg = buildCombinedSingboxConfig(
-            fallbackPort,
-            profiles,
-            activeState,
-            { port: fallbackClashPort, secret: fallbackClashSecret },
-            { disableRemoteRuleSets: true, cacheFilePath }
-          );
-          try {
-            const startedPort = await this.personal.startElevated(
-              fallbackCfg,
-              fallbackPort,
-              opts.killSwitchIps || [],
-              4000
-            );
-            this.personalClashPort = fallbackClashPort;
-            this.personalClashSecret = fallbackClashSecret;
-            return startedPort;
-          } catch (fbErr) {
-            this.personalClashPort = null;
-            this.personalClashSecret = null;
-            throw fbErr;
-          }
-        }
-        throw err;
-      }
-    }
+    return this.startPool(activeState, profiles, preferredPort, opts);
+  }
 
-    const hasValidPreferred =
-      typeof preferredPort === 'number' &&
-      Number.isInteger(preferredPort) &&
-      preferredPort > 0 &&
-      preferredPort <= 65535;
-    const startWith = async (disableRemoteRuleSets: boolean, usePreferred: boolean): Promise<number> => {
-      let port: number;
-      let clashPort: number;
-      if (usePreferred && hasValidPreferred) {
-        port = preferredPort!;
-        const [candidateClash] = await getDistinctFreePorts(port);
-        clashPort = candidateClash;
-      } else {
-        [port, clashPort] = await getDistinctFreePorts();
-      }
-      const clashSecret = crypto.randomBytes(32).toString('hex');
-      const cfg = buildCombinedSingboxConfig(
-        port,
-        profiles,
-        activeState,
-        { port: clashPort, secret: clashSecret },
-        { disableRemoteRuleSets, cacheFilePath }
-      );
-      try {
-        const started = await this.personal.start(cfg, port, disableRemoteRuleSets ? 4000 : listenerTimeoutMs);
-        this.personalClashPort = clashPort;
-        this.personalClashSecret = clashSecret;
-        return started;
-      } catch (err) {
-        this.personalClashPort = null;
-        this.personalClashSecret = null;
-        throw err;
-      }
+  private async startPool(
+    state: BuilderState,
+    profiles: ReadyProfile[] | undefined,
+    preferredPort?: number,
+    opts?: { useElevatedHelper?: boolean }
+  ): Promise<number> {
+    this.clearPool();
+    const pool = createPool(state, profiles);
+    const elevated = opts?.useElevatedHelper && this.supportsElevatedTunHelper();
+    const usesRemoteRules = hasRemoteRules(state);
+    const cacheFilePath = path.join(app.getPath('userData'), 'singbox-cache.db');
+    const preferred = !elevated && preferredPort && Number.isInteger(preferredPort) &&
+      preferredPort >= 1024 && preferredPort <= 65535 ? preferredPort : undefined;
+    const start = async (fallback: boolean, portHint?: number) => {
+      const [port, clashPort, probePort] = await allocateVpnPorts(portHint);
+      const secret = crypto.randomBytes(32).toString('hex');
+      const probe = { port: probePort, password: crypto.randomBytes(32).toString('hex') };
+      const config = buildPoolConfig(port, state, pool, { port: clashPort, secret, probe }, {
+        cacheFilePath, disableRemoteRuleSets: fallback,
+      });
+      const timeout = usesRemoteRules && !fallback ? 12_000 : 4000;
+      const started = elevated
+        ? await this.personal.startElevated(config, port, state.killSwitch ? [...new Set(pool.map(node => node.ip))] : [], timeout)
+        : await this.personal.start(config, port, timeout);
+      this.personalClashPort = clashPort;
+      this.personalClashSecret = secret;
+      this.personalPool = {
+        nodes: pool.map(({ tag, name, ip }) => ({ tag, name, ip })),
+        mode: selectionMode(state, pool),
+        probe,
+      };
+      this.recordRules(state, fallback);
+      return started;
     };
 
-    try {
-      return await startWith(false, true);
-    } catch (err) {
-      if (err instanceof StartCancelledError) throw err;
-      if (hasValidPreferred) {
-        try {
-          return await startWith(false, false);
-        } catch (retryErr) {
-          if (retryErr instanceof StartCancelledError) throw retryErr;
-          if (usesRemoteRules) {
-            this.onLog('Общий VPN: не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
-            return await startWith(true, false);
-          }
-          throw retryErr;
-        }
+    // Preserve the preferred-port retry and the existing remote rule fallback.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await start(false, attempt === 0 ? preferred : undefined);
+      } catch (error) {
+        if (error instanceof StartCancelledError ||
+            (elevated && error instanceof Error && /прав администратора отмен/i.test(error.message))) throw error;
+        if (attempt === 0 && !elevated && (preferred || !profiles)) continue;
+        if (!usesRemoteRules) throw error;
+        this.onLog('[personal] Не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
+        return start(true);
       }
-      if (usesRemoteRules) {
-        this.onLog('Общий VPN: не удалось загрузить rule_set — пробуем запуск без удалённых правил...', 'warn');
-        return await startWith(true, false);
-      }
-      throw err;
     }
   }
 
-  async stopPersonal(): Promise<void> {
+  private clearPool(): void {
+    this.ruleStatus = undefined;
+    this.personalPool = undefined;
     this.personalClashPort = null;
     this.personalClashSecret = null;
+  }
+
+  async stopPersonal(): Promise<void> {
+    this.clearPool();
     await this.personal.stop();
   }
 
@@ -1495,12 +1295,12 @@ export class SingboxManager {
   }
 
   async disposeAll(): Promise<void> {
-    this.personalClashPort = null;
-    this.personalClashSecret = null;
+    this.clearPool();
     await Promise.all([this.bootstrap.dispose(), this.personal.dispose(), this.telegram.dispose()]);
   }
 
   async stopAll(): Promise<void> {
+    this.clearPool();
     await Promise.all([this.bootstrap.stop(), this.personal.stop(), this.telegram.stop()]);
   }
 }

@@ -26,7 +26,7 @@ export type WizardStep = 1 | 2 | 3 | 4;
 export type DnsUpstream = 'cloudflare' | 'quad9' | 'adguard';
 export type UtlsFingerprint = 'chrome' | 'firefox' | 'safari' | 'randomized';
 export type TlsFragmentMode = 'off' | 'fragment' | 'record';
-export type SplitTunnelMode = 'all' | 'foreign';
+export type SplitTunnelMode = 'all' | 'foreign' | 'sites';
 export type AppsSplitMode = 'exclude' | 'include';
 export type ConnectionMode = 'proxy' | 'tun';
 export type UpdateSeverity = 'normal' | 'important' | 'critical';
@@ -107,6 +107,7 @@ export interface BuilderState {
   adBlock?: boolean;
   splitMode?: SplitTunnelMode;
   directDomains?: string[];
+  vpnDomains?: string[];
   connectionMode?: ConnectionMode;
   lastUpdateCheck?: number;
   minimizeToTray?: boolean;
@@ -122,6 +123,7 @@ export interface BuilderState {
   hotkey?: string;
   language?: LanguagePref;
   theme?: ThemePref;
+  subscriptionTitle?: string;
   selectedNodeTag?: string;
 }
 
@@ -132,7 +134,52 @@ export interface NodeDelayInfo {
   error?: string;
 }
 
+export interface VpnNode {
+  tag: string;
+  ip: string;
+  name: string;
+}
+
+export type ServiceGoal = 'youtube' | 'discord' | 'ai';
+export interface ServiceNodeResult { tag: string; ok: boolean; latencyMs?: number; error?: string }
+export interface DiagnosticStep {
+  label: string;
+  status: 'ok' | 'fail' | 'skip';
+  detail: string;
+}
+
+export interface NodeHealthStatus {
+  serviceGoal?: ServiceGoal;
+  mode: string;
+  active?: VpnNode;
+  phase: 'checking' | 'ready' | 'degraded' | 'unavailable' | 'offline' | 'unknown';
+  checkedAt?: number;
+  reserves: number;
+  delays: Record<string, number | null>;
+  nodes: VpnNode[];
+}
+
+export interface VpnSession {
+  id: string;
+  application: string;
+  host: string;
+  destination: string;
+  network: string;
+  chain: string[];
+  rule: string;
+  upload: number;
+  download: number;
+}
+
+export interface RuleStatus {
+  ads: 'off' | 'active' | 'unavailable';
+  geoIp: 'off' | 'active' | 'unavailable';
+}
+
 export interface ProxyStatus {
+  nodeHealth?: NodeHealthStatus;
+  rules?: RuleStatus;
+  sessionId?: number;
   bootstrapConfigured: boolean;
   bootstrapRunning: boolean;
   bootstrapPort: number | null;

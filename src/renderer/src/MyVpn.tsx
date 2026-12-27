@@ -1,4 +1,6 @@
+import { ServicePicker } from './ServicePicker';
 import React, { useEffect, useState } from 'react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
   LeakTestReport,
@@ -21,7 +23,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} ГБ`;
 }
 
-function formatRate(bps: number): string {
+export function formatRate(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '0 КБ/с';
   if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} КБ/с`;
   return `${(bps / (1024 * 1024)).toFixed(2)} МБ/с`;
@@ -85,7 +87,6 @@ interface ConnectionProps {
   elevated?: boolean;
   nodes?: Array<[string, string]>;
   selectedNodeTag?: string;
-  nodeDelays?: Record<string, number | null>;
   publicIp?: PublicIpInfo | null;
   checkingPublicIp?: boolean;
   onCheckPublicIp?: () => void;
@@ -106,7 +107,6 @@ export function VpnConnection({
   elevated = true,
   nodes = [],
   selectedNodeTag = 'auto',
-  nodeDelays = {},
   publicIp = null,
   checkingPublicIp = false,
   onCheckPublicIp,
@@ -116,6 +116,9 @@ export function VpnConnection({
   onToggle,
 }: ConnectionProps) {
   const { myVpnRunning, reconnecting, proxyProtectionActive, systemProxyEnabled, myVpnPort, tunActive } = status ?? {};
+  const health = status?.nodeHealth;
+  const pool = health?.nodes ?? nodes.map(([ip, name], index) => ({ tag: 'node-' + (index + 1), ip, name }));
+  const mode = health?.mode ?? selectedNodeTag;
   const canStop = Boolean(myVpnRunning || reconnecting || systemProxyEnabled || proxyProtectionActive);
   const connection = reconnecting
     ? { tone: 'warn', label: 'Переподключение' }
@@ -152,7 +155,7 @@ export function VpnConnection({
         <p className="muted">
           {myVpnRunning
             ? tunActive
-              ? 'Весь трафик ОС идёт через TUN (strict_route Kill Switch).'
+              ? 'TUN обрабатывает трафик по правилам маршрутизации.'
               : myVpnPort
                 ? `Системный прокси включён · 127.0.0.1:${myVpnPort}`
                 : 'Системный прокси включён'
@@ -232,38 +235,26 @@ export function VpnConnection({
           </p>
         </div>
       )}
-      {onSelectNode && nodes.length > 0 && (
-        <div style={{ display: 'grid', gap: 6 }}>
-          <label style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-            Сервер Gcore
-          </label>
+      {onSelectNode && pool.length > 0 && (
+        <div className="vpn-node-picker">
+          <span className="muted">Сервер Gcore</span>
           <DsSelect
-            value={
-              selectedNodeTag && nodes.some((_, i) => `node-${i + 1}` === selectedNodeTag)
-                ? selectedNodeTag
-                : 'auto'
-            }
-            onValueChange={(val) => onSelectNode(val)}
-            disabled={busy}
+            value={mode === 'priority' || pool.some(node => node.tag === mode) ? mode : 'auto'}
+            onValueChange={onSelectNode}
+            disabled={busy || reconnecting || (myVpnRunning && !health)}
             ariaLabel="Выбор сервера Gcore"
             options={[
-              {
-                value: 'auto',
-                label: nodeDelays.auto
-                  ? `Авто (лучший пинг) · ${nodeDelays.auto} мс`
-                  : 'Авто (лучший пинг)',
-              },
-              ...nodes.map(([ip, name], idx) => {
-                const tag = `node-${idx + 1}`;
-                const delay = nodeDelays[tag];
+              { value: 'auto', label: 'Авто (лучший пинг)' },
+              { value: 'priority', label: 'По приоритету списка' },
+              ...pool.map(({ tag, ip, name }) => {
+                const delay = health?.delays[tag];
                 const base = name ? `${name} (${ip})` : ip;
-                return {
-                  value: tag,
-                  label: delay ? `${base} · ${delay} мс` : base,
-                };
+                const suffix = delay ? ` · ${delay} мс` : delay === null ? ' · Нет ответа' : '';
+                return { value: tag, label: base + suffix };
               }),
             ]}
           />
+          {myVpnRunning && !reconnecting && <ActiveNode status={status} />}
         </div>
       )}
       <div className="row-wrap">
@@ -290,17 +281,85 @@ export function VpnConnection({
   );
 }
 
+export function ActiveNode({ status }: { status: ProxyStatus | null }) {
+  const health = status?.nodeHealth;
+  const active = health?.active;
+  const delay = active && health?.delays[active.tag];
+  const message = {
+    checking: 'Проверяем узел…',
+    ready: '',
+    degraded: 'Узел не отвечает',
+    unavailable: 'Ищем рабочий узел',
+    offline: 'Нет сети',
+    unknown: 'Нет данных от ядра',
+  }[health?.phase ?? 'checking'];
+  return <><div className="vpn-active-node" role="status" aria-live="polite">
+    {active && <span title={active.ip}>{active.name || active.ip}</span>}
+    {delay && <span>{delay} мс</span>}
+    {message && <span className={health?.phase === 'checking' ? 'muted' : 'warn'}>{message}</span>}
+    {health?.checkedAt && <span className="muted">Резервов · {health.reserves}</span>}
+  </div>{status && <ServicePicker status={status} />}</>;
+}
+
+export function VpnRules({ status, busy, onRetry }: {
+  status: ProxyStatus; busy: boolean; onRetry: () => void;
+}) {
+  const { rules } = status;
+  if (!rules || !status.myVpnRunning || status.reconnecting) return null;
+  const labels = { off: 'Выключена', active: 'Включена', unavailable: 'Список недоступен' };
+  const failed = rules.ads === 'unavailable' || rules.geoIp === 'unavailable';
+  return <section className="card vpn-rules" aria-label="Правила подключения">
+    <div className="row-wrap">
+      <h2>Правила подключения</h2>
+      {failed && <button className="ds-btn" disabled={busy} onClick={onRetry}>
+        <RefreshCw size={15} aria-hidden />Повторить загрузку
+      </button>}
+    </div>
+    <div className="row-wrap" role="status">
+      <span className={rules.ads === 'unavailable' ? 'warn' : ''}>Блокировка рекламы · {labels[rules.ads]}</span>
+      <span className={rules.geoIp === 'unavailable' ? 'warn' : ''}>Маршрутизация по IP России · {labels[rules.geoIp]}</span>
+    </div>
+    {failed && <p className="muted">VPN работает без недоступных списков. Повторная загрузка временно отключит VPN{status.killSwitchActive ? ' и Kill Switch' : ''}.</p>}
+  </section>;
+}
+
 interface SubscriptionProps {
+  title?: string;
+  busy?: boolean;
+  onPublish?: (title: string) => void;
   url: string;
   qr: string | null;
   copied: boolean;
   onCopy: () => void;
 }
 
-export function VpnSubscription({ url, qr, copied, onCopy }: SubscriptionProps) {
+export function VpnSubscription({ url, qr, copied, onCopy, title = '', busy, onPublish }: SubscriptionProps) {
+  const [name, setName] = useState(title);
+  useEffect(() => setName(title), [title]);
+  const [opening, setOpening] = useState(false);
+  const [message, setMessage] = useState('');
+  async function openHiddify() {
+    setOpening(true);
+    setMessage('');
+    try {
+      const result = await window.vpnApi.openHiddify();
+      setMessage(result.ok ? 'Подтвердите добавление профиля в Hiddify.' : result.error || 'Проверьте установку Hiddify.');
+    } catch {
+      setMessage('Не удалось открыть Hiddify. Скопируйте ссылку и добавьте её вручную.');
+    } finally {
+      setOpening(false);
+    }
+  }
+
   return (
     <section className="card" aria-labelledby="vpn-subscription-title">
       <h2 id="vpn-subscription-title">Ваша ссылка подписки</h2>
+      {onPublish && <details>
+        <summary>Настройки подписки</summary>
+        <label>Имя профиля<input value={name} maxLength={80} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+        <p className="muted">Обновление в клиенте каждые 12 часов. После публикации телефон получает новые IP по прежней ссылке. Клиент должен поддерживать автообновление подписок.</p>
+        <button disabled={busy} onClick={() => onPublish(name)}>Проверить и опубликовать</button>
+      </details>}
       {url ? (
         <>
           <div className="vpn-subscription">
@@ -313,6 +372,10 @@ export function VpnSubscription({ url, qr, copied, onCopy }: SubscriptionProps) 
               ? 'Скопируйте ссылку и импортируйте её в VPN-клиент.'
               : 'Отсканируйте QR-код в VPN-клиенте на телефоне или импортируйте ссылку.'}</p>
           </div>
+          <button className="ds-btn ds-btn-primary" disabled={opening} aria-busy={opening} onClick={openHiddify}>
+            <ExternalLink size={16} aria-hidden />{opening ? 'Открываем…' : 'Открыть в Hiddify'}
+          </button>
+          {message && <p role="status">{message}</p>}
           <div className="kv-row">
             <span className="mono">{url}</span>
             <button className="sm" onClick={onCopy}>{copied ? 'Скопировано' : 'Копировать'}</button>
@@ -334,7 +397,14 @@ interface DiagnosticsProps {
 }
 
 export function VpnDiagnostics({ ready, busy, checking, report, proxy, proxyRunning, onCheck }: DiagnosticsProps) {
-  const rows = [
+  const rows = report?.steps ? [
+    ...report.steps.map(step => ({ label: step.label, result: {
+      tone: step.status === 'ok' ? 'ok' : step.status === 'fail' ? 'err' : 'muted', text: step.detail,
+    } })),
+    { label: 'Запрос через туннель', result: proxy
+      ? { tone: proxy.ok ? 'ok' : 'err', text: proxy.ok ? 'Ответ HTTP 204 получен.' : proxy.error || 'Нет ответа.' }
+      : { tone: 'muted', text: 'Запустите VPN для проверки.' } },
+  ] : [
     { label: 'Подписка', result: report?.subscription.ok
       ? { tone: 'ok', text: report.subscription.latencyMs != null ? `Доступна · ${report.subscription.latencyMs} мс` : 'Доступна' }
       : report && { tone: 'err', text: report.subscription.error || 'Подписка недоступна' } },
@@ -363,7 +433,7 @@ export function VpnDiagnostics({ ready, busy, checking, report, proxy, proxyRunn
             </div>
           ))}
         </dl>
-        {!checking && report && <p className="muted vpn-check-advice">{diagnosticAdvice(report, proxy, proxyRunning)}</p>}
+        {!checking && report && <p className="muted vpn-check-advice">{report.steps ? report.steps.find(step => step.status === 'fail')?.detail : diagnosticAdvice(report, proxy, proxyRunning)}</p>}
       </div>
     </section>
   );

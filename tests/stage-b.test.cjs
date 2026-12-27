@@ -124,8 +124,21 @@ test('real sing-box.exe validates personal config with experimental.clash_api', 
       strictTls13: true,
       utlsFingerprint: 'chrome',
     },
-    { port: 19090, secret: 'a'.repeat(64) }
+    { port: 19090, secret: 'a'.repeat(64), probe: { port: 19091, password: 'b'.repeat(64) } },
+    { cacheFilePath: 'test-cache.db' }
   );
+  for (const tag of ['proxy', 'auto']) {
+    assert.equal(cfg.outbounds.find(out => out.tag === tag).interrupt_exist_connections, false);
+  }
+  assert.equal(cfg.experimental.cache_file.cache_id.length, 64);
+  const probe = cfg.inbounds.find(input => input.tag === 'health-in');
+  assert.equal(probe.listen, '127.0.0.1');
+  assert.equal(probe.listen_port, 19091);
+  assert.equal(probe.users[0].password, 'b'.repeat(64));
+  assert.equal(cfg.route.rules[0].auth_user, 'node-1');
+  assert.equal(cfg.route.rules[0].outbound, 'node-1');
+  assert.equal(cfg.route.rules[1].inbound, 'health-in');
+  assert.equal(cfg.route.rules[1].action, 'reject');
   assert.equal(cfg.experimental.clash_api.external_controller, '127.0.0.1:19090');
   assert.equal(cfg.experimental.clash_api.secret, 'a'.repeat(64));
 

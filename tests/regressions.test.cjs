@@ -34,7 +34,7 @@ function fixture(platform = 'win32', execFile) {
     const module = { exports: {} };
     vm.runInNewContext(code, {
       module,
-      Buffer,
+      Buffer, URL, URLSearchParams,
       process: { platform, env: {} },
       require(id) {
         if (id in mocks) return mocks[id];

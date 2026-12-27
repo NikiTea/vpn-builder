@@ -45,6 +45,14 @@ const api = {
 
   openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; warning?: string; error?: string }> =>
     ipcRenderer.invoke('browser:openUrl', url, useProxy),
+  publishCombinedSubscription: (): Promise<{ ok: boolean; url?: string; error?: string }> => ipcRenderer.invoke('subscription:publishCombined'),
+  openHiddify: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('subscription:openHiddify'),
+  previewRoute: (domain: string, application: string, draft: { directDomains: string[]; vpnDomains: string[] }): Promise<string> =>
+    ipcRenderer.invoke('myvpn:previewRoute', domain, application, draft),
+  connections: (sessionId: number, closeId?: string): Promise<{ connections?: import('../shared/types').VpnSession[]; error?: string }> =>
+    ipcRenderer.invoke('myvpn:connections', sessionId, closeId),
+  retryRules: (sessionId: number): Promise<{ ok: boolean; status: ProxyStatus; error?: string; state?: BuilderState }> =>
+    ipcRenderer.invoke('myvpn:retryRules', sessionId),
   openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('browser:openExternal', url),
   clearBrowserCookies: (): Promise<{ ok: boolean; error?: string }> =>
@@ -81,6 +89,8 @@ const api = {
   gcoreAutoSetup: (apiToken: string): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> =>
     ipcRenderer.invoke('gcore:autoSetup', apiToken),
 
+  diagnosePath: (): Promise<import('../shared/types').DiagnosticStep[]> => ipcRenderer.invoke('myvpn:diagnosePath'),
+  serviceNode: (goal: import('../shared/types').ServiceGoal): Promise<{ ok: boolean; results?: import('../shared/types').ServiceNodeResult[]; error?: string }> => ipcRenderer.invoke('myvpn:serviceNode', goal),
   diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => ipcRenderer.invoke('myvpn:diagnose'),
   selectMyVpnNode: (tag: string): Promise<{ ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string }> =>
     ipcRenderer.invoke('myvpn:selectNode', tag),
@@ -96,8 +106,9 @@ const api = {
     utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
     tlsFragment?: 'off' | 'fragment' | 'record';
     adBlock?: boolean;
-    splitMode?: 'all' | 'foreign';
+    splitMode?: 'all' | 'foreign' | 'sites';
     directDomains?: string[];
+    vpnDomains?: string[];
     directApps?: string[];
     appsSplitMode?: 'exclude' | 'include';
     chainProxyUrl?: string;

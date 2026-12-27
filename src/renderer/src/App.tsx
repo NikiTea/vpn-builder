@@ -2,15 +2,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Toaster, toast } from 'sonner';
-import { ArrowLeft, Layers, SlidersHorizontal, Wand2 } from 'lucide-react';
+import { Activity, ArrowLeft, Layers, SlidersHorizontal, Wand2 } from 'lucide-react';
 import gcoreStartFreeImg from './assets/guides/gcore-start-free.jpg';
 import gcoreCreateResourceImg from './assets/guides/gcore-create-resource.png';
 import gcoreCreatedImg from './assets/guides/gcore-created.jpg';
 import gcoreMenuWebsocketsImg from './assets/guides/gcore-menu-websockets.png';
 import gcoreWebsocketsOnImg from './assets/guides/gcore-websockets-on.png';
 import gcoreWaapDisableImg from './assets/guides/gcore-waap-disable.png';
-import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription } from './MyVpn';
+import { VpnConnection, VpnDiagnostics, VpnLeakTest, VpnSpeedTest, VpnSubscription, VpnRules } from './MyVpn';
 import { VpnSettings } from './VpnSettings';
+import { Connections } from './Connections';
 import { AllVpnTab } from './AllVpnTab';
 import { resolveLocale, resolveTheme } from './lib/i18n';
 import { ConsoleDrawer, type LogEntry } from './ConsoleDrawer';
@@ -155,7 +156,7 @@ export default function App() {
   const [activeProfileId, setActiveProfileId] = useState('default');
   const profileDialog = React.useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState<WizardStep>(1);
-  const [finalTab, setFinalTab] = useState<'main' | 'all' | 'settings'>('main');
+  const [finalTab, setFinalTab] = useState<'main' | 'all' | 'settings' | 'connections'>('main');
   const [detailedProfiles, setDetailedProfiles] = useState<ProfileOverviewItem[]>([]);
   const [loadingDetailedProfiles, setLoadingDetailedProfiles] = useState(false);
   const [status, setStatus] = useState<ProxyStatus | null>(null);
@@ -207,7 +208,7 @@ export default function App() {
   const [scanResults, setScanResults] = useState<GcoreNodeTestResult[]>([]);
   const [selectedScanIps, setSelectedScanIps] = useState<Set<string>>(new Set());
   const [scanSkipped, setScanSkipped] = useState(0);
-  const [directDomainsText, setDirectDomainsText] = useState('');
+  const [siteToEdit, setSiteToEdit] = useState('');
   const [directAppsText, setDirectAppsText] = useState('');
   const [isElevated, setIsElevated] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -223,6 +224,7 @@ export default function App() {
   const ipCheckRevisionRef = React.useRef(0);
   const navigate = (next: WizardStep) => {
     setBanner(null);
+    setSiteToEdit('');
     setFinalTab('main');
     setStep(next);
   };
@@ -239,58 +241,15 @@ export default function App() {
   const vpnReady = isVpnReady(state);
   const subUrl = vpnReady && state ? `https://${state.gcoreDomain}/${state.securePath}/gcore` : '';
   const nodeTests = useMemo(() => Object.fromEntries(directChecks?.nodes?.map(node => [node.ip, node]) ?? []), [directChecks]);
-  const [nodeDelays, setNodeDelays] = useState<Record<string, number | null>>({});
-
-  useEffect(() => {
-    if (!status?.myVpnRunning || step !== 4 || finalTab !== 'main') {
-      if (!status?.myVpnRunning) setNodeDelays({});
-      return;
-    }
-    let cancelled = false;
-    let timer: number | undefined;
-    const schedule = () => {
-      if (cancelled || document.hidden) return;
-      timer = window.setTimeout(() => {
-        void poll();
-      }, 8000);
-    };
-    const poll = async () => {
-      if (cancelled || document.hidden) return;
-      try {
-        const res = await window.vpnApi.getMyVpnNodeDelays();
-        if (!cancelled && res?.ok && res.delays) setNodeDelays(res.delays);
-      } catch {
-        // ignore transient delay poll errors
-      }
-      schedule();
-    };
-    const onVisibility = () => {
-      if (document.hidden) {
-        window.clearTimeout(timer);
-      } else {
-        window.clearTimeout(timer);
-        void poll();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    void poll();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [status?.myVpnRunning, step, finalTab]);
-
   const handleSelectNode = async (tag: string) => {
     try {
       const res = await window.vpnApi.selectMyVpnNode(tag);
       if (res.ok && res.state) {
         setState(res.state);
-        if (res.appliedLive) {
-          toast.success(tag === 'auto' ? 'Режим: Авто (лучший пинг)' : `Сервер переключён: ${tag}`);
-        } else {
-          toast.info(tag === 'auto' ? 'Выбран режим Авто (применится при запуске)' : `Выбран ${tag} (применится при запуске)`);
-        }
+        const label = tag === 'auto' ? 'Авто' : tag === 'priority' ? 'По приоритету'
+          : status?.nodeHealth?.nodes.find(node => node.tag === tag)?.name || tag;
+        if (res.appliedLive) toast.success('Выбран режим · ' + label);
+        else toast.info(label + ' · применится при запуске');
       } else if (!res.ok) {
         toast.error(res.error || 'Не удалось переключить сервер');
       }
@@ -302,7 +261,7 @@ export default function App() {
   useEffect(() => {
     connectionRevision.current += 1;
     setProxyCheck(null);
-  }, [status?.myVpnRunning, status?.myVpnPort, status?.reconnecting]);
+  }, [status?.myVpnRunning, status?.myVpnPort, status?.reconnecting, status?.nodeHealth?.active?.tag]);
 
   const panelUrl = useMemo(() => {
     if (!state?.mainDomain || !state?.securePath) return '';
@@ -380,7 +339,6 @@ export default function App() {
       setBrowserName(init.browserName);
       setGcoreInput(init.state.pendingGcoreDomain || init.state.gcoreDomain || '');
       setTgLan(Boolean(init.state.tgProxyLan));
-      setDirectDomainsText((init.state.directDomains || []).join('\n'));
       setDirectAppsText((init.state.directApps || []).join('\n'));
       setIsElevated(init.elevated !== false);
 
@@ -589,12 +547,6 @@ export default function App() {
 
   useEffect(() => {
     if (state) {
-      setDirectDomainsText((state.directDomains || []).join('\n'));
-    }
-  }, [state?.directDomains]);
-
-  useEffect(() => {
-    if (state) {
       setDirectAppsText((state.directApps || []).join('\n'));
     }
   }, [state?.directApps]);
@@ -709,7 +661,7 @@ export default function App() {
       window.clearTimeout(timer);
       ipCheckRevisionRef.current += 1;
     };
-  }, [status?.myVpnRunning, status?.reconnecting, state?.selectedNodeTag]);
+  }, [status?.myVpnRunning, status?.reconnecting, status?.nodeHealth?.active?.tag]);
 
   const refreshDetailedProfiles = async () => {
     if (!window.vpnApi) return;
@@ -787,8 +739,9 @@ export default function App() {
     utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
     tlsFragment?: 'off' | 'fragment' | 'record';
     adBlock?: boolean;
-    splitMode?: 'all' | 'foreign';
+    splitMode?: 'all' | 'foreign' | 'sites';
     directDomains?: string[];
+    vpnDomains?: string[];
     directApps?: string[];
     appsSplitMode?: 'exclude' | 'include';
     chainProxyUrl?: string;
@@ -802,7 +755,7 @@ export default function App() {
       setState(updated);
       if (status?.myVpnRunning || status?.tgProxyRunning) {
         toast.info('Настройки сохранены. Перезапустите VPN для применения.');
-        setBanner({ type: 'info', text: 'Настройки шифрования сохранены. Перезапустите VPN / Telegram-прокси для применения.' });
+        setBanner({ type: 'info', text: 'Настройки сохранены. Перезапустите VPN / Telegram-прокси для применения.' });
       } else {
         toast.success('Настройки сохранены');
       }
@@ -884,7 +837,6 @@ export default function App() {
       setState(res.state);
       setGcoreInput(res.state.pendingGcoreDomain || res.state.gcoreDomain || '');
       setTgLan(!!res.state.tgProxyLan);
-      setDirectDomainsText((res.state.directDomains || []).join('\n'));
       setDirectAppsText((res.state.directApps || []).join('\n'));
       setPortablePass('');
       setConfirmRotate(false);
@@ -932,7 +884,6 @@ export default function App() {
       setState(restored);
       setGcoreInput(restored.pendingGcoreDomain || restored.gcoreDomain || '');
       setTgLan(!!restored.tgProxyLan);
-      setDirectDomainsText((restored.directDomains || []).join('\n'));
       setDirectAppsText((restored.directApps || []).join('\n'));
       setConfirmRotate(false);
       toast.success('Конфигурация восстановлена');
@@ -1171,6 +1122,27 @@ export default function App() {
     } finally {
       setAction('');
       setBusy(false);
+    }
+  };
+
+  const retryRules = async () => {
+    if (actionLockRef.current || status?.sessionId === undefined) return;
+    actionLockRef.current = true;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const result = await window.vpnApi.retryRules(status.sessionId);
+      setStatus(result.status);
+      if (result.state) setState(result.state);
+      if (!result.ok) setBanner({ type: 'err', text: result.error || 'Не удалось перезапустить VPN.' });
+      else if (result.status.rules && Object.values(result.status.rules).includes('unavailable')) {
+        toast.warning('Списки по-прежнему недоступны.');
+      } else toast.success('Подключение обновлено');
+    } catch {
+      setBanner({ type: 'err', text: 'Не удалось повторить загрузку правил.' });
+    } finally {
+      setBusy(false);
+      actionLockRef.current = false;
     }
   };
 
@@ -1927,9 +1899,21 @@ export default function App() {
                   Общий VPN
                 </button>
                 <button
+                  className="ds-btn"
+                  disabled={busy}
+                  aria-pressed={finalTab === 'connections'}
+                  onClick={() => setFinalTab(finalTab === 'connections' ? 'main' : 'connections')}
+                >
+                  {finalTab === 'connections' ? <ArrowLeft size={14} /> : <Activity size={14} />}
+                  {finalTab === 'connections' ? 'К подключению' : 'Соединения'}
+                </button>
+                <button
                   className={`ds-btn ${finalTab === 'settings' ? 'ds-btn-primary' : ''}`}
                   disabled={busy}
-                  onClick={() => setFinalTab(finalTab === 'settings' ? 'main' : 'settings')}
+                  onClick={() => {
+                    setSiteToEdit('');
+                    setFinalTab(finalTab === 'settings' ? 'main' : 'settings');
+                  }}
                 >
                   {finalTab === 'settings' ? <ArrowLeft size={14} /> : <SlidersHorizontal size={14} />}
                   {finalTab === 'settings' ? 'К подключению' : 'Настройки и IP'}
@@ -1951,7 +1935,6 @@ export default function App() {
                     elevated={isElevated}
                     nodes={state?.nodes || []}
                     selectedNodeTag={state?.selectedNodeTag || 'auto'}
-                    nodeDelays={nodeDelays}
                     publicIp={publicIp}
                     checkingPublicIp={checkingPublicIp}
                     onCheckPublicIp={() => void handleCheckPublicIp()}
@@ -1959,8 +1942,21 @@ export default function App() {
                     onChangeMode={(mode) => void handleSecuritySetting({ connectionMode: mode })}
                     onRelaunchElevated={() => void handleRelaunchElevated()}
                     onToggle={() => void handleToggleMyVpn()} />
-                  <VpnSubscription url={subUrl} qr={subscriptionQr?.url === subUrl ? subscriptionQr.data : null}
+                  <VpnSubscription key={subUrl} url={subUrl} qr={subscriptionQr?.url === subUrl ? subscriptionQr.data : null}
+                    title={state?.subscriptionTitle || state?.projectName} busy={busy} onPublish={(title) => {
+                      void (async () => {
+                        setBusy(true);
+                        try {
+                          setState(await window.vpnApi.updateState({ subscriptionTitle: title }));
+                          const result = await deploy();
+                          if (!result.ok) throw new Error(result.error);
+                          toast.success('Подписка проверена и опубликована. Ссылка сохранена.');
+                        } catch (error) { toast.error(String(error)); }
+                        finally { setBusy(false); }
+                      })();
+                    }}
                     copied={copiedKey === 'sub'} onCopy={() => void copy('sub', subUrl)} />
+                  {status && <VpnRules status={status} busy={busy} onRetry={() => void retryRules()} />}
                   <VpnDiagnostics ready={vpnReady} busy={busy} checking={busy && action === 'diagnose'}
                     report={directChecks} proxy={proxyCheck} proxyRunning={Boolean(status?.myVpnRunning && !status.reconnecting)}
                     onCheck={() => void handleRunDiagnostics(true)} />
@@ -2055,6 +2051,11 @@ export default function App() {
                   </div>
                 </details>
               </motion.div>
+            ) : finalTab === 'connections' ? (
+              <Connections key={status?.sessionId} status={status} onEdit={host => {
+                setSiteToEdit(host);
+                setFinalTab('settings');
+              }} />
             ) : finalTab === 'all' ? (
               <AllVpnTab
                 profiles={detailedProfiles}
@@ -2078,6 +2079,8 @@ export default function App() {
                 transition={MOTION_TAB}
               >
               <VpnSettings
+                initialSection={siteToEdit ? 'routing' : 'nodes'}
+                siteToEdit={siteToEdit}
                 state={state}
                 status={status}
                 panelUrl={panelUrl}
@@ -2100,7 +2103,6 @@ export default function App() {
                 scanResults={scanResults}
                 selectedScanIps={selectedScanIps}
                 scanSkipped={scanSkipped}
-                directDomainsText={directDomainsText}
                 directAppsText={directAppsText}
                 chainProxyDraft={chainProxyDraft}
                 configPreview={configPreview}
@@ -2136,7 +2138,6 @@ export default function App() {
                 onExportDiagnostics={() => void handleExportDiagnostics()}
                 onPickDirectApp={() => void handlePickDirectApp()}
                 onRelaunchElevated={() => void handleRelaunchElevated()}
-                onSetDirectDomainsText={setDirectDomainsText}
                 onSetDirectAppsText={setDirectAppsText}
                 onRunNodePing={() => void handleRunDiagnostics(false)}
                 onRedeployWithIps={() => void handleRedeployWithIps()}

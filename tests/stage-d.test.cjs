@@ -301,7 +301,7 @@ test('index.ts TUN mode skips sysProxy.enable when elevated and falls back to pr
   // Diagnose returns clear message in TUN mode
   const diag = await elev.handlers.get('myvpn:diagnose')({});
   assert.equal(diag.ok, false);
-  assert.match(diag.error, /Leak Test/);
+  assert.match(diag.error, /проверки активного узла/);
 
   // 2. Non-elevated: refuses TUN, rolls back connectionMode to 'proxy', does NOT enable sysProxy
   const nonElev = createIndexHarness({ elevated: false, initialMode: 'tun' });
@@ -316,6 +316,38 @@ test('index.ts TUN mode skips sysProxy.enable when elevated and falls back to pr
   elev.appEmitter.emit('before-quit', { preventDefault() {} });
   nonElev.appEmitter.emit('before-quit', { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 10));
+});
+
+test('elevated TUN receives the full active pool for Kill Switch, including combined reserves', async () => {
+  const { SingboxManager } = loadTsModule('src/main/singbox.ts', {
+    mocks: {
+      electron: { app: { isPackaged: false, getPath: () => '.', getAppPath: () => '.' } },
+      './bootstrap.generated': { BOOTSTRAP_CONFIG: { enabled: false } },
+    },
+  });
+  const manager = new SingboxManager(() => {});
+  const state = {
+    projectName: 'tun-test', vlUUID: '11111111-2222-4333-8444-555555555555',
+    gcoreDomain: 'cdn.example.org', nodes: [['92.223.84.84', 'NL']], connectionMode: 'tun', killSwitch: true,
+  };
+  const profiles = [
+    { id: 'one', state },
+    { id: 'two', state: { ...state, nodes: [['185.158.211.186', 'PL'], ['92.223.84.84', 'NL']] } },
+  ];
+  let received;
+  manager.personal.startElevated = async (cfg, port, ips) => {
+    received = { cfg, ips: Array.from(ips) };
+    return port;
+  };
+  await manager.startCombined(profiles, state, undefined, { useElevatedHelper: true });
+  assert.deepEqual(received.ips, ['92.223.84.84', '185.158.211.186']);
+  const tun = received.cfg.inbounds.find(input => input.type === 'tun');
+  for (const ip of received.ips) assert.ok(tun.route_exclude_address.includes(ip + '/32'));
+  const health = received.cfg.inbounds.find(input => input.tag === 'health-in');
+  assert.equal(health.users.length, 3);
+  assert.equal(new Set([manager.personalClashPort, health.listen_port, received.cfg.inbounds[0].listen_port]).size, 3);
+  assert.notEqual(manager.personalClashSecret, health.users[0].password);
+  assert.equal(manager.personalClashSecret.length, 64);
 });
 
 test('index.ts TUN mode uses elevated helper when non-elevated and supportsElevatedTunHelper is true', async () => {
@@ -335,7 +367,6 @@ test('index.ts TUN mode uses elevated helper when non-elevated and supportsEleva
   assert.equal(h.getCalls().sysEnableCalls, 0);
   assert.equal(h.getCalls().ksEnableCalls, 0, 'Kill Switch should be delegated to elevated helper');
   assert.equal(h.getCalls().lastStartPersonalOpts?.useElevatedHelper, true);
-  assert.deepEqual(Array.from(h.getCalls().lastStartPersonalOpts?.killSwitchIps || []), ['92.223.84.84']);
   assert.equal(h.getState().connectionMode, 'tun');
 
   h.appEmitter.emit('before-quit', { preventDefault() {} });

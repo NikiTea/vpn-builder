@@ -15,6 +15,7 @@ function loadModule(relPath, { loader = 'ts', mocks = {}, processOverrides = {},
   const { code } = transformSync(source, { loader, format: 'cjs', jsx: 'automatic' });
   const mod = { exports: {} };
   const defaults = {
+    './ServicePicker': { ServicePicker: () => null },
     'node:fs': fs,
     'node:path': path,
     'node:crypto': crypto,

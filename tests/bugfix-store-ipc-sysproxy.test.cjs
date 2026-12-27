@@ -307,7 +307,7 @@ function createIndexHarness(options = {}) {
         },
         clipboard: { writeText() {}, readText: () => '' },
         ipcMain: { handle: (name, fn) => ipcHandlers.set(name, fn) },
-        shell: { openExternal: async () => {} },
+        shell: { openExternal: options.openExternal ?? (async () => {}) },
         session: {
           fromPartition: () => ({
             setProxy: async () => {},
@@ -776,6 +776,44 @@ test('systemProxy handles NaN ProxyEnable, normalizes targetEnable, sets timeout
   await mgr.disable();
   assert.equal(registry.ProxyEnable, '1');
   assert.equal(registry.ProxyServer, 'corp.local:3128');
+});
+
+test('Hiddify uses only the saved subscription and rejects malformed profile data', async t => {
+  const links = [];
+  const h = createIndexHarness({ openExternal: async url => links.push(url) });
+  t.after(() => h.cleanupTimers());
+  await new Promise(resolve => setImmediate(resolve));
+  const event = h.getMainEvent();
+  const open = h.ipcHandlers.get('subscription:openHiddify');
+  assert.equal((await open(event, 'file:///other')).ok, true);
+  assert.deepEqual(links, ['hiddify://import/https://cdn.example.org/SecPath_ABCDEF123456/gcore#weather-notes-abc123']);
+  assert.equal((await h.ipcHandlers.get('browser:openExternal')(event, links[0])).ok, false);
+  h.stats().currentState.securePath = 'unsafe#link';
+  assert.equal((await open(event)).ok, false);
+  assert.equal(links.length, 1);
+});
+
+test('retrying missing rule lists restarts the active session only', async t => {
+  const h = createIndexHarness({
+    startPersonalImpl(singbox) {
+      singbox.personal.isRunning = true;
+      singbox.personal.port = 21001;
+      singbox.ruleStatus = { ads: 'unavailable', geoIp: 'off' };
+      return 21001;
+    },
+  });
+  t.after(() => h.cleanupTimers());
+  await new Promise(resolve => setImmediate(resolve));
+  const event = h.getMainEvent();
+  const first = await h.ipcHandlers.get('myvpn:start')(event);
+  const retry = h.ipcHandlers.get('myvpn:retryRules');
+  assert.equal(first.status.rules.ads, 'unavailable');
+  const second = await retry(event, first.status.sessionId);
+  assert.equal(second.ok, true);
+  assert.notEqual(second.status.sessionId, first.status.sessionId);
+  assert.equal((await retry(event, first.status.sessionId)).ok, false);
+  assert.equal(h.enableCalls.length, 2);
+  assert.equal((await h.ipcHandlers.get('myvpn:stop')(event)).rules, undefined);
 });
 
 // 5. index.ts: appliedSysProxyPort re-applies system proxy when port changes during reconnect

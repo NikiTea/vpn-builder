@@ -173,16 +173,14 @@ function isValidBuilderState(value: unknown): value is BuilderState {
   if (adBlock !== undefined && typeof adBlock !== 'boolean') {
     return false;
   }
-  if (splitMode !== undefined && splitMode !== 'all' && splitMode !== 'foreign') {
+  if (splitMode !== undefined && splitMode !== 'all' && splitMode !== 'foreign' && splitMode !== 'sites') {
     return false;
   }
-  if (
-    directDomains !== undefined &&
-    (!Array.isArray(directDomains) ||
-      directDomains.length > 200 ||
-      !directDomains.every((d) => typeof d === 'string' && d.length <= 253 && !/[\r\n\0]/.test(d)))
-  ) {
-    return false;
+  for (const domains of [directDomains, hasOwnProp(s, 'vpnDomains') ? s.vpnDomains : undefined]) {
+    if (domains !== undefined && (!Array.isArray(domains) || domains.length > 200 ||
+        !domains.every(d => typeof d === 'string' && d.length <= 253 && !/[\r\n\0]/.test(d)))) {
+      return false;
+    }
   }
   if (
     directApps !== undefined &&
@@ -211,6 +209,7 @@ function isValidBuilderState(value: unknown): value is BuilderState {
 }
 
 const OPTIONAL_STRING_KEYS = [
+  'subscriptionTitle',
   'kvNamespaceId',
   'mainDomain',
   'customDomain',
@@ -293,16 +292,11 @@ function sanitizePortableState(raw: BuilderState): BuilderState {
   if (hasOwnProp(s, 'adBlock') && typeof s.adBlock === 'boolean') {
     clean.adBlock = s.adBlock;
   }
-  if (hasOwnProp(s, 'splitMode') && (s.splitMode === 'all' || s.splitMode === 'foreign')) {
+  if (hasOwnProp(s, 'splitMode') && (s.splitMode === 'all' || s.splitMode === 'foreign' || s.splitMode === 'sites')) {
     clean.splitMode = s.splitMode;
   }
-  if (
-    hasOwnProp(s, 'directDomains') &&
-    Array.isArray(s.directDomains) &&
-    s.directDomains.length <= 200 &&
-    s.directDomains.every((d) => typeof d === 'string' && d.length <= 253 && !/[\r\n\0]/.test(d))
-  ) {
-    clean.directDomains = (s.directDomains as string[]).slice();
+  for (const field of ['directDomains', 'vpnDomains'] as const) {
+    if (hasOwnProp(s, field) && Array.isArray(s[field])) clean[field] = s[field].slice();
   }
   if (
     hasOwnProp(s, 'directApps') &&

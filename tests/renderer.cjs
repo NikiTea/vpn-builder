@@ -30,9 +30,30 @@ function setup() {
       status, oauthLoggedIn: true, state,
       activeProfileId: 'default', profiles: [{ id: 'default', label: 'Тестовый профиль', ready: true }],
     }),
-    startMyVpn: async () => ({ ok: true, status: { myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true } }),
+    openHiddify: async () => ({ ok: true }),
+    startMyVpn: async () => ({ ok: true, status: {
+      myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true, sessionId: 1,
+      rules: { ads: 'unavailable', geoIp: 'off' },
+    } }),
+    retryRules: async () => ({ ok: true, status: {
+      myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true, sessionId: 2,
+      rules: { ads: 'active', geoIp: 'off' },
+      nodeHealth: {
+        mode: 'auto', active: { tag: 'node-1', ip: '192.0.2.1', name: 'Основной' },
+        nodes: [{ tag: 'node-1', ip: '192.0.2.1', name: 'Основной' }],
+        phase: 'ready', checkedAt: Date.now(), delays: { 'node-1': 42 }, reserves: 0,
+      },
+    } }),
+    connections: async (_session, id) => {
+      if (id) window.closedConnection = id;
+      return { connections: window.closedConnection ? [] : [{
+        id: 'example', application: 'browser.exe', host: 'news.example.org', destination: '192.0.2.1:443',
+        network: 'tcp', chain: ['node-1'], rule: 'domain_suffix=example.org => route(proxy)', upload: 1, download: 1,
+      }] };
+    },
+    previewRoute: async (domain, app, draft) => draft.vpnDomains.includes(domain) ? 'Через VPN · домен ' + domain : 'Напрямую',
+    updateSecuritySettings: async patch => (state = { ...state, ...patch }),
     stopMyVpn: async () => ({ myVpnRunning: false }),
-    getMyVpnNodeDelays: async () => ({ ok: true, now: 'auto', delays: { auto: 42, 'node-1': 42, 'node-2': 55 } }),
     selectMyVpnNode: async (tag) => {
       state = { ...state, selectedNodeTag: tag };
       return { ok: true, selectedNodeTag: tag, appliedLive: true, state };
@@ -75,6 +96,8 @@ async function checkRenderer() {
     throw new Error('Configured profile did not open its dashboard');
   }
   await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'));
+  await click('Открыть в Hiddify');
+  await waitFor(() => hasText('Подтвердите добавление профиля'));
   await click('Проверить подключение');
   await waitFor(() => hasText('42 мс'));
   if (!hasText('Запустите VPN для проверки')) throw new Error('Proxy test not marked as skipped');
@@ -166,6 +189,34 @@ async function checkRenderer() {
   if (document.activeElement !== start || getComputedStyle(start).outlineStyle === 'none') throw new Error('VPN button lacks visible focus');
   await click('Запустить мой VPN');
   await waitFor(() => hasText('Локальный прокси подключён'));
+  await waitFor(() => hasText('Список недоступен'));
+  await click('Повторить загрузку');
+  await waitFor(() => hasText('Блокировка рекламы · Включена'));
+  await waitFor(() => document.querySelector('.vpn-active-node')?.textContent.includes('Основной'));
+  const backup = { tag: 'p2-n1', ip: '192.0.2.9', name: 'Резервный узел' };
+  window.emitProxyStatus({
+    myVpnRunning: true, myVpnPort: 1080, systemProxyEnabled: true, sessionId: 2, combinedActive: true,
+    nodeHealth: { mode: 'auto', active: backup, nodes: [backup], phase: 'ready', checkedAt: Date.now(),
+      delays: { 'p2-n1': 65 }, reserves: 1 },
+  });
+  await waitFor(() => hasText('Резервный узел') && hasText('65 мс') && hasText('Резервов · 1'));
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw new Error('Node status overflow');
+  window.vpnApi.serviceNode = async () => ({ ok: true, results: [{ tag: 'p2-n1', ok: true, latencyMs: 90 }] });
+  document.querySelector('.vpn-service-picker summary').click();
+  await click('YouTube');
+  await waitFor(() => hasText('Выбран доступный узел') && hasText('90 мс'));
+  await click('Соединения');
+  await waitFor(() => hasText('browser.exe') && hasText('Правило сайта'));
+  await click('Изменить правило');
+  await waitFor(() => document.querySelector('.site-rules input')?.value === 'news.example.org');
+  await click('В список VPN');
+  await click('Проверить маршрут');
+  await waitFor(() => hasText('Через VPN · домен news.example.org'));
+  await click('Сохранить правила сайтов');
+  await click('Соединения');
+  await click('Закрыть');
+  await waitFor(() => window.closedConnection === 'example' && hasText('Откройте сайт или приложение'));
+  await click('К подключению');
   window.vpnApi.diagnoseMyVpn = () => new Promise(resolve => {
     window.finishProxyCheck = resolve;
   });
@@ -177,6 +228,15 @@ async function checkRenderer() {
   window.vpnApi.diagnoseMyVpn = async () => ({ ok: true, latencyMs: 66 });
   await click('Проверить подключение');
   await waitFor(() => hasText('Ответ получен · 66 мс'));
+  window.vpnApi.diagnosePath = async () => [
+    { label: 'DNS', status: 'ok', detail: 'Публичный DNS подтверждён' },
+    { label: 'Сертификат Gcore', status: 'ok', detail: 'Сертификат подтверждён' },
+    { label: 'Подписка BPB', status: 'ok', detail: 'Подписка доступна' },
+    { label: 'WebSocket', status: 'fail', detail: 'Проверьте WebSockets в Gcore' },
+  ];
+  await click('Проверить подключение');
+  await waitFor(() => hasText('Проверьте WebSockets в Gcore') && hasText('Запрос через туннель'));
+  delete window.vpnApi.diagnosePath;
   window.emitProxyStatus({ myVpnRunning: false, reconnecting: true });
   await waitFor(() => hasText('Переподключение') && !hasText('66 мс'));
   await click('Отменить переподключение');
@@ -211,10 +271,10 @@ fs.writeFileSync(phone, [
 ].join('\n'));
 for (const width of [390, 780, 1280]) {
   const html = execFileSync(browser, [
-    '--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+    '--headless', '--disable-extensions', '--force-prefers-reduced-motion', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
     '--window-size=' + Math.max(width, 780) + ',900', '--user-data-dir=' + path.join(dir, 'profile'),
     '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
-  ], { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { encoding: 'utf8', windowsHide: true, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(html.match(/<title>(.*?)<\/title>/)?.[1], 'PASS');
-  console.log('PASS at ' + width + 'px: VPN dashboard, diagnostics, restore, publish and node editing');
+  console.log('PASS at ' + width + 'px: VPN dashboard, rules, connections, diagnostics, restore, publish and node editing');
 }

@@ -1,6 +1,7 @@
 import type { BuilderState, GcoreNodeTestResult, SubTestResult } from '../../shared/types';
 
 export interface DirectVpnChecks {
+  steps?: import('../../shared/types').DiagnosticStep[];
   subscription: SubTestResult;
   nodes: GcoreNodeTestResult[] | null;
 }
@@ -13,13 +14,15 @@ export async function checkDirectVpn(api: VpnApi, state: BuilderState): Promise<
   const { gcoreDomain, securePath, nodes } = state;
   if (!gcoreDomain) return { subscription: { ok: false, error: 'Домен Gcore не задан.' }, nodes: [] };
 
-  const [subscription, nodeResults] = await Promise.allSettled([
+  const [subscription, nodeResults, steps] = await Promise.allSettled([
     securePath
       ? Promise.resolve().then(() => api.testSub(gcoreDomain, securePath))
       : Promise.resolve<SubTestResult>({ ok: false, error: 'Путь подписки не задан.' }),
     Promise.resolve().then(() => api.probeNodes(nodes, gcoreDomain)),
+    Promise.resolve().then(() => api.diagnosePath()),
   ]);
   return {
+    steps: steps.status === 'fulfilled' ? steps.value : undefined,
     subscription: subscription.status === 'fulfilled' && subscription.value
       ? subscription.value
       : { ok: false, error: 'Не удалось выполнить проверку подписки.' },

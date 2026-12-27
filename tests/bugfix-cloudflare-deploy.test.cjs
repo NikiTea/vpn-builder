@@ -43,7 +43,7 @@ function loadTsModule(relPath, { platform = 'win32', env = {}, mocks = {}, globa
     clearTimeout,
     console,
     AbortSignal,
-    btoa: (s) => Buffer.from(s, 'latin1').toString('base64'),
+    btoa: (s) => Buffer.from(s, 'latin1').toString('base64'), encodeURIComponent, unescape,
     atob: (s) => Buffer.from(s, 'base64').toString('latin1'),
     ...globals,
   });
@@ -275,7 +275,7 @@ function createDeployFixture({
   };
 }
 
-function executeWorkerGcore(workerSource, securePath) {
+function executeWorkerGcore(workerSource, securePath, suffix = 'gcore', saved = null) {
   // Replace ES module export so we can evaluate the generated worker in vm.
   const runnable = workerSource.replace(
     /export\s*\{\s*__gcoreSubWrapper\s+as\s+default\s*\}\s*;/,
@@ -288,13 +288,13 @@ function executeWorkerGcore(workerSource, securePath) {
     Response: class {
       constructor(body, init) {
         this.body = body;
-        this.status = init.status;
+        this.status = init.status ?? 200;
         this.headers = init.headers;
       }
     },
-    btoa: (s) => Buffer.from(s, 'latin1').toString('base64'),
+    btoa: (s) => Buffer.from(s, 'latin1').toString('base64'), encodeURIComponent, unescape,
   });
-  return mod.exports.fetch({ url: `https://demo.pages.dev/${securePath}/gcore` }, {}, {});
+  return mod.exports.fetch({ url: `https://demo.pages.dev/${securePath}/${suffix}` }, { kv: { get: async () => saved } }, {});
 }
 
 // --- cloudflare.ts tests ---
@@ -834,4 +834,23 @@ test('deploy.ts encodes projectName in Pages URLs, sanitizes accEmail comment, p
   const workerPath = path.join('/user-data', 'deploy-build', 'dist', '_worker.js');
   assert.equal(fxWriteFail.memFs.files.has(workerPath), false);
   assert.ok(fxWriteFail.memFs.rmCalls.some((c) => c.file === workerPath && c.opts?.force === true));
+});
+
+test('subscription metadata is UTF-8 safe and rejected drafts never reach Cloudflare', async () => {
+  const fx = createDeployFixture({ stateOverrides: { subscriptionTitle: 'Семейный VPN' } });
+  await fx.deploy.deployBpbPages(null, () => {}, 'cdn.example.org');
+  const state = await fx.store.loadState();
+  const response = await executeWorkerGcore(fx.getWorkerSource(), state.securePath);
+  assert.equal(response.headers['profile-update-interval'], '12');
+  assert.equal(Buffer.from(response.headers['profile-title'].slice(7), 'base64').toString('utf8'), 'Семейный VPN');
+  const calls = fx.cfRequests.length;
+  assert.throws(() => fx.deploy.validateGeneratedSubscription({ ...state, vlUUID: 'broken' }), /UUID/);
+  assert.throws(() => fx.deploy.validateGeneratedSubscription({ ...state, nodes: [] }), /100/);
+  assert.equal(fx.cfRequests.length, calls);
+  const links = fx.deploy.validateGeneratedSubscription(state);
+  const combined = await executeWorkerGcore(fx.getWorkerSource(), state.securePath, 'combined', { links, title: 'Все аккаунты' });
+  assert.equal(combined.status, 200);
+  assert.equal(Buffer.from(combined.body, 'base64').toString('utf8'), links.join('\n'));
+  const invalid = await executeWorkerGcore(fx.getWorkerSource(), state.securePath, 'combined', { links: [] });
+  assert.equal(invalid.status, 503);
 });

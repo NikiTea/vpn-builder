@@ -243,6 +243,7 @@ export function createInitialState(): BuilderState {
     adBlock: true,
     splitMode: 'all',
     directDomains: [],
+    vpnDomains: [],
     connectionMode: 'proxy',
     minimizeToTray: true,
     autoStart: false,
@@ -324,6 +325,7 @@ const OPTIONAL_STRING_FIELDS = [
   'accEmail',
   'accId',
   'selectedNodeTag',
+  'subscriptionTitle',
   'chainProxyUrl',
   'cfApiToken',
 ] as const;
@@ -347,6 +349,7 @@ const ALLOWED_STATE_KEYS = new Set<string>([
   'adBlock',
   'splitMode',
   'directDomains',
+  'vpnDomains',
   'connectionMode',
   'lastUpdateCheck',
   'minimizeToTray',
@@ -367,7 +370,7 @@ const ALLOWED_STATE_KEYS = new Set<string>([
 const VALID_DNS_UPSTREAMS = new Set(['cloudflare', 'quad9', 'adguard']);
 const VALID_UTLS_FINGERPRINTS = new Set(['chrome', 'firefox', 'safari', 'randomized']);
 const VALID_TLS_FRAGMENTS = new Set(['off', 'fragment', 'record']);
-const VALID_SPLIT_MODES = new Set(['all', 'foreign']);
+const VALID_SPLIT_MODES = new Set(['all', 'foreign', 'sites']);
 const VALID_APPS_SPLIT_MODES = new Set(['exclude', 'include']);
 const VALID_CONNECTION_MODES = new Set(['proxy', 'tun']);
 const VALID_LANGUAGES = new Set(['auto', 'ru', 'en']);
@@ -564,6 +567,7 @@ function normalizeBuilderState(
     adBlock: pickBoolean('adBlock'),
     splitMode: validSplit ? (rawSplit as BuilderState['splitMode']) : initial.splitMode,
     directDomains: Array.isArray(rawDirect) ? normalizedDirect : initial.directDomains,
+    vpnDomains: normalizeDirectDomains(hasOwn(raw, 'vpnDomains') ? raw.vpnDomains : undefined),
     connectionMode: validConnMode ? (rawConnMode as BuilderState['connectionMode']) : initial.connectionMode,
     minimizeToTray: pickBoolean('minimizeToTray'),
     autoStart: pickBoolean('autoStart'),

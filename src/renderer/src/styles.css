@@ -1363,10 +1363,35 @@ dialog .card { max-width: 475px; border: 0; }
     display: none;
   }
 }
+.site-rules { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.site-rules .ds-btn { white-space: normal; }
+.connections .row-wrap { justify-content: space-between; }
+.connection-loading { min-height: 120px; border-radius: 8px; background: var(--surface); }
+.connection-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--stroke);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.connection-row > div { grid-column: 1 / -1; }
+@media (min-width: 760px) {
+  .connection-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 100px auto; }
+  .connection-row > div { grid-column: auto; }
+}
+.vpn-rules { grid-column: 1 / -1; gap: 12px; }
+.vpn-rules .row-wrap { justify-content: space-between; }
+.vpn-rules span { overflow-wrap: anywhere; }
 .vpn-overview, .vpn-checks { display: grid; gap: 16px; }
 .vpn-connection {
   background: rgba(20, 26, 40, 0.8);
 }
+.vpn-node-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 12.5px; }
+.vpn-node-picker .ds-select-trigger > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vpn-active-node { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-height: 20px; font-size: 13px; overflow-wrap: anywhere; }
+.vpn-active-node > span:first-child { font-weight: 600; }
 .vpn-connection .badge { display: inline-flex; max-width: 100%; }
 .vpn-connection .badge.warn .dot { background: currentColor; }
 .vpn-connection .primary { background: #355dc9; }

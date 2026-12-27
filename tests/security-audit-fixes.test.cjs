@@ -280,6 +280,7 @@ test('cryptoBackup.ts: round-trip preserves adguard DNS and modern security/rout
     adBlock: true,
     splitMode: 'foreign',
     directDomains: ['example.ru'],
+    vpnDomains: ['example.org'],
     directApps: ['chrome.exe'],
     appsSplitMode: 'include',
     connectionMode: 'tun',
@@ -298,6 +299,7 @@ test('cryptoBackup.ts: round-trip preserves adguard DNS and modern security/rout
   assert.equal(restored.appsSplitMode, 'include');
   assert.equal(restored.chainProxyUrl, 'socks5://alice:secret@203.0.113.10:1080');
   assert.deepEqual(Array.from(restored.directDomains), ['example.ru']);
+  assert.deepEqual(Array.from(restored.vpnDomains), ['example.org']);
   assert.deepEqual(Array.from(restored.directApps), ['chrome.exe']);
 });
 
