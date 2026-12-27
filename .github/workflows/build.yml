@@ -74,6 +74,7 @@ jobs:
         run: npm ci --foreground-scripts
 
       - name: Fetch sing-box, BPB worker and generate bootstrap config
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

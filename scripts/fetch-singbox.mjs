@@ -122,11 +122,7 @@ async function main() {
 
       if (spec.archive === 'zip') {
         if (process.platform === 'win32') {
-          execFileSync(
-            'powershell',
-            ['-NoProfile', '-Command', 'Expand-Archive -Force -LiteralPath $env:VPN_ZIP_PATH -DestinationPath $env:VPN_ZIP_DEST'],
-            { stdio: 'inherit', env: { ...process.env, VPN_ZIP_PATH: archivePath, VPN_ZIP_DEST: tmpDir } }
-          );
+          execFileSync('tar.exe', ['-xf', archivePath, '-C', tmpDir], { stdio: 'inherit' });
         } else {
           execFileSync('unzip', ['-q', archivePath, '-d', tmpDir], { stdio: 'inherit' });
         }
