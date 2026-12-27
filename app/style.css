@@ -66,6 +66,7 @@ h1 span{color:var(--accent)}
 .preview{display:block;width:100%;border-radius:14px;overflow:hidden;position:relative;border:1px solid #50638a;box-shadow:0 0 0 6px #95b9ff0c,0 30px 60px -24px #020617bd}
 .preview:hover{border-color:#a1bbfd;transform:translateY(-3px)}
 .preview img{width:100%;height:auto;display:block}
+.preview-caption{margin-top:12px;color:var(--muted);font-size:12px;text-align:center;line-height:1.35}
 .maximize,.icon-btn{display:grid;place-items:center;color:#e3edff;border-radius:10px;background:#1f293b;border:1px solid #526584}
 .maximize{position:absolute;right:13px;bottom:13px;height:34px;width:34px}
 .preview:hover .maximize {background:#314e85}

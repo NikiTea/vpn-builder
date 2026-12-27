@@ -21,6 +21,7 @@ export function Preview({lang}:{lang:Lang}){
         <Image priority src={path+'step-4.png'} width={1710} height={1790} alt={t.dashboard}/>
         <span className="maximize"><Maximize2 size={17}/></span>
       </button>
+      <p className="preview-caption">{t.sample}</p>
     </div>
     <section className="tour" id="setup" aria-labelledby="tour-title">
       <h2 id="tour-title">{t.tour}</h2>
