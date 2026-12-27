@@ -95,6 +95,21 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder ${{ matrix.builder_args }} --publish never
 
+      - name: Verify packaged Windows VPN engine
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $bin = 'release/win-unpacked/resources/bin/sing-box.exe'
+          $expected = (Get-Content 'resources/bin/win-x64/sing-box.exe.integrity.json' | ConvertFrom-Json).sha256
+          if ((Get-FileHash $bin -ErrorAction Stop).Hash -ne $expected) { throw 'Packaged sing-box mismatch' }
+
+          $setup = (Get-ChildItem release/VPN-Builder-Setup-*.exe -ErrorAction Stop).FullName
+          $check = Join-Path $env:RUNNER_TEMP 'vpn-setup-check'
+          7z e $setup '$PLUGINSDIR/app-64.7z' "-o$check" -y
+          if ($LASTEXITCODE) { throw 'Cannot extract installer payload' }
+          7z e "$check/app-64.7z" 'resources/bin/sing-box.exe' "-o$check" -y
+          if ($LASTEXITCODE -or (Get-FileHash "$check/sing-box.exe" -ErrorAction Stop).Hash -ne $expected) { throw 'Installer is missing the expected VPN engine' }
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -276,7 +276,15 @@ function runWranglerOnce(
     let stderr = '';
     let settled = false;
 
+    const idleTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      reject(new Error('Cloudflare не сообщает о ходе операции уже 60 секунд. Повторите попытку.'));
+    }, 60_000);
     const timer = setTimeout(() => {
+      clearTimeout(idleTimer);
       if (settled) return;
       settled = true;
       try {
@@ -290,12 +298,14 @@ function runWranglerOnce(
     child.stdout?.on('error', () => {});
     child.stderr?.on('error', () => {});
     child.stdout?.on('data', (d: Buffer) => {
+      idleTimer.refresh?.();
       const s = d.toString('utf8');
       stdout = appendCapped(stdout, s, MAX_WRANGLER_OUTPUT_CHARS);
       const clean = s.trim();
       if (clean && onLog) onLog(`[wrangler] ${clean}`, 'info');
     });
     child.stderr?.on('data', (d: Buffer) => {
+      idleTimer.refresh?.();
       const s = d.toString('utf8');
       stderr = appendCapped(stderr, s, MAX_WRANGLER_OUTPUT_CHARS);
       const clean = s.trim();
@@ -305,12 +315,14 @@ function runWranglerOnce(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       reject(err);
     });
     child.on('exit', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {

@@ -406,13 +406,12 @@ test('runWranglerOnce enforces 180s timeout, settled guard, stdio error listener
     // Timeout path
     const pTimeout = mod.runWranglerCommand(['whoami'], null, '/work');
     const c1 = spawned[0];
-    assert.equal(fakeTimers.timers.size, 1);
-    assert.equal([...fakeTimers.timers.values()][0].ms, 180_000);
+    assert.deepEqual([...fakeTimers.timers.values()].map(timer => timer.ms), [60_000, 180_000]);
     // Stdio errors must not crash process.
     c1.stdout.emit('error', new Error('EPIPE stdout'));
     c1.stderr.emit('error', new Error('EPIPE stderr'));
     fakeTimers.fireFirst();
-    await assert.rejects(pTimeout, /Таймаут выполнения wrangler whoami/);
+    await assert.rejects(pTimeout, /60 секунд/);
     assert.equal(c1.killCalls, 1);
     // Late exit/error after timeout must be ignored cleanly.
     c1.emit('error', new Error('late error'));

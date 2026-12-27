@@ -446,7 +446,9 @@ button.step:hover:enabled { background: transparent; color: white; }
 .step.done span { color: var(--blue); background: #1d2b47; border-color: #3c568a; }
 .line { flex: 1; height: 1px; background: #343740; }
 .line.done { background: #537ac6; }
-.stage, .card, .inside { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.stage, .card, .combined-subscription { display: grid; justify-items: start; gap: 10px; overflow-wrap: anywhere; }
+.combined-subscription > * { max-width: 100%; }
+.inside { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 dialog[open], details[open] > :not(summary) { animation: enter .22s ease-out; }
 .card, .panel, details, dialog {
   border-radius: 10px;

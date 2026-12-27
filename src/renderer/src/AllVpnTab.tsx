@@ -39,11 +39,14 @@ export function AllVpnTab({
   async function publish() {
     setPublishing(true);
     setPublished('');
+    const unsubscribe = window.vpnApi.onLog(ev => {
+      if (ev.source === 'cf') setPublished(ev.message);
+    });
     try {
       const result = await window.vpnApi.publishCombinedSubscription();
       setPublished(result.url || result.error || 'Не удалось опубликовать подписку.');
-    } catch { setPublished('Не удалось опубликовать подписку. Повторите попытку.'); }
-    finally { setPublishing(false); }
+    } catch (error) { setPublished(error instanceof Error ? error.message : String(error)); }
+    finally { unsubscribe(); setPublishing(false); }
   }
   const readyProfiles = profiles.filter((p) => p.ready);
   const totalNodes = readyProfiles.reduce((acc, p) => acc + p.nodesCount, 0);
@@ -84,12 +87,14 @@ export function AllVpnTab({
         {combinedRunning && <ActiveNode status={status} />}
         <details>
           <summary>Общая обновляемая ссылка</summary>
+          <div className="inside combined-subscription">
           <p className="muted">Публикует узлы всех готовых профилей в Cloudflare текущего аккаунта. Добавьте ссылку на телефоне один раз. После изменения общего пула опубликуйте его повторно. Интервал обновления клиента — 12 часов.</p>
           <button disabled={publishing || busy || !readyProfiles.length} aria-busy={publishing} onClick={() => void publish()}>
             {publishing ? 'Публикуем…' : 'Проверить и опубликовать общую ссылку'}
           </button>
           {published && <p className="mono" role="status">{published}</p>}
-          {published.startsWith('https://') && <button onClick={() => onCopyText('combined-url', published)}>Копировать ссылку</button>}
+          {!publishing && published.startsWith('https://') && <button onClick={() => onCopyText('combined-url', published)}>Копировать ссылку</button>}
+          </div>
         </details>
         <div className="kv-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

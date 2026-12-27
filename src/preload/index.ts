@@ -32,9 +32,37 @@ export interface InitResponse {
   elevated?: boolean;
 }
 
+// Native pickers and interactive sign-in may legitimately wait for the user.
+function invokeNetwork(channel: string, ...args: unknown[]): Promise<any> {
+  const sources: Record<string, string> = {
+    'subscription:publishCombined': 'cf', 'cf:deployBpb': 'cf',
+    'updates:download': 'app', 'bpb:upgrade': 'app', 'gcore:autoSetup': 'app',
+  };
+  return new Promise((resolve, reject) => {
+    let timeout: ReturnType<typeof setTimeout>;
+    const restart = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        cleanup();
+        reject(new Error('Долго нет ответа. Проверьте подключение и повторите попытку.'));
+      }, 120_000);
+    };
+    const progress = (_event: Electron.IpcRendererEvent, log: AppLogEvent) => {
+      if (log.source === sources[channel]) restart();
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      ipcRenderer.removeListener('app:log', progress);
+    };
+    restart();
+    if (sources[channel]) ipcRenderer.on('app:log', progress);
+    ipcRenderer.invoke(channel, ...args).then(resolve, reject).finally(cleanup);
+  });
+}
+
 const api = {
   changeProfile: (id?: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('profiles:change', id),
-  listProfilesDetailed: (): Promise<ProfileOverviewItem[]> => ipcRenderer.invoke('profiles:listDetailed'),
+  listProfilesDetailed: (): Promise<ProfileOverviewItem[]> => invokeNetwork('profiles:listDetailed'),
   buildCombinedSub: (): Promise<CombinedSubResult> => ipcRenderer.invoke('profiles:buildCombinedSub'),
   startCombinedVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }> =>
     ipcRenderer.invoke('myvpn:startCombined'),
@@ -45,12 +73,12 @@ const api = {
 
   openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; warning?: string; error?: string }> =>
     ipcRenderer.invoke('browser:openUrl', url, useProxy),
-  publishCombinedSubscription: (): Promise<{ ok: boolean; url?: string; error?: string }> => ipcRenderer.invoke('subscription:publishCombined'),
+  publishCombinedSubscription: (): Promise<{ ok: boolean; url?: string; error?: string }> => invokeNetwork('subscription:publishCombined'),
   openHiddify: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('subscription:openHiddify'),
   previewRoute: (domain: string, application: string, draft: { directDomains: string[]; vpnDomains: string[] }): Promise<string> =>
     ipcRenderer.invoke('myvpn:previewRoute', domain, application, draft),
   connections: (sessionId: number, closeId?: string): Promise<{ connections?: import('../shared/types').VpnSession[]; error?: string }> =>
-    ipcRenderer.invoke('myvpn:connections', sessionId, closeId),
+    invokeNetwork('myvpn:connections', sessionId, closeId),
   retryRules: (sessionId: number): Promise<{ ok: boolean; status: ProxyStatus; error?: string; state?: BuilderState }> =>
     ipcRenderer.invoke('myvpn:retryRules', sessionId),
   openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
@@ -77,27 +105,27 @@ const api = {
     ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
   cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
   cfDeployBpb: (gcoreDomain?: string): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
-    ipcRenderer.invoke('cf:deployBpb', gcoreDomain),
+    invokeNetwork('cf:deployBpb', gcoreDomain),
 
   updateState: (patch: Partial<BuilderState>): Promise<BuilderState> =>
     ipcRenderer.invoke('state:update', patch),
 
   probeNodes: (nodes: Array<[string, string]>, sniHost: string): Promise<GcoreNodeTestResult[]> =>
-    ipcRenderer.invoke('gcore:probeNodes', nodes, sniHost),
+    invokeNetwork('gcore:probeNodes', nodes, sniHost),
   testSub: (gcoreDomain: string, securePath: string): Promise<SubTestResult> =>
-    ipcRenderer.invoke('gcore:testSub', gcoreDomain, securePath),
+    invokeNetwork('gcore:testSub', gcoreDomain, securePath),
   gcoreAutoSetup: (apiToken: string): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> =>
-    ipcRenderer.invoke('gcore:autoSetup', apiToken),
+    invokeNetwork('gcore:autoSetup', apiToken),
 
-  diagnosePath: (): Promise<import('../shared/types').DiagnosticStep[]> => ipcRenderer.invoke('myvpn:diagnosePath'),
-  serviceNode: (goal: import('../shared/types').ServiceGoal): Promise<{ ok: boolean; results?: import('../shared/types').ServiceNodeResult[]; error?: string }> => ipcRenderer.invoke('myvpn:serviceNode', goal),
-  diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => ipcRenderer.invoke('myvpn:diagnose'),
+  diagnosePath: (): Promise<import('../shared/types').DiagnosticStep[]> => invokeNetwork('myvpn:diagnosePath'),
+  serviceNode: (goal: import('../shared/types').ServiceGoal): Promise<{ ok: boolean; results?: import('../shared/types').ServiceNodeResult[]; error?: string }> => invokeNetwork('myvpn:serviceNode', goal),
+  diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => invokeNetwork('myvpn:diagnose'),
   selectMyVpnNode: (tag: string): Promise<{ ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string }> =>
     ipcRenderer.invoke('myvpn:selectNode', tag),
-  getMyVpnNodeDelays: (): Promise<NodeDelayInfo> => ipcRenderer.invoke('myvpn:getNodeDelays'),
-  checkPublicIp: (): Promise<PublicIpInfo> => ipcRenderer.invoke('myvpn:checkPublicIp'),
+  getMyVpnNodeDelays: (): Promise<NodeDelayInfo> => invokeNetwork('myvpn:getNodeDelays'),
+  checkPublicIp: (): Promise<PublicIpInfo> => invokeNetwork('myvpn:checkPublicIp'),
   getSingboxConfigPreview: (): Promise<{ ok: boolean; configJson?: string; error?: string }> =>
-    ipcRenderer.invoke('myvpn:getConfigPreview'),
+    invokeNetwork('myvpn:getConfigPreview'),
   restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
   backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
   updateSecuritySettings: (patch: {
@@ -134,17 +162,17 @@ const api = {
   stopTgProxy: (): Promise<ProxyStatus> => ipcRenderer.invoke('tgproxy:stop'),
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
   readClipboard: (): Promise<string> => ipcRenderer.invoke('app:readClipboard'),
-  checkUpdates: (): Promise<UpdateInfo> => ipcRenderer.invoke('updates:check'),
-  downloadUpdate: (): Promise<UpdateDownloadResult> => ipcRenderer.invoke('updates:download'),
-  upgradeBpbWorker: (): Promise<BpbUpgradeResult> => ipcRenderer.invoke('bpb:upgrade'),
+  checkUpdates: (): Promise<UpdateInfo> => invokeNetwork('updates:check'),
+  downloadUpdate: (): Promise<UpdateDownloadResult> => invokeNetwork('updates:download'),
+  upgradeBpbWorker: (): Promise<BpbUpgradeResult> => invokeNetwork('bpb:upgrade'),
   pickDirectApp: (): Promise<{ ok: boolean; canceled?: boolean; name?: string; filePath?: string }> =>
     ipcRenderer.invoke('apps:pick'),
   exportDiagnostics: (): Promise<DiagnosticBundleResult> => ipcRenderer.invoke('diagnostics:export'),
   relaunchElevated: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('app:relaunchElevated'),
-  runLeakTest: (): Promise<LeakTestReport> => ipcRenderer.invoke('net:leak-test'),
-  runSpeedTest: (options: SpeedTestOptions): Promise<SpeedTestResult> => ipcRenderer.invoke('net:speed-test', options),
+  runLeakTest: (): Promise<LeakTestReport> => invokeNetwork('net:leak-test'),
+  runSpeedTest: (options: SpeedTestOptions): Promise<SpeedTestResult> => invokeNetwork('net:speed-test', options),
   cancelSpeedTest: (): Promise<boolean> => ipcRenderer.invoke('net:speed-test-cancel'),
-  scanCleanIps: (customIps?: string[]): Promise<CleanIpScanResult> => ipcRenderer.invoke('net:scan-clean-ips', customIps),
+  scanCleanIps: (customIps?: string[]): Promise<CleanIpScanResult> => invokeNetwork('net:scan-clean-ips', customIps),
   getTraffic: (): Promise<TrafficStats> => ipcRenderer.invoke('net:get-traffic'),
 
   onTraffic: (cb: (stats: TrafficStats) => void): (() => void) => {
