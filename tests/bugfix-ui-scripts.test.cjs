@@ -460,10 +460,8 @@ test('gen-bootstrap.mjs validates BOOTSTRAP_PORT strictly, warns on invalid valu
 
 test('fetch-singbox.mjs rejects prototype-key targets, anchors assetRe, and cleans tmpDir on failure', async () => {
   const src = readRel('scripts/fetch-singbox.mjs');
-  assert.match(src, /Expand-Archive -Force -LiteralPath \$env:VPN_ZIP_PATH -DestinationPath \$env:VPN_ZIP_DEST/);
-  assert.match(src, /VPN_ZIP_PATH:/);
-  assert.match(src, /VPN_ZIP_DEST:/);
-  assert.equal(/Expand-Archive[^\n]*\$\{/.test(src), false);
+  assert.match(src, /execFileSync\('tar\.exe', \['-xf', (?:archivePath|zipPath), '-C', tmpDir\]/);
+  assert.equal(/Expand-Archive/.test(src), false);
 
   // 1. Prototype-key target must be rejected
   const errLogs = [];
@@ -558,10 +556,8 @@ test('fetch-singbox.mjs rejects prototype-key targets, anchors assetRe, and clea
 
 test('fetch-worker.mjs warns on missing marker and cleans _tmp_worker when extraction throws', async () => {
   const src = readRel('scripts/fetch-worker.mjs');
-  assert.match(src, /Expand-Archive -Force -LiteralPath \$env:VPN_ZIP_PATH -DestinationPath \$env:VPN_ZIP_DEST/);
-  assert.match(src, /VPN_ZIP_PATH:/);
-  assert.match(src, /VPN_ZIP_DEST:/);
-  assert.equal(/Expand-Archive[^\n]*\$\{/.test(src), false);
+  assert.match(src, /execFileSync\('tar\.exe', \['-xf', (?:archivePath|zipPath), '-C', tmpDir\]/);
+  assert.equal(/Expand-Archive/.test(src), false);
 
   const mem = createScriptFsMock();
   const warns = [];

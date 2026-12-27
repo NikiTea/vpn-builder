@@ -64,11 +64,7 @@ async function main() {
     const zipPath = path.join(tmpDir, 'worker.zip');
     fs.writeFileSync(zipPath, zipBuf);
     if (process.platform === 'win32') {
-      execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', 'Expand-Archive -Force -LiteralPath $env:VPN_ZIP_PATH -DestinationPath $env:VPN_ZIP_DEST'],
-        { stdio: 'inherit', env: { ...process.env, VPN_ZIP_PATH: zipPath, VPN_ZIP_DEST: tmpDir } }
-      );
+      execFileSync('tar.exe', ['-xf', zipPath, '-C', tmpDir], { stdio: 'inherit' });
     } else {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });
     }

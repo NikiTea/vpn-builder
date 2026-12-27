@@ -656,20 +656,18 @@ test('App.tsx hides Telegram LAN QR and clears data URL when tgLan is enabled wi
   assert.match(src, /127\.0\.0\.1/);
 });
 
-test('fetch-singbox.mjs and fetch-worker.mjs pass archive paths safely via env + LiteralPath (no PowerShell interpolation)', () => {
+test('fetch-singbox.mjs and fetch-worker.mjs extract zip archives via tar.exe without PowerShell interpolation', () => {
   for (const rel of ['scripts/fetch-singbox.mjs', 'scripts/fetch-worker.mjs']) {
     const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
     assert.match(
       src,
-      /Expand-Archive -Force -LiteralPath \$env:VPN_ZIP_PATH -DestinationPath \$env:VPN_ZIP_DEST/,
-      `safe LiteralPath env expansion missing in ${rel}`
+      /execFileSync\('tar\.exe', \['-xf', (?:archivePath|zipPath), '-C', tmpDir\]/,
+      `tar.exe extraction missing in ${rel}`
     );
-    assert.match(src, /VPN_ZIP_PATH:/, `VPN_ZIP_PATH env missing in ${rel}`);
-    assert.match(src, /VPN_ZIP_DEST:/, `VPN_ZIP_DEST env missing in ${rel}`);
     assert.equal(
-      /Expand-Archive[^\n]*\$\{/.test(src),
+      /Expand-Archive/.test(src),
       false,
-      `${rel} must not interpolate paths directly into PowerShell -Command`
+      `${rel} must not use Expand-Archive`
     );
   }
 });
