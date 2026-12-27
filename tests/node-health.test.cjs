@@ -32,7 +32,14 @@ function fixture(t, options = {}) {
     return Response.json({ proxies: { proxy: { now: selected }, auto: { now: nodes[0].tag } } });
   };
   runInNewContext(code, {
-    module, exports: module.exports, AbortController, AbortSignal, fetch, setTimeout, clearTimeout,
+    module, exports: module.exports, AbortController, AbortSignal, fetch,
+    // Keep scheduled work alive while the test runner awaits a published result on Node 22.
+    setTimeout: (...args) => {
+      const timer = setTimeout(...args);
+      timer.unref = () => timer;
+      return timer;
+    },
+    clearTimeout,
     Date: { now: () => options.now ?? Date.now() },
   });
   const health = new module.exports.NodeHealth({
