@@ -1,0 +1,13 @@
+title = "VPN Builder gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic test fixtures in unit tests"
+paths = [
+  '''tests/oauth-vault\.test\.cjs$''',
+]
+regexes = [
+  '''legacy_tok_789''',
+]
