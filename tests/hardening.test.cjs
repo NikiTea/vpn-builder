@@ -661,7 +661,12 @@ test('fetch-singbox.mjs and fetch-worker.mjs extract zip archives via tar.exe wi
     const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
     assert.match(
       src,
-      /execFileSync\('tar\.exe', \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/,
+      /const WIN_TAR = path\.join\(process\.env\.SystemRoot \|\| 'C:\\\\Windows', 'System32', 'tar\.exe'\);/,
+      `System32 tar.exe path missing in ${rel}`
+    );
+    assert.match(
+      src,
+      /execFileSync\(WIN_TAR, \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/,
       `tar.exe extraction missing in ${rel}`
     );
     assert.equal(

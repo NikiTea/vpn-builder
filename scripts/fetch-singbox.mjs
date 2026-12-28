@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const BIN_ROOT = path.join(ROOT, 'resources', 'bin');
+const WIN_TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 
 const TARGETS = {
   'win-x64': {
@@ -122,7 +123,7 @@ async function main() {
 
       if (spec.archive === 'zip') {
         if (process.platform === 'win32') {
-          execFileSync('tar.exe', ['-xf', path.basename(archivePath)], { cwd: tmpDir, stdio: 'inherit' });
+          execFileSync(WIN_TAR, ['-xf', path.basename(archivePath)], { cwd: tmpDir, stdio: 'inherit' });
         } else {
           execFileSync('unzip', ['-q', archivePath, '-d', tmpDir], { stdio: 'inherit' });
         }

@@ -461,7 +461,8 @@ test('gen-bootstrap.mjs validates BOOTSTRAP_PORT strictly, warns on invalid valu
 
 test('fetch-singbox.mjs rejects prototype-key targets, anchors assetRe, and cleans tmpDir on failure', async () => {
   const src = readRel('scripts/fetch-singbox.mjs');
-  assert.match(src, /execFileSync\('tar\.exe', \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/);
+  assert.match(src, /const WIN_TAR = path\.join\(process\.env\.SystemRoot \|\| 'C:\\\\Windows', 'System32', 'tar\.exe'\);/);
+  assert.match(src, /execFileSync\(WIN_TAR, \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/);
   assert.equal(/Expand-Archive/.test(src), false);
 
   // 1. Prototype-key target must be rejected
@@ -557,7 +558,8 @@ test('fetch-singbox.mjs rejects prototype-key targets, anchors assetRe, and clea
 
 test('fetch-worker.mjs warns on missing marker and cleans _tmp_worker when extraction throws', async () => {
   const src = readRel('scripts/fetch-worker.mjs');
-  assert.match(src, /execFileSync\('tar\.exe', \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/);
+  assert.match(src, /const WIN_TAR = path\.join\(process\.env\.SystemRoot \|\| 'C:\\\\Windows', 'System32', 'tar\.exe'\);/);
+  assert.match(src, /execFileSync\(WIN_TAR, \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/);
   assert.equal(/Expand-Archive/.test(src), false);
 
   const mem = createScriptFsMock();

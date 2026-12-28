@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const OUT_PATH = path.join(ROOT, 'resources', 'raw-worker.js');
+const WIN_TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 const BPB_RELEASE_URL = `https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/${BPB_TAG}/worker.js`;
 const BPB_ZIP_URL = `https://github.com/bia-pain-bache/BPB-Worker-Panel/releases/download/${BPB_TAG}/worker.zip`;
 
@@ -64,7 +65,7 @@ async function main() {
     const zipPath = path.join(tmpDir, 'worker.zip');
     fs.writeFileSync(zipPath, zipBuf);
     if (process.platform === 'win32') {
-      execFileSync('tar.exe', ['-xf', path.basename(zipPath)], { cwd: tmpDir, stdio: 'inherit' });
+      execFileSync(WIN_TAR, ['-xf', path.basename(zipPath)], { cwd: tmpDir, stdio: 'inherit' });
     } else {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });
     }
