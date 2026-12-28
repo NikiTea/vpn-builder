@@ -1,0 +1,2 @@
+# Synthetic test fixture in unit test (oauth_token = "legacy_tok_789")
+000fb92b6bd3b1940549d072cb9e796b3541998d:tests/oauth-vault.test.cjs:generic-api-key:168

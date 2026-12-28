@@ -165,7 +165,7 @@ test('oauthVault migrates legacy plaintext default.toml into encrypted vault and
   try {
     const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
     fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
-    fs.writeFileSync(tomlPath, 'oauth_token = "legacy_tok_789"\nrefresh_token = "legacy_ref"\n', 'utf8');
+    fs.writeFileSync(tomlPath, 'oauth_token = "legacy_tok_789"\nrefresh_token = "legacy_ref"\n', 'utf8'); // gitleaks:allow
 
     const token = fx.cloudflare.readOAuthToken();
     assert.equal(token, 'legacy_tok_789');
@@ -176,20 +176,19 @@ test('oauthVault migrates legacy plaintext default.toml into encrypted vault and
   }
 });
 
-test('runWranglerCommand transiently materializes TOML, captures refreshed token, and purges plaintext after exit', async () => {
-  let seenDuringRun = null;
-  let fx;
-  fx = createVaultFixture({
-    spawnImpl() {
-      const child = makeFakeChild();
-      process.nextTick(() => {
-        const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
-        seenDuringRun = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : null;
-        // Simulate wrangler refreshing the OAuth token in default.toml
-        fs.writeFileSync(tomlPath, 'oauth_token = "refreshed_tok_999"\nrefresh_token = "ref_new"\n', 'utf8');
-        child.emit('exit', 0);
-      });
-      return child;
+test('refreshOAuthToken exchanges refresh_token directly via OAuth endpoint and seals new tokens in vault', async () => {
+  const fx = createVaultFixture({
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://dash.cloudflare.com/oauth2/token');
+      assert.equal(init.method, 'POST');
+      const bodyStr = Buffer.isBuffer(init.body) ? init.body.toString('utf8') : String(init.body || '');
+      assert.ok(bodyStr.includes('grant_type=refresh_token'));
+      assert.ok(bodyStr.includes('refresh_token=ref_old'));
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ access_token: 'refreshed_tok_999', refresh_token: 'ref_new', expires_in: 3600 }),
+      };
     },
   });
 
@@ -198,39 +197,32 @@ test('runWranglerCommand transiently materializes TOML, captures refreshed token
     const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
     assert.equal(fs.existsSync(tomlPath), false);
 
-    await fx.cloudflare.runWranglerCommand(['whoami'], null, fx.tmpRoot);
-
-    assert.ok(seenDuringRun?.includes('initial_tok_111'), 'wrangler must see decrypted TOML during run');
-    assert.equal(fs.existsSync(tomlPath), false, 'plaintext TOML must be purged after wrangler exits');
-    assert.equal(fx.cloudflare.readOAuthToken(), 'refreshed_tok_999', 'refreshed token must be sealed back into vault');
+    const fresh = await fx.cloudflare.refreshOAuthToken(null);
+    assert.equal(fresh, 'refreshed_tok_999');
+    assert.equal(fs.existsSync(tomlPath), false, 'plaintext TOML must never be created during direct refresh');
+    assert.equal(fx.cloudflare.readOAuthToken(), 'refreshed_tok_999', 'refreshed token must be sealed in vault');
+    assert.equal(fx.oauthVault.extractRefreshTokenFromToml(fx.oauthVault.readOAuthToml()), 'ref_new');
   } finally {
     fx.cleanup();
   }
 });
 
-test('runWranglerCommand purges plaintext and preserves existing vault on failure', async () => {
-  let fx;
-  fx = createVaultFixture({
-    spawnImpl() {
-      const child = makeFakeChild();
-      process.nextTick(() => {
-        const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
-        // Simulate partial/broken write before failure
-        fs.writeFileSync(tomlPath, 'corrupt partial', 'utf8');
-        child.stderr.emit('data', Buffer.from('auth failure'));
-        child.emit('exit', 1);
-      });
-      return child;
-    },
+test('refreshOAuthToken preserves existing vault on failure without writing plaintext', async () => {
+  const fx = createVaultFixture({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ error: 'invalid_grant' }),
+    }),
   });
 
   try {
-    fx.oauthVault.saveOAuthTomlToVault('oauth_token = "good_tok_preserved"\n');
+    fx.oauthVault.saveOAuthTomlToVault('oauth_token = "good_tok_preserved"\nrefresh_token = "ref_old"\n');
     const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
 
-    await assert.rejects(fx.cloudflare.runWranglerCommand(['whoami'], null, fx.tmpRoot), /код/);
+    await assert.rejects(fx.cloudflare.refreshOAuthToken(null), /invalid_grant/);
 
-    assert.equal(fs.existsSync(tomlPath), false, 'plaintext TOML must be purged even on error');
+    assert.equal(fs.existsSync(tomlPath), false);
     assert.equal(fx.cloudflare.readOAuthToken(), 'good_tok_preserved', 'existing vault must remain intact');
   } finally {
     fx.cleanup();
@@ -270,24 +262,15 @@ test('concurrent withTransientWranglerToml sessions are ref-counted and purge on
   }
 });
 
-test('startWranglerOAuthLogin seals newly written default.toml and removes plaintext', async () => {
-  let fx;
-  fx = createVaultFixture({
-    spawnImpl() {
-      const child = makeFakeChild();
-      process.nextTick(() => {
-        const tomlPath = fx.oauthVault.getWranglerConfigTomlPath();
-        fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
-        fs.writeFileSync(tomlPath, 'oauth_token = "fresh_login_tok"\nrefresh_token = "fresh_ref"\n', 'utf8');
-        child.emit('exit', 0);
-      });
-      return child;
-    },
-  });
-
+test('saveOAuthTokens encrypts directly to vault and clearOAuthSession removes it', () => {
+  const fx = createVaultFixture();
   try {
-    const tok = await fx.cloudflare.startWranglerOAuthLogin(null, () => {}, () => {});
-    assert.equal(tok, 'fresh_login_tok');
+    fx.oauthVault.saveOAuthTokens({
+      accessToken: 'fresh_login_tok',
+      refreshToken: 'fresh_ref',
+      expiresIn: 3600,
+    });
+    assert.equal(fx.cloudflare.readOAuthToken(), 'fresh_login_tok');
     assert.equal(fs.existsSync(fx.oauthVault.getOAuthVaultPath()), true);
     assert.equal(fs.existsSync(fx.oauthVault.getWranglerConfigTomlPath()), false);
 
