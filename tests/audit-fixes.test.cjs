@@ -475,6 +475,10 @@ test('audit fix #4: combined VPN reconnects via startCombined after crash instea
   assert.equal(h.calls.startPersonal.length, 0, 'must NOT downgrade to startPersonal');
   assert.equal(h.calls.startCombined.length, 2, 'must reconnect via startCombined');
   assert.deepEqual(h.calls.startCombined[1], ['p1', 'p2']);
+  const recovery = h.statusEvents.at(-1).recovery;
+  assert.equal(recovery.scenario, 'process-exit');
+  assert.equal(recovery.attempt, 1);
+  assert.equal(recovery.phase, 'unconfirmed', 'a restarted process alone cannot confirm traffic');
 
   h.appEmitter.emit('before-quit', { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 10));

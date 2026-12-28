@@ -192,6 +192,7 @@ export interface ProxyStatus {
   tgProxyLan: boolean;
   tgProxyLanIp: string | null;
   lastError: string | null;
+  recovery?: VpnRecovery;
   reconnecting?: boolean;
   proxyProtectionActive?: boolean;
   tunActive?: boolean;
@@ -287,4 +288,16 @@ export interface CleanIpScanResult {
   results: GcoreNodeTestResult[];
   skippedPrivate: number;
   error?: string;
+}
+
+export interface VpnRecovery {
+  session: number;
+  startedAt: number;
+  elapsedMs: number;
+  scenario: 'backup-route' | 'process-exit' | 'backup-node' | 'port-busy' | 'startup';
+  phase: 'retrying' | 'checking' | 'verified' | 'unconfirmed' | 'stopped';
+  attempt: number;
+  mode: 'proxy' | 'tun';
+  version: string;
+  language: 'ru' | 'en';
 }

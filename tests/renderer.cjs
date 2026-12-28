@@ -220,6 +220,19 @@ async function checkRenderer() {
       delays: { 'p2-n1': 65 }, reserves: 1 },
   });
   await waitFor(() => hasText('Резервный узел') && hasText('65 мс') && hasText('Резервов · 1'));
+  const trigger = document.querySelector('.vpn-connection [role="combobox"]');
+  trigger.scrollIntoView({ block: 'center' });
+  trigger.focus();
+  const before = trigger.getBoundingClientRect();
+  const scrollBefore = window.scrollY;
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  await waitFor(() => document.querySelector('[role="listbox"]') && document.body.hasAttribute('data-scroll-locked'));
+  const after = trigger.getBoundingClientRect();
+  if ([ 'left', 'top', 'width' ].some(key => Math.abs(before[key] - after[key]) > 1) || window.scrollY !== scrollBefore) {
+    throw new Error('Opening a select moved the page');
+  }
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await waitFor(() => !document.querySelector('[role="listbox"]'));
   if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw new Error('Node status overflow');
   window.vpnApi.serviceNode = async () => ({ ok: true, results: [{ tag: 'p2-n1', ok: true, latencyMs: 90 }] });
   document.querySelector('.vpn-service-picker summary').click();
@@ -257,7 +270,17 @@ async function checkRenderer() {
   await click('Проверить подключение');
   await waitFor(() => hasText('Проверьте WebSockets в Gcore') && hasText('Запрос через туннель'));
   delete window.vpnApi.diagnosePath;
-  window.emitProxyStatus({ myVpnRunning: false, reconnecting: true });
+  window.emitProxyStatus({ myVpnRunning: false, reconnecting: true, recovery: {
+    scenario: 'process-exit', phase: 'retrying', attempt: 1, session: 8, version: 'test', mode: 'proxy', language: 'ru',
+    raw: 'secret-token',
+  } });
+  await waitFor(() => hasText('Переподключаемся…'));
+  document.querySelector('.vpn-connection details summary').click();
+  let copiedReport;
+  window.vpnApi.copyText = async value => { copiedReport = value; return true; };
+  await click('Скопировать отчёт');
+  await waitFor(() => hasText('Скопировано'));
+  if (!copiedReport.includes('process-exit') || copiedReport.includes('secret-token')) throw new Error('Invalid recovery report');
   await waitFor(() => hasText('Переподключение') && !hasText('66 мс'));
   await click('Отменить переподключение');
   await waitFor(() => hasText('VPN выключен'));

@@ -320,7 +320,8 @@ test('MyVpn.tsx handles missing optional myVpnPort and latencyMs cleanly', () =>
   const dsSelect = loadModule('src/renderer/src/components/DsSelect.tsx', { loader: 'tsx' });
   const { VpnConnection, VpnDiagnostics } = loadModule('src/renderer/src/MyVpn.tsx', {
     loader: 'tsx',
-    mocks: { './lib/motionTokens': motionTokens, './components/DsSelect': dsSelect },
+    mocks: { './lib/motionTokens': motionTokens, './components/DsSelect': dsSelect,
+      './components/RecoveryDetails': loadModule('src/renderer/src/components/RecoveryDetails.tsx', { loader: 'tsx' }) },
   });
 
   const connHtml = renderToStaticMarkup(

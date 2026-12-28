@@ -201,6 +201,7 @@ async function startMonitoring(): Promise<void> {
     switched: node => {
       resetHandshakeErrors();
       autoStopTriggered = false;
+      if (current()) void verifyRecovery('backup-node');
       emitLog('myvpn', 'Резервный узел подтверждён: ' + node.ip);
       if (Date.now() - lastNodeNotification >= 30_000) {
         lastNodeNotification = Date.now();
@@ -221,8 +222,76 @@ async function startMonitoring(): Promise<void> {
   nodeHealth.start();
 }
 
+type Recovery = import('../shared/types').VpnRecovery;
+let recovery: Recovery | undefined;
+
+function recordRecovery(scenario: Recovery['scenario'], phase: Recovery['phase'], mode: Recovery['mode'], attempt = 0) {
+  recovery = { session: personalSessionEpoch, scenario, phase, mode, attempt, startedAt: Date.now(), elapsedMs: 0, version: app.getVersion?.() ?? '', language: cachedLocale };
+  return recovery;
+}
+
+async function verifyRecovery(scenario: Recovery['scenario'], attempt = 0) {
+  const previous = recovery;
+  const entry = recordRecovery(scenario, 'checking', tunActive ? 'tun' : 'proxy', attempt);
+  emitProxyStatus();
+  if (scenario === 'process-exit' && previous?.phase === 'retrying') entry.startedAt = previous.startedAt;
+  // An existing manual probe may belong to a previous connection.
+  if (diagnosePromise) await diagnosePromise.catch(() => {});
+  const current = () => recovery === entry && entry.session === personalSessionEpoch && desiredPersonal &&
+    singbox.personal.isRunning && !switching && !cleanupPromise && !cleanupDone;
+  if (!current()) return;
+  const result = await diagnoseConnection().catch(() => ({ ok: false }));
+  if (!current()) return;
+  entry.elapsedMs = Date.now() - entry.startedAt;
+  entry.phase = result.ok ? 'verified' : 'unconfirmed';
+  emitProxyStatus();
+}
+
+async function diagnoseConnection() {
+    const port = singbox.personal.port;
+    if (tunActive && singbox.personal.isRunning) {
+      const active = nodeHealth?.status.active;
+      const pool = singbox.personalPool;
+      if (!active || !pool) return { ok: false, error: 'Дождитесь проверки активного узла.' };
+      try {
+        const latencyMs = await probeVpnNode(pool.probe.port, active.tag, pool.probe.password, NODE_CHECK_URLS[0], AbortSignal.timeout(6000));
+        return { ok: latencyMs !== null, latencyMs: latencyMs ?? undefined, error: latencyMs === null ? 'Туннель не вернул HTTP 204.' : undefined };
+      } catch { return { ok: false, error: 'Не удалось получить ответ через туннель.' }; }
+    }
+    if (!port || !singbox.personal.isRunning || !sysProxy.enabled) return { ok: false, error: 'Сначала запустите VPN.' };
+    if (diagnosePromise) return diagnosePromise;
+    diagnosePromise = (async () => {
+      const start = Date.now();
+      try {
+        const probe = session.fromPartition('vpn-builder-diagnostics');
+        await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
+        await probe.closeAllConnections();
+        const res = await probe.fetch('https://www.gstatic.com/generate_204', {
+          signal: AbortSignal.timeout(10000),
+          cache: 'no-store',
+          redirect: 'error',
+        });
+        const status = res.status;
+        try {
+          await Promise.resolve(res.body?.cancel?.()).catch(() => {});
+        } catch {
+          // Ignore body cancel errors
+        }
+        return { ok: status === 204, latencyMs: Date.now() - start, error: status === 204 ? undefined : `HTTP ${status}` };
+      } catch {
+        return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' };
+      }
+    })().finally(() => { diagnosePromise = null; });
+    return diagnosePromise;
+}
+
 function scheduleReconnect(combined: boolean): void {
   if (!desiredPersonal || reconnectTimer || cleanupPromise || cleanupDone) return;
+  if (recovery?.scenario === 'process-exit') {
+    recovery.session = personalSessionEpoch;
+    recovery.attempt = Math.min(5, reconnectAttempts + 1);
+    recovery.phase = reconnectAttempts >= 5 ? 'stopped' : 'retrying';
+  }
   if (reconnectAttempts >= 5) {
     reconnecting = false;
     desiredPersonal = false;
@@ -250,6 +319,7 @@ function scheduleReconnect(combined: boolean): void {
         if (wantTun && !elevated && !canUseElevatedHelper) {
           tunActive = false;
           desiredPersonal = false;
+          if (recovery) recovery.phase = 'stopped';
           reconnecting = false;
           await killSwitch.disable((m, lvl) => emitLog('myvpn', m, lvl)).catch(() => {});
           lastError = 'TUN-процесс остановился. Нажмите «Запустить мой VPN», чтобы снова включить TUN.';
@@ -260,6 +330,7 @@ function scheduleReconnect(combined: boolean): void {
         const profiles = combined ? await loadAllReadyProfiles() : undefined;
         if (combined && (!profiles || profiles.length === 0)) {
           desiredPersonal = false;
+          if (recovery) recovery.phase = 'stopped';
           reconnecting = false;
           tunActive = false;
           combinedActive = false;
@@ -299,9 +370,11 @@ function scheduleReconnect(combined: boolean): void {
         personalPort = port;
         await startMonitoring();
         combinedActive = combined;
+        const completedAttempt = reconnectAttempts;
         reconnectAttempts = 0;
         reconnecting = false;
         lastError = null;
+        void verifyRecovery('process-exit', completedAttempt);
         emitLog('myvpn', 'Соединение с локальным прокси восстановлено.');
         emitProxyStatus();
       } catch (error) {
@@ -874,6 +947,7 @@ const singbox = new SingboxManager(
             appliedSysProxyPort = null;
           }, reportRestoreFailure);
         }
+        recordRecovery('process-exit', 'stopped', wasTun ? 'tun' : 'proxy');
         if (shouldReconnect) {
           scheduleReconnect(wasCombined);
         } else {
@@ -923,6 +997,7 @@ function getProxyStatus(): ProxyStatus {
     killSwitchActive: killSwitch.active || Boolean(singbox.personal.helperKillSwitchActive),
     combinedActive: combinedActive && personalRunning,
     rules: personalRunning ? singbox.ruleStatus : undefined,
+    recovery: recovery?.session === personalSessionEpoch ? recovery : undefined,
     sessionId: personalRunning ? personalSessionEpoch : undefined,
     nodeHealth: personalRunning && !reconnecting ? nodeHealth?.status : undefined,
   };
@@ -1592,6 +1667,7 @@ function registerIpcHandlers(): void {
     desiredPersonal = true;
     combinedActive = false;
     lastError = null;
+    let startupMode: Recovery['mode'] = 'proxy';
     try {
       bootstrapEpoch++;
       clearBootstrapAutoStop();
@@ -1601,6 +1677,7 @@ function registerIpcHandlers(): void {
       const state = await loadState();
       syncLogSecrets(state);
       const wantTun = state.connectionMode === 'tun';
+      startupMode = wantTun ? 'tun' : 'proxy';
       const elevated = isElevated();
       const canUseElevatedHelper =
         wantTun &&
@@ -1640,6 +1717,7 @@ function registerIpcHandlers(): void {
       if (!singbox.personal.isRunning) throw new Error('Личный VPN остановился при запуске.');
       await startMonitoring();
       if (failoverEpoch === undefined) failoverProfileTriedIds.clear();
+      else void verifyRecovery('backup-route');
       emitLog(
         'myvpn',
         wantTun
@@ -1664,6 +1742,7 @@ function registerIpcHandlers(): void {
       }
       await singbox.stopPersonal().catch(() => {});
       await killSwitch.disable((m, lvl) => emitLog('myvpn', m, lvl)).catch(() => {});
+      recordRecovery(/EADDRINUSE|address already in use/i.test(lastError ?? '') ? 'port-busy' : 'startup', 'stopped', startupMode);
       emitLog('myvpn', `Ошибка запуска личного VPN: ${lastError}`, 'error');
       emitProxyStatus();
       return { ok: false, error: lastError, status: getProxyStatus() };
@@ -1807,6 +1886,7 @@ function registerIpcHandlers(): void {
         if (!singbox.personal.isRunning) throw new Error('Общий VPN остановился при запуске.');
         await startMonitoring();
         if (failoverEpoch === undefined) failoverProfileTriedIds.clear();
+      else void verifyRecovery('backup-route');
         emitLog('myvpn', `Общий VPN запущен (объединено аккаунтов: ${readyProfiles.length}, порт :${port})`, 'info');
         emitProxyStatus();
         return { ok: true, status: getProxyStatus(), profilesUsed: readyProfiles.length };
@@ -1900,45 +1980,7 @@ function registerIpcHandlers(): void {
     return steps;
   });
 
-  handle('myvpn:diagnose', async () => {
-    const port = singbox.personal.port;
-    if (tunActive && singbox.personal.isRunning) {
-      const active = nodeHealth?.status.active;
-      const pool = singbox.personalPool;
-      if (!active || !pool) return { ok: false, error: 'Дождитесь проверки активного узла.' };
-      try {
-        const latencyMs = await probeVpnNode(pool.probe.port, active.tag, pool.probe.password, NODE_CHECK_URLS[0], AbortSignal.timeout(6000));
-        return { ok: latencyMs !== null, latencyMs: latencyMs ?? undefined, error: latencyMs === null ? 'Туннель не вернул HTTP 204.' : undefined };
-      } catch { return { ok: false, error: 'Не удалось получить ответ через туннель.' }; }
-    }
-    if (!port || !singbox.personal.isRunning || !sysProxy.enabled) return { ok: false, error: 'Сначала запустите VPN.' };
-    if (diagnosePromise) return diagnosePromise;
-    diagnosePromise = (async () => {
-      const probe = session.fromPartition('vpn-builder-diagnostics');
-      const start = Date.now();
-      try {
-        await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
-        await probe.closeAllConnections();
-        const res = await probe.fetch('https://www.gstatic.com/generate_204', {
-          signal: AbortSignal.timeout(10000),
-          cache: 'no-store',
-          redirect: 'error',
-        });
-        const status = res.status;
-        try {
-          await Promise.resolve(res.body?.cancel?.()).catch(() => {});
-        } catch {
-          // Ignore body cancel errors
-        }
-        return { ok: status === 204, latencyMs: Date.now() - start, error: status === 204 ? undefined : `HTTP ${status}` };
-      } catch {
-        return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' };
-      } finally {
-        diagnosePromise = null;
-      }
-    })();
-    return diagnosePromise;
-  });
+  handle('myvpn:diagnose', diagnoseConnection);
   handle('state:backup', async () => {
     if (cleanupPromise || cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
     if (!(await canEncryptState())) return { ok: false, error: 'Системное шифрование недоступно.' };

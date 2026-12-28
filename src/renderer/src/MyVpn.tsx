@@ -1,4 +1,5 @@
 import { ServicePicker } from './ServicePicker';
+import { RecoveryDetails } from './components/RecoveryDetails';
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -149,6 +150,7 @@ export function VpnConnection({
           {connection.label}
         </motion.span>
       </div>
+      {status?.recovery && <RecoveryDetails key={status.recovery.session + status.recovery.phase} report={status.recovery} />}
       {proxyProtectionActive ? (
         <p className="warn">Отключите VPN, чтобы восстановить прежние настройки системного прокси.</p>
       ) : (
