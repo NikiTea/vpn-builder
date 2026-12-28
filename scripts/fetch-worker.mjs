@@ -64,7 +64,7 @@ async function main() {
     const zipPath = path.join(tmpDir, 'worker.zip');
     fs.writeFileSync(zipPath, zipBuf);
     if (process.platform === 'win32') {
-      execFileSync('tar.exe', ['-xf', zipPath, '-C', tmpDir], { stdio: 'inherit' });
+      execFileSync('tar.exe', ['-xf', path.basename(zipPath)], { cwd: tmpDir, stdio: 'inherit' });
     } else {
       execFileSync('unzip', ['-q', zipPath, '-d', tmpDir], { stdio: 'inherit' });
     }

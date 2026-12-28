@@ -122,7 +122,7 @@ async function main() {
 
       if (spec.archive === 'zip') {
         if (process.platform === 'win32') {
-          execFileSync('tar.exe', ['-xf', archivePath, '-C', tmpDir], { stdio: 'inherit' });
+          execFileSync('tar.exe', ['-xf', path.basename(archivePath)], { cwd: tmpDir, stdio: 'inherit' });
         } else {
           execFileSync('unzip', ['-q', archivePath, '-d', tmpDir], { stdio: 'inherit' });
         }

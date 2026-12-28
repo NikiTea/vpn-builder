@@ -661,7 +661,7 @@ test('fetch-singbox.mjs and fetch-worker.mjs extract zip archives via tar.exe wi
     const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
     assert.match(
       src,
-      /execFileSync\('tar\.exe', \['-xf', (?:archivePath|zipPath), '-C', tmpDir\]/,
+      /execFileSync\('tar\.exe', \['-xf', path\.basename\((?:archivePath|zipPath)\)\], \{ cwd: tmpDir/,
       `tar.exe extraction missing in ${rel}`
     );
     assert.equal(
