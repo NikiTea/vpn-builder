@@ -1,42 +1,30 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
-  AppLogEvent,
-  BpbUpgradeResult,
-  BuilderState,
-  DiagnosticBundleResult,
-  GcoreNodeTestResult,
-  NodeDelayInfo,
-  ProxyStatus,
-  ProfileOverviewItem,
-  ProfileSummary,
-  PublicIpInfo,
-  CleanIpScanResult,
-  CombinedSubResult,
-  LeakTestReport,
-  SpeedTestOptions,
-  SpeedTestResult,
-  SubTestResult,
-  TrafficStats,
-  UpdateDownloadResult,
-  UpdateInfo,
-} from '../shared/types';
+  InitResponse,
+  IpcArgs,
+  IpcChannelName,
+  IpcEventName,
+  IpcEvents,
+  IpcResult,
+  RoutePreviewDraft,
+  SecuritySettingsPatch,
+} from '../shared/ipc';
+import type { AppLogEvent, BuilderState, ServiceGoal, SpeedTestOptions } from '../shared/types';
 
-export interface InitResponse {
-  status: ProxyStatus;
-  state: BuilderState;
-  oauthLoggedIn: boolean;
-  stateEncrypted: boolean;
-  browserName: string;
-  profiles: ProfileSummary[];
-  activeProfileId: string;
-  elevated?: boolean;
+export type { InitResponse } from '../shared/ipc';
+
+function invoke<C extends IpcChannelName>(channel: C, ...args: IpcArgs<C>): Promise<IpcResult<C>> {
+  return ipcRenderer.invoke(channel, ...args);
 }
 
 // Native pickers and interactive sign-in may legitimately wait for the user.
-function invokeNetwork(channel: string, ...args: unknown[]): Promise<any> {
-  const sources: Record<string, string> = {
-    'subscription:publishCombined': 'cf', 'cf:deployBpb': 'cf',
-    'updates:download': 'app', 'bpb:upgrade': 'app', 'gcore:autoSetup': 'app',
+function invokeNetwork<C extends IpcChannelName>(channel: C, ...args: IpcArgs<C>): Promise<IpcResult<C>> {
+  const sources: Partial<Record<IpcChannelName, AppLogEvent['source']>> = {
+    'subscription:publishCombined': 'cf',
+    'cf:deployBpb': 'cf',
+    'updates:download': 'app',
+    'bpb:upgrade': 'app',
+    'gcore:autoSetup': 'app',
   };
   return new Promise((resolve, reject) => {
     let timeout: ReturnType<typeof setTimeout>;
@@ -60,147 +48,85 @@ function invokeNetwork(channel: string, ...args: unknown[]): Promise<any> {
   });
 }
 
+function subscribe<E extends IpcEventName>(event: E, cb: (payload: IpcEvents[E]) => void): () => void {
+  const handler = (_e: Electron.IpcRendererEvent, payload: IpcEvents[E]) => cb(payload);
+  ipcRenderer.on(event, handler);
+  return () => ipcRenderer.removeListener(event, handler);
+}
+
 const api = {
-  changeProfile: (id?: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('profiles:change', id),
-  listProfilesDetailed: (): Promise<ProfileOverviewItem[]> => invokeNetwork('profiles:listDetailed'),
-  buildCombinedSub: (): Promise<CombinedSubResult> => ipcRenderer.invoke('profiles:buildCombinedSub'),
-  startCombinedVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }> =>
-    ipcRenderer.invoke('myvpn:startCombined'),
-  init: (): Promise<InitResponse> => ipcRenderer.invoke('app:init'),
-  startBootstrap: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus }> =>
-    ipcRenderer.invoke('bootstrap:start'),
-  stopBootstrap: (): Promise<ProxyStatus> => ipcRenderer.invoke('bootstrap:stop'),
+  changeProfile: (id?: string) => invoke('profiles:change', id),
+  listProfilesDetailed: () => invokeNetwork('profiles:listDetailed'),
+  buildCombinedSub: () => invoke('profiles:buildCombinedSub'),
+  startCombinedVpn: () => invoke('myvpn:startCombined'),
+  init: (): Promise<InitResponse> => invoke('app:init'),
+  startBootstrap: () => invoke('bootstrap:start'),
+  stopBootstrap: () => invoke('bootstrap:stop'),
 
-  openUrl: (url: string, useProxy = true): Promise<{ ok: boolean; browserName?: string; warning?: string; error?: string }> =>
-    ipcRenderer.invoke('browser:openUrl', url, useProxy),
-  publishCombinedSubscription: (): Promise<{ ok: boolean; url?: string; error?: string }> => invokeNetwork('subscription:publishCombined'),
-  openHiddify: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('subscription:openHiddify'),
-  previewRoute: (domain: string, application: string, draft: { directDomains: string[]; vpnDomains: string[] }): Promise<string> =>
-    ipcRenderer.invoke('myvpn:previewRoute', domain, application, draft),
-  connections: (sessionId: number, closeId?: string): Promise<{ connections?: import('../shared/types').VpnSession[]; error?: string }> =>
-    invokeNetwork('myvpn:connections', sessionId, closeId),
-  retryRules: (sessionId: number): Promise<{ ok: boolean; status: ProxyStatus; error?: string; state?: BuilderState }> =>
-    ipcRenderer.invoke('myvpn:retryRules', sessionId),
-  openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('browser:openExternal', url),
-  clearBrowserCookies: (): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('browser:clearCookies'),
+  openUrl: (url: string, useProxy = true) => invoke('browser:openUrl', url, useProxy),
+  publishCombinedSubscription: () => invokeNetwork('subscription:publishCombined'),
+  openHiddify: (target?: 'personal' | 'combined') => invoke('subscription:openHiddify', target),
+  previewRoute: (domain: string, application: string, draft: RoutePreviewDraft) =>
+    invoke('myvpn:previewRoute', domain, application, draft),
+  connections: (sessionId: number, closeId?: string) => invokeNetwork('myvpn:connections', sessionId, closeId),
+  retryRules: (sessionId: number) => invoke('myvpn:retryRules', sessionId),
+  openExternal: (url: string) => invoke('browser:openExternal', url),
+  clearBrowserCookies: () => invoke('browser:clearCookies'),
 
-  cfLogin: (useSystemDefault = false): Promise<{
-    ok: boolean;
-    accEmail?: string;
-    accId?: string;
-    state?: BuilderState;
-    error?: string;
-  }> => ipcRenderer.invoke('cf:login', useSystemDefault),
-  cfLoginWithToken: (apiToken: string): Promise<{
-    ok: boolean;
-    accEmail?: string;
-    accId?: string;
-    state?: BuilderState;
-    error?: string;
-  }> => ipcRenderer.invoke('cf:loginWithToken', apiToken),
-  cfTokenUrl: (): Promise<string> => ipcRenderer.invoke('cf:tokenUrl'),
-  cfReopenOAuth: (useCleanBrowser = true): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('cf:reopenOAuth', useCleanBrowser),
-  cfCancelLogin: (): Promise<boolean> => ipcRenderer.invoke('cf:cancelLogin'),
-  cfDeployBpb: (gcoreDomain?: string): Promise<{ ok: boolean; error?: string; state: BuilderState }> =>
-    invokeNetwork('cf:deployBpb', gcoreDomain),
+  cfLogin: (useSystemDefault = false) => invoke('cf:login', useSystemDefault),
+  cfLoginWithToken: (apiToken: string) => invoke('cf:loginWithToken', apiToken),
+  cfTokenUrl: () => invoke('cf:tokenUrl'),
+  cfReopenOAuth: (useCleanBrowser = true) => invoke('cf:reopenOAuth', useCleanBrowser),
+  cfCancelLogin: () => invoke('cf:cancelLogin'),
+  cfDeployBpb: (gcoreDomain?: string) => invokeNetwork('cf:deployBpb', gcoreDomain),
+  listCfAccounts: () => invoke('cf:listAccounts'),
+  selectCfAccount: (accountId: string) => invoke('cf:selectAccount', accountId),
 
-  updateState: (patch: Partial<BuilderState>): Promise<BuilderState> =>
-    ipcRenderer.invoke('state:update', patch),
+  updateState: (patch: Partial<BuilderState>) => invoke('state:update', patch),
 
-  probeNodes: (nodes: Array<[string, string]>, sniHost: string): Promise<GcoreNodeTestResult[]> =>
-    invokeNetwork('gcore:probeNodes', nodes, sniHost),
-  testSub: (gcoreDomain: string, securePath: string): Promise<SubTestResult> =>
-    invokeNetwork('gcore:testSub', gcoreDomain, securePath),
-  gcoreAutoSetup: (apiToken: string): Promise<{ ok: boolean; gcoreDomain?: string; error?: string }> =>
-    invokeNetwork('gcore:autoSetup', apiToken),
+  probeNodes: (nodes: Array<[string, string]>, sniHost: string) => invokeNetwork('gcore:probeNodes', nodes, sniHost),
+  testSub: (gcoreDomain: string, securePath: string) => invokeNetwork('gcore:testSub', gcoreDomain, securePath),
+  gcoreAutoSetup: (apiToken: string) => invokeNetwork('gcore:autoSetup', apiToken),
 
-  diagnosePath: (): Promise<import('../shared/types').DiagnosticStep[]> => invokeNetwork('myvpn:diagnosePath'),
-  serviceNode: (goal: import('../shared/types').ServiceGoal): Promise<{ ok: boolean; results?: import('../shared/types').ServiceNodeResult[]; error?: string }> => invokeNetwork('myvpn:serviceNode', goal),
-  diagnoseMyVpn: (): Promise<{ ok: boolean; latencyMs?: number; error?: string }> => invokeNetwork('myvpn:diagnose'),
-  selectMyVpnNode: (tag: string): Promise<{ ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string }> =>
-    ipcRenderer.invoke('myvpn:selectNode', tag),
-  getMyVpnNodeDelays: (): Promise<NodeDelayInfo> => invokeNetwork('myvpn:getNodeDelays'),
-  checkPublicIp: (): Promise<PublicIpInfo> => invokeNetwork('myvpn:checkPublicIp'),
-  getSingboxConfigPreview: (): Promise<{ ok: boolean; configJson?: string; error?: string }> =>
-    invokeNetwork('myvpn:getConfigPreview'),
-  restoreState: (): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> => ipcRenderer.invoke('state:restore'),
-  backupState: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('state:backup'),
-  updateSecuritySettings: (patch: {
-    dnsUpstream?: 'cloudflare' | 'quad9' | 'adguard';
-    strictTls13?: boolean;
-    utlsFingerprint?: 'chrome' | 'firefox' | 'safari' | 'randomized';
-    tlsFragment?: 'off' | 'fragment' | 'record';
-    adBlock?: boolean;
-    splitMode?: 'all' | 'foreign' | 'sites';
-    directDomains?: string[];
-    vpnDomains?: string[];
-    directApps?: string[];
-    appsSplitMode?: 'exclude' | 'include';
-    chainProxyUrl?: string;
-    connectionMode?: 'proxy' | 'tun';
-  }): Promise<BuilderState> => ipcRenderer.invoke('security:update-settings', patch),
-  rotateProfileKeys: (): Promise<{ ok: boolean; state?: BuilderState; error?: string }> =>
-    ipcRenderer.invoke('security:rotate-keys'),
-  exportPortableBackup: (
-    passphrase: string
-  ): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }> =>
-    ipcRenderer.invoke('security:export-portable-backup', passphrase),
-  importPortableBackup: (
-    passphrase: string
-  ): Promise<{ ok: boolean; canceled?: boolean; state?: BuilderState; error?: string }> =>
-    ipcRenderer.invoke('security:import-portable-backup', passphrase),
-  startMyVpn: (): Promise<{ ok: boolean; error?: string; status: ProxyStatus; state?: BuilderState }> =>
-    ipcRenderer.invoke('myvpn:start'),
-  stopMyVpn: (): Promise<ProxyStatus> => ipcRenderer.invoke('myvpn:stop'),
-  startTgProxy: (
-    lan = false
-  ): Promise<{ ok: boolean; error?: string; status: ProxyStatus; state: BuilderState }> =>
-    ipcRenderer.invoke('tgproxy:start', lan),
-  stopTgProxy: (): Promise<ProxyStatus> => ipcRenderer.invoke('tgproxy:stop'),
-  copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('app:copyText', text),
-  readClipboard: (): Promise<string> => ipcRenderer.invoke('app:readClipboard'),
-  checkUpdates: (): Promise<UpdateInfo> => invokeNetwork('updates:check'),
-  downloadUpdate: (): Promise<UpdateDownloadResult> => invokeNetwork('updates:download'),
-  upgradeBpbWorker: (): Promise<BpbUpgradeResult> => invokeNetwork('bpb:upgrade'),
-  pickDirectApp: (): Promise<{ ok: boolean; canceled?: boolean; name?: string; filePath?: string }> =>
-    ipcRenderer.invoke('apps:pick'),
-  exportDiagnostics: (): Promise<DiagnosticBundleResult> => ipcRenderer.invoke('diagnostics:export'),
-  relaunchElevated: (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => ipcRenderer.invoke('app:relaunchElevated'),
-  runLeakTest: (): Promise<LeakTestReport> => invokeNetwork('net:leak-test'),
-  runSpeedTest: (options: SpeedTestOptions): Promise<SpeedTestResult> => invokeNetwork('net:speed-test', options),
-  cancelSpeedTest: (): Promise<boolean> => ipcRenderer.invoke('net:speed-test-cancel'),
-  scanCleanIps: (customIps?: string[]): Promise<CleanIpScanResult> => invokeNetwork('net:scan-clean-ips', customIps),
-  getTraffic: (): Promise<TrafficStats> => ipcRenderer.invoke('net:get-traffic'),
+  diagnosePath: () => invokeNetwork('myvpn:diagnosePath'),
+  serviceNode: (goal: ServiceGoal) => invokeNetwork('myvpn:serviceNode', goal),
+  diagnoseMyVpn: () => invokeNetwork('myvpn:diagnose'),
+  verifyVpnTransfer: (autoDisconnect = false) => invokeNetwork('myvpn:verifyTransfer', autoDisconnect),
+  selectMyVpnNode: (tag: string) => invoke('myvpn:selectNode', tag),
+  getMyVpnNodeDelays: () => invokeNetwork('myvpn:getNodeDelays'),
+  checkPublicIp: () => invokeNetwork('myvpn:checkPublicIp'),
+  getSingboxConfigPreview: () => invokeNetwork('myvpn:getConfigPreview'),
+  restoreState: () => invoke('state:restore'),
+  backupState: () => invoke('state:backup'),
+  updateSecuritySettings: (patch: SecuritySettingsPatch) => invoke('security:update-settings', patch),
+  rotateProfileKeys: () => invoke('security:rotate-keys'),
+  exportPortableBackup: (passphrase: string) => invoke('security:export-portable-backup', passphrase),
+  importPortableBackup: (passphrase: string) => invoke('security:import-portable-backup', passphrase),
+  startMyVpn: () => invoke('myvpn:start'),
+  stopMyVpn: () => invoke('myvpn:stop'),
+  startTgProxy: (lan = false) => invoke('tgproxy:start', lan),
+  stopTgProxy: () => invoke('tgproxy:stop'),
+  copyText: (text: string) => invoke('app:copyText', text),
+  readClipboard: () => invoke('app:readClipboard'),
+  checkUpdates: () => invokeNetwork('updates:check'),
+  downloadUpdate: () => invokeNetwork('updates:download'),
+  upgradeBpbWorker: () => invokeNetwork('bpb:upgrade'),
+  pickDirectApp: () => invoke('apps:pick'),
+  exportDiagnostics: () => invoke('diagnostics:export'),
+  relaunchElevated: () => invoke('app:relaunchElevated'),
+  runLeakTest: () => invokeNetwork('net:leak-test'),
+  runSpeedTest: (options: SpeedTestOptions) => invokeNetwork('net:speed-test', options),
+  cancelSpeedTest: () => invoke('net:speed-test-cancel'),
+  scanCleanIps: (customIps?: string[]) => invokeNetwork('net:scan-clean-ips', customIps),
+  getTraffic: () => invoke('net:get-traffic'),
 
-  onTraffic: (cb: (stats: TrafficStats) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, stats: TrafficStats) => cb(stats);
-    ipcRenderer.on('net:traffic', handler);
-    return () => ipcRenderer.removeListener('net:traffic', handler);
-  },
-
-  onUpdateAvailable: (cb: (info: UpdateInfo) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, info: UpdateInfo) => cb(info);
-    ipcRenderer.on('updates:available', handler);
-    return () => ipcRenderer.removeListener('updates:available', handler);
-  },
-  onLog: (cb: (ev: AppLogEvent) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, ev: AppLogEvent) => cb(ev);
-    ipcRenderer.on('app:log', handler);
-    return () => ipcRenderer.removeListener('app:log', handler);
-  },
-  onProxyStatus: (cb: (status: ProxyStatus) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, status: ProxyStatus) => cb(status);
-    ipcRenderer.on('proxy:status', handler);
-    return () => ipcRenderer.removeListener('proxy:status', handler);
-  },
-  onOAuthUrl: (cb: (url: string) => void): (() => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, url: string) => cb(url);
-    ipcRenderer.on('cf:oauthUrl', handler);
-    return () => ipcRenderer.removeListener('cf:oauthUrl', handler);
-  },
+  onTraffic: (cb: (stats: IpcEvents['net:traffic']) => void) => subscribe('net:traffic', cb),
+  onUpdateAvailable: (cb: (info: IpcEvents['updates:available']) => void) => subscribe('updates:available', cb),
+  onLog: (cb: (ev: IpcEvents['app:log']) => void) => subscribe('app:log', cb),
+  onProxyStatus: (cb: (status: IpcEvents['proxy:status']) => void) => subscribe('proxy:status', cb),
+  onOAuthUrl: (cb: (url: string) => void) => subscribe('cf:oauthUrl', cb),
+  onPromptConnectionMode: (cb: (payload: IpcEvents['ui:promptConnectionMode']) => void) =>
+    subscribe('ui:promptConnectionMode', cb),
 };
 
 contextBridge.exposeInMainWorld('vpnApi', api);

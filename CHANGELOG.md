@@ -2,6 +2,18 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.4.5](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.5) — 2026-12-28
+
+- Redesigned "My VPN" home screen with animated connection orb, unified personal/combined profile selector, first-run Proxy/TUN mode prompt, inline 3-row diagnostics with embedded live logs, and 7-section "All Settings".
+- Added automatic 1 MB round-trip tunnel verification (ping + 1 MB download + 1 MB upload) with atomic main-process auto-disconnect on failure so users are never stuck behind a dead system proxy.
+- Added a 19-problem diagnostic catalog (DPI/wsarecv, asymmetric upload drop, Gcore WAAP 403, 502/503, EOF, DoH x509, TLS, TUN UAC, Chain Proxy, etc.) with one-click "Fix automatically" remediation and reconnect.
+- Added wizard cookie-clear confirmation on steps 1 and 3, inline BPB install log on step 2, optional home Telegram card, and session-scoped "What to check" mini-guide.
+
+## [1.4.4](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.4) — 2026-12-27
+
+- Verify tunnel data transfer after reconnect and show a concise recovery report in connection details.
+- Stabilize settings dropdowns without horizontal layout shift and preserve theme-aware scrollbar width.
+
 ## [1.4.3](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.3) — 2026-12-27
 
 - Service-aware node testing for YouTube, Discord and AI (OpenAI and Anthropic API reachability), with selection of the fastest successful node in the current pool and service-aware fallback.

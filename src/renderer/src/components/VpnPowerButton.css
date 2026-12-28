@@ -1,0 +1,561 @@
+.vpn-orb-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  position: relative;
+  user-select: none;
+}
+
+.vpn-orb-stage {
+  position: relative;
+  width: 156px;
+  height: 156px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+/* Concentric breathing halo rings */
+.vpn-orb-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.95);
+  transition: opacity 0.4s ease;
+}
+
+.vpn-orb-halo--1 {
+  background: rgba(96, 165, 250, 0.22);
+}
+
+.vpn-orb-halo--2 {
+  background: rgba(59, 130, 246, 0.11);
+}
+
+.vpn-orb-stage[data-state='connecting'] .vpn-orb-halo--1,
+.vpn-orb-stage[data-state='reconnecting'] .vpn-orb-halo--1 {
+  animation: vpnOrbHaloPulse 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.vpn-orb-stage[data-state='connecting'] .vpn-orb-halo--2,
+.vpn-orb-stage[data-state='reconnecting'] .vpn-orb-halo--2 {
+  animation: vpnOrbHaloPulse 2.1s cubic-bezier(0.22, 1, 0.36, 1) 0.55s infinite;
+}
+
+.vpn-orb-stage[data-state='reconnecting'] .vpn-orb-halo--1 {
+  background: rgba(251, 191, 36, 0.18);
+}
+
+.vpn-orb-stage[data-state='reconnecting'] .vpn-orb-halo--2 {
+  background: rgba(251, 191, 36, 0.09);
+}
+
+.vpn-orb-stage[data-state='connected'] .vpn-orb-halo--1 {
+  background: rgba(59, 130, 246, 0.24);
+  animation: vpnOrbHaloPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.vpn-orb-stage[data-state='connected'] .vpn-orb-halo--2 {
+  background: rgba(96, 165, 250, 0.12);
+  animation: vpnOrbHaloPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) 0.65s infinite;
+}
+
+/* Radial particle field (bursts outward on connecting, converges inward on connected) */
+.vpn-orb-particles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.vpn-orb-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--dot-size, 6px);
+  height: var(--dot-size, 6px);
+  margin-left: calc(var(--dot-size, 6px) * -0.5);
+  margin-top: calc(var(--dot-size, 6px) * -0.5);
+  border-radius: 50%;
+  background: var(--dot-color, #dbeafe);
+  opacity: 0;
+  transform: translate(0, 0) scale(0.35);
+  transition:
+    transform 0.55s cubic-bezier(0.34, 1.35, 0.64, 1) var(--dot-delay, 0ms),
+    opacity 0.35s ease var(--dot-delay, 0ms);
+}
+
+.vpn-orb-stage[data-state='connecting'] .vpn-orb-dot,
+.vpn-orb-stage[data-state='reconnecting'] .vpn-orb-dot {
+  opacity: var(--dot-opacity, 0.9);
+  transform: translate(var(--dot-x, 0px), var(--dot-y, 0px)) scale(1);
+  animation: vpnOrbDotFloat var(--dot-dur, 3.2s) ease-in-out var(--dot-float-delay, 0s) infinite;
+}
+
+.vpn-orb-stage[data-state='connected'] .vpn-orb-dot {
+  opacity: 0;
+  transform: translate(0, 0) scale(0.25);
+  transition:
+    transform 0.48s cubic-bezier(0.55, 0, 0.85, 0.35) var(--dot-in-delay, 0ms),
+    opacity 0.32s ease 0.16s;
+}
+
+:root[data-theme='light'] .vpn-orb-dot {
+  background: #1d4ed8 !important;
+}
+
+/* Central circular orb button */
+.vpn-orb-btn {
+  position: relative;
+  z-index: 2;
+  width: 156px;
+  height: 156px;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  background: radial-gradient(circle at 50% 30%, rgba(59, 130, 246, 0.22), rgba(15, 23, 42, 0.56));
+  box-shadow: 0 12px 34px rgba(9, 13, 24, 0.45), 0 0 24px rgba(59, 130, 246, 0.14), inset 0 1px 0 rgba(191, 219, 254, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: visible;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 0.38s cubic-bezier(0.34, 1.45, 0.64, 1),
+    background 0.42s ease,
+    border-color 0.42s ease,
+    box-shadow 0.42s ease;
+}
+
+.vpn-orb-btn[aria-busy='true']::before {
+  content: none;
+  display: none;
+}
+
+.vpn-orb-btn:hover:enabled {
+  border-color: rgba(147, 197, 253, 0.48);
+  box-shadow: 0 14px 38px rgba(9, 13, 24, 0.5), 0 0 32px rgba(59, 130, 246, 0.24), inset 0 1px 0 rgba(219, 234, 254, 0.24);
+  transform: scale(1.035);
+}
+
+.vpn-orb-btn:active:enabled {
+  transform: scale(0.92);
+}
+
+.vpn-orb-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.vpn-orb-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 6px;
+}
+
+.vpn-orb-btn[data-state='connecting'] {
+  background: #f8fafc;
+  border-color: rgba(147, 197, 253, 0.72);
+  box-shadow: 0 12px 40px rgba(37, 99, 235, 0.34), 0 0 28px rgba(96, 165, 250, 0.26);
+  animation: vpnOrbBreath 2.1s ease-in-out infinite;
+}
+
+.vpn-orb-btn[data-state='reconnecting'] {
+  background: #fffbeb;
+  border-color: rgba(251, 191, 36, 0.72);
+  box-shadow: 0 12px 38px rgba(245, 158, 11, 0.25), 0 0 24px rgba(251, 191, 36, 0.22);
+  animation: vpnOrbBreath 1.8s ease-in-out infinite;
+}
+
+.vpn-orb-btn[data-state='connected'] {
+  background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 46%, #1d4ed8 100%);
+  border: 0;
+  box-shadow: 0 14px 44px rgba(59, 130, 246, 0.42);
+}
+
+/* Light theme explicit overrides (beats theme.css button rules) */
+:root[data-theme='light'] .vpn-orb-btn {
+  background: #eff6ff !important;
+  border-color: rgba(37, 99, 235, 0.18) !important;
+  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.1) !important;
+}
+
+:root[data-theme='light'] .vpn-orb-btn:hover:enabled {
+  background: #dbeafe !important;
+  border-color: rgba(37, 99, 235, 0.3) !important;
+}
+
+:root[data-theme='light'] .vpn-orb-btn[data-state='connecting'] {
+  background: #f8fafc !important;
+  border-color: rgba(59, 130, 246, 0.22) !important;
+  box-shadow: 0 12px 34px rgba(37, 99, 235, 0.14) !important;
+}
+
+:root[data-theme='light'] .vpn-orb-btn[data-state='reconnecting'] {
+  background: #fffbeb !important;
+  border-color: rgba(217, 119, 6, 0.35) !important;
+  box-shadow: 0 12px 32px rgba(217, 119, 6, 0.14) !important;
+}
+
+:root[data-theme='light'] .vpn-orb-btn[data-state='connected'] {
+  background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 46%, #1d4ed8 100%) !important;
+  border: 0 !important;
+  box-shadow: 0 14px 36px rgba(37, 99, 235, 0.3) !important;
+}
+
+/* Liquid core & flowing sinusoidal side wave curtains */
+.vpn-orb-liquid {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.84);
+  transition: opacity 0.42s ease, transform 0.48s cubic-bezier(0.34, 1.35, 0.64, 1);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.vpn-orb-btn[data-state='connected'] .vpn-orb-liquid {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.vpn-orb-liquid-bg {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #60a5fa 0%, #3b82f6 46%, #1d4ed8 100%);
+}
+
+.vpn-orb-btn .vpn-orb-wave {
+  position: absolute;
+  top: -100%;
+  width: 46%;
+  height: 200%;
+  pointer-events: none;
+}
+
+.vpn-orb-wave--left {
+  left: -1%;
+}
+
+.vpn-orb-wave--right {
+  right: -1%;
+  transform: scaleX(-1);
+}
+
+.vpn-orb-wave-layer--outer {
+  fill: rgba(224, 242, 254, 0.9);
+  animation: vpnOrbWaveFlowA 3.8s linear infinite;
+}
+
+.vpn-orb-wave-layer--inner {
+  fill: rgba(147, 197, 253, 0.46);
+  animation: vpnOrbWaveFlowB 5.2s linear infinite;
+}
+
+.vpn-orb-wave--right .vpn-orb-wave-layer--outer {
+  animation-direction: reverse;
+  animation-duration: 3.8s;
+}
+
+.vpn-orb-wave--right .vpn-orb-wave-layer--inner {
+  animation-delay: -1.6s;
+  animation-duration: 4.9s;
+}
+
+/* Rising micro-sparkles inside the orange connected channel */
+.vpn-orb-sparkle {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.75);
+  pointer-events: none;
+  animation: vpnOrbSparkleRise 3.2s ease-in-out infinite;
+}
+
+.vpn-orb-sparkle--1 {
+  width: 3px;
+  height: 3px;
+  left: 41%;
+  bottom: 18%;
+  animation-delay: 0s;
+}
+
+.vpn-orb-sparkle--2 {
+  width: 4px;
+  height: 4px;
+  left: 58%;
+  bottom: 22%;
+  animation-duration: 3.8s;
+  animation-delay: 0.7s;
+}
+
+.vpn-orb-sparkle--3 {
+  width: 2.5px;
+  height: 2.5px;
+  left: 48%;
+  bottom: 14%;
+  animation-duration: 2.9s;
+  animation-delay: 1.4s;
+}
+
+.vpn-orb-sparkle--4 {
+  width: 3px;
+  height: 3px;
+  left: 36%;
+  bottom: 28%;
+  animation-duration: 4.1s;
+  animation-delay: 2.0s;
+}
+
+.vpn-orb-sparkle--5 {
+  width: 2.5px;
+  height: 2.5px;
+  left: 62%;
+  bottom: 30%;
+  animation-duration: 3.5s;
+  animation-delay: 0.4s;
+}
+
+/* Center glyphs (gradient power / rounded 4-point star / white power) */
+.vpn-orb-glyph {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+  pointer-events: none;
+  transition:
+    opacity 0.28s ease,
+    transform 0.44s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+.vpn-orb-btn .vpn-orb-power-svg {
+  width: 40px;
+  height: 40px;
+}
+
+.vpn-orb-btn .vpn-orb-star-svg {
+  width: 48px;
+  height: 48px;
+  color: #1e3a8a;
+}
+
+.vpn-orb-btn[data-state='reconnecting'] .vpn-orb-star-svg {
+  color: #b45309;
+}
+
+/* Disconnected glyph visibility */
+.vpn-orb-glyph--idle {
+  opacity: 0;
+  transform: scale(0.45);
+}
+
+.vpn-orb-btn[data-state='disconnected'] .vpn-orb-glyph--idle {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Connecting 4-point rounded star visibility & smooth spin */
+.vpn-orb-glyph--star {
+  opacity: 0;
+  transform: scale(0.35) rotate(-55deg);
+}
+
+.vpn-orb-btn[data-state='connecting'] .vpn-orb-glyph--star,
+.vpn-orb-btn[data-state='reconnecting'] .vpn-orb-glyph--star {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.vpn-orb-btn[data-state='connecting'] .vpn-orb-star-svg,
+.vpn-orb-btn[data-state='reconnecting'] .vpn-orb-star-svg {
+  animation: vpnOrbStarSpin 2.6s ease-in-out infinite;
+}
+
+/* Connected white power icon */
+.vpn-orb-glyph--active {
+  opacity: 0;
+  transform: scale(0.45);
+  color: #ffffff;
+  filter: drop-shadow(0 2px 8px rgba(29, 78, 216, 0.32));
+}
+
+.vpn-orb-btn[data-state='connected'] .vpn-orb-glyph--active {
+  opacity: 1;
+  transform: scale(1);
+  transition-delay: 0.14s;
+}
+
+/* Caption (Status heading or live HH:MM:SS timer + subtitle) */
+.vpn-orb-caption {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 46px;
+  text-align: center;
+}
+
+.vpn-orb-caption-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  animation: vpnOrbCaptionIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vpnOrbCaptionIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) rotate(-5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
+.vpn-orb-title {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--fg, #f4f4f5);
+  font-variant-numeric: tabular-nums;
+}
+
+.vpn-orb-subtitle {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--dim);
+  line-height: 1.3;
+}
+
+:root[data-theme='light'] .vpn-orb-title {
+  color: #111827 !important;
+}
+
+:root[data-theme='light'] .vpn-orb-subtitle {
+  color: #6b7280 !important;
+}
+
+/* Keyframes */
+@keyframes vpnOrbHaloPulse {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.36);
+    opacity: 0.12;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes vpnOrbBreath {
+  0%, 100% {
+    transform: scale(0.96);
+  }
+  50% {
+    transform: scale(1.01);
+  }
+}
+
+@keyframes vpnOrbStarSpin {
+  0% {
+    transform: rotate(-16deg) scale(0.95);
+  }
+  50% {
+    transform: rotate(16deg) scale(1.04);
+  }
+  100% {
+    transform: rotate(-16deg) scale(0.95);
+  }
+}
+
+@keyframes vpnOrbDotFloat {
+  0%, 100% {
+    margin-top: calc(var(--dot-size, 6px) * -0.5);
+  }
+  50% {
+    margin-top: calc(var(--dot-size, 6px) * -0.5 - 7px);
+  }
+}
+
+@keyframes vpnOrbWaveFlowA {
+  0% {
+    transform: translateY(0%);
+  }
+  100% {
+    transform: translateY(50%);
+  }
+}
+
+@keyframes vpnOrbWaveFlowB {
+  0% {
+    transform: translateY(0%);
+  }
+  100% {
+    transform: translateY(50%);
+  }
+}
+
+@keyframes vpnOrbSparkleRise {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(-76px) scale(1);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .vpn-orb-stage,
+  .vpn-orb-btn {
+    width: 140px;
+    height: 140px;
+  }
+  .vpn-orb-particles {
+    transform: scale(0.84);
+  }
+  .vpn-orb-title {
+    font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vpn-orb-halo,
+  .vpn-orb-btn,
+  .vpn-orb-star-svg,
+  .vpn-orb-dot,
+  .vpn-orb-wave-layer--outer,
+  .vpn-orb-wave-layer--inner,
+  .vpn-orb-sparkle,
+  .vpn-orb-caption-inner {
+    animation: none !important;
+  }
+}

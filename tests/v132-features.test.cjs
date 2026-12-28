@@ -5,34 +5,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const esbuild = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, extraRequires = {}) {
-  const fullPath = path.join(process.cwd(), relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const transpiled = esbuild.transformSync(source, {
-    loader: 'ts',
-    format: 'cjs',
-    target: 'node20',
-    sourcefile: fullPath,
-  }).code;
-
-  const module = { exports: {} };
-  const sandbox = {
-    module,
-    exports: module.exports,
-    require: (id) => {
-      if (Object.prototype.hasOwnProperty.call(extraRequires, id)) return extraRequires[id];
-      return require(id);
-    },
-    console,
-    process,
-    Buffer,
-    URL,
-    setTimeout,
-    clearTimeout,
-    Uint32Array,
-  };
-  vm.runInNewContext(transpiled, sandbox, { filename: fullPath });
-  return module.exports;
+  return _loadTs(relPath, { mocks: extraRequires, platform: process.platform, fallbackToNodeRequire: true, baseDir: process.cwd() });
 }
 
 test('v1.3.2 updates: selectAssetForPlatform picks correct OS/arch asset and attaches sha256', () => {

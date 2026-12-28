@@ -6,13 +6,12 @@
 
 **Before you start**, check whether your intended use is permitted. You need Cloudflare and Gcore accounts. [Cloudflare’s Self-Serve Agreement, section 2.2.1(j)](https://www.cloudflare.com/terms/) prohibits providing VPN or similar proxy services without express written permission. Only deploy where permitted. Free usage depends on both providers’ plans, quotas and terms. [Check Gcore pricing](https://gcore.com/pricing/edge-network).
 
-## New in [1.4.4](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.4)
+## New in [1.4.5](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.5)
 
-- **Service-aware node selection:** test YouTube, Discord or AI against nodes in the current pool and choose the fastest successful one. AI checks network access to OpenAI and Anthropic APIs, not account access or app functionality. Results only describe availability at the time of the check.
-- **Step-by-step diagnostics:** DNS, the Gcore TLS certificate, BPB subscription, WebSocket upgrade and a request through the tunnel. Each stage reports a result and a suggested action. TLS errors alone do not prove DPI interference.
-- **Renewable subscriptions:** validated combined node lists are published to Cloudflare KV, with profile names and a 12-hour refresh interval for compatible clients. The published URL can work while the PC is off if the provider resources remain available. Publish again after changing the pool; existing profiles must be published from the updated Builder.
-- **Live failover:** the authenticated local Clash API can select a fallback for new connections without restarting sing-box; existing connections can still fail or reconnect. Manual selection takes priority.
-- **Site rules and connections:** inspect the route status for individual sites and active connections; an individual connection can be closed.
+- **Redesigned "My VPN" home & 7-section "All Settings":** unified personal/combined profile selector, first-run `Proxy` / `TUN` mode dialog, embedded live logs inside Details, and session-scoped "What to check" guide.
+- **Automatic 1 MB round-trip tunnel verification:** verifies ping, 1 MB download, and 1 MB upload right after connecting; automatically disconnects and restores the system proxy on failure.
+- **One-click auto-fix for common issues:** 19-problem diagnostic catalog (DPI/wsarecv, upload drop, Gcore WAAP 403, 502/503, EOF, DNS/TLS, TUN, Chain Proxy) with "Fix automatically" and automatic reconnect.
+- **Improved setup wizard:** cookie-clear confirmation on steps 1 and 3 and inline BPB install log on step 2.
 
 See [release notes](RELEASE_NOTES.md) and [changelog](CHANGELOG.md).
 
@@ -20,19 +19,19 @@ Language options include English and Russian. The setup screens still show Russi
 
 The desktop application is free and open source under the MIT license. Downloading it from GitHub does not require a payment card. Cloudflare and Gcore have their own account, billing and usage requirements.
 
-| Platform | Download 1.4.4 |
+| Platform | Download 1.4.5 |
 | --- | --- |
-| Windows 10/11 x64 | [Installer](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-Setup-1.4.4.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-Portable-1.4.4.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN.Builder-1.4.4-win.zip) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/VPN-Builder-1.4.4-arm64.tar.gz) |
+| Windows 10/11 x64 | [Installer](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-Setup-1.4.5.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-Portable-1.4.5.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN.Builder-1.4.5-win.zip) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/VPN-Builder-1.4.5-arm64.tar.gz) |
 
 [**Check a downloaded file**](https://nikitea.github.io/vpn-builder/en/verify/) · [Share first-launch feedback](https://github.com/NikiTea/vpn-builder/discussions/1)
 
-[Release checksums](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.4/SHA256SUMS.txt) are also available directly. Your browser checks SHA-256 against the release metadata locally. A matching checksum does not independently authenticate the publisher. The verification page includes a 24-second comparison of two files of the same size and terminal commands for all three platforms.
+[Release checksums](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.5/SHA256SUMS.txt) are also available directly. Your browser checks SHA-256 against the release metadata locally. A matching checksum does not independently authenticate the publisher. The verification page includes a 24-second comparison of two files of the same size and terminal commands for all three platforms.
 
 ## Windows x64 with Scoop
 

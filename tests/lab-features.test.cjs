@@ -6,41 +6,24 @@ const fs = require('node:fs');
 const esbuild = require('esbuild');
 const vm = require('node:vm');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, customMocks = {}) {
-  const fullPath = path.resolve(__dirname, '..', relPath);
-  const src = fs.readFileSync(fullPath, 'utf8');
-  const transpiled = esbuild.transformSync(src, {
-    loader: 'ts',
-    format: 'cjs',
-    target: 'node20',
-    sourcefile: fullPath,
-  }).code;
-  const mod = { exports: {} };
-  const localRequire = (spec) => {
-    if (Object.prototype.hasOwnProperty.call(customMocks, spec)) return customMocks[spec];
-    return require(spec);
-  };
-  const fn = vm.runInNewContext(`(function(exports, require, module, __filename, __dirname) {\n${transpiled}\n})`, {
-    console,
-    process,
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    AbortSignal,
-    fetch: global.fetch,
-  });
-  fn(mod.exports, localRequire, mod, fullPath, path.dirname(fullPath));
-  return mod.exports;
+  return _loadTs(relPath, { mocks: customMocks, platform: process.platform, fallbackToNodeRequire: true });
 }
 
 const singboxBin = path.resolve(__dirname, '..', 'resources', 'bin', 'win-x64', 'sing-box.exe');
 
 test('lab: normalizeCfApiToken parses clean tokens, curl Bearer strings, and rejects Global API Key', () => {
+  const electronMock = { app: { getPath: () => __dirname, getAppPath: () => path.resolve(__dirname, '..') } };
+  const storeMock = { getCfAuthDir: () => __dirname };
+  const oauthVault = loadTsModule('src/main/oauthVault.ts', {
+    electron: electronMock,
+    './store': storeMock,
+  });
   const cf = loadTsModule('src/main/cloudflare.ts', {
-    electron: { app: { getPath: () => __dirname, getAppPath: () => path.resolve(__dirname, '..') } },
-    './store': { getCfAuthDir: () => __dirname },
+    electron: electronMock,
+    './store': storeMock,
+    './oauthVault': oauthVault,
   });
 
   const sample = 'cfut_AbCdEf0123456789_xyz9876543210';

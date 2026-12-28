@@ -35,6 +35,13 @@ export function explainError(raw: string): string | null {
   if (/\b(403|503)\b/.test(lower)) {
     return 'Gcore или Cloudflare отклонил запрос. Убедитесь, что в Gcore отключён WAAP, включены WebSockets и настроен заголовок Host.';
   }
+  if (
+    lower.includes('wsarecv') ||
+    lower.includes('did not properly respond') ||
+    lower.includes('connection download closed')
+  ) {
+    return 'DPI/провайдер или узел Gcore оборвал передачу данных после ~16 КБ (таймаут чтения wsarecv). Смените сервер Gcore в «Подключение» или переключите TLS Fragment в «Защита → Дополнительно».';
+  }
   if (lower.includes('outbound/direct') && (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('context deadline exceeded'))) {
     return 'Прямое соединение (в обход VPN) не ответило вовремя. Сам VPN-туннель при этом работает — этот адрес или приложение идёт напрямую по правилам маршрутизации.';
   }

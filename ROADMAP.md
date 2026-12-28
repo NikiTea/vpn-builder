@@ -1,6 +1,6 @@
 # Roadmap
 
-## Implemented (up to v1.4.3)
+## Implemented (up to v1.4.5)
 
 - [x] Resume wizard and pending Gcore deployment
 - [x] Local state encryption with async Electron `safeStorage` where available

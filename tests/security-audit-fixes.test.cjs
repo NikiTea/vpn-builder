@@ -8,46 +8,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, { platform = 'win32', env = {}, mocks = {}, globals = {} } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs', target: 'node20', sourcefile: fullPath });
-  const mod = { exports: {} };
-  const defaults = {
-    'node:crypto': crypto,
-    'node:fs': fs,
-    'node:http': require('node:http'),
-    'node:https': require('node:https'),
-    'node:net': require('node:net'),
-    'node:os': os,
-    'node:path': path,
-    'node:tls': require('node:tls'),
-    'node:util': require('node:util'),
-    'node:child_process': require('node:child_process'),
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
-      if (Object.prototype.hasOwnProperty.call(defaults, id)) return defaults[id];
-      return require(id);
-    },
-    process: { ...process, platform, env: { ...env } },
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    setImmediate,
-    AbortSignal,
-    Uint32Array,
-    console,
-    ...globals,
-  });
-  return mod.exports;
+  return _loadTs(relPath, { platform, env, mocks, globals, fallbackToNodeRequire: true });
 }
 
 test('updates.ts: downloadAndVerifyUpdate fails closed without SHA-256 and parseReleasePayload enforces repo slug', async () => {

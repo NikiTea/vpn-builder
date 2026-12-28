@@ -6,6 +6,7 @@ import type { BuilderState } from '../shared/types';
 import {
   cfRequest,
   readOAuthToken,
+  resolveCloudflareAccount,
   runWranglerCommand,
   unwrapCf,
   type CfLogFn,
@@ -143,17 +144,58 @@ export async function ensureAccountInfo(
   const useExplicitToken = Boolean(apiToken);
   const token = useExplicitToken ? apiToken : readOAuthToken();
 
-  const accountsResp = await cfRequest<Array<{ id: string; name: string }>>(
-    token,
-    '/accounts',
-    { bootstrapPort, useExplicitToken }
-  );
-  const accounts = unwrapCf(accountsResp, 'GET /accounts');
-  if (!Array.isArray(accounts) || accounts.length === 0) {
+  const preferredAccountId = state.cfAccountId?.trim() || '';
+  let accounts: Array<{ id: string; name: string }>;
+  let selectedAccount: { id: string; name: string } | undefined;
+
+  if (typeof resolveCloudflareAccount === 'function') {
+    try {
+      const resolved = await resolveCloudflareAccount({
+        token,
+        preferredAccountId: preferredAccountId || undefined,
+        bootstrapPort,
+        useExplicitToken,
+      });
+      accounts = resolved.accounts;
+      selectedAccount = resolved.account;
+    } catch (err) {
+      if (!preferredAccountId) throw err;
+      const fallback = await resolveCloudflareAccount({
+        token,
+        bootstrapPort,
+        useExplicitToken,
+      });
+      accounts = fallback.accounts;
+      selectedAccount = fallback.account;
+      onLog(
+        `Выбранный аккаунт Cloudflare (${preferredAccountId}) не найден — используется «${selectedAccount.name}» (${selectedAccount.id}).`,
+        'warn'
+      );
+    }
+  } else {
+    const accountsResp = await cfRequest<Array<{ id: string; name: string }>>(
+      token,
+      '/accounts',
+      { bootstrapPort, useExplicitToken }
+    );
+    accounts = unwrapCf(accountsResp, 'GET /accounts');
+    if (!Array.isArray(accounts) || accounts.length === 0) {
+      throw new Error('Не найдено ни одного аккаунта Cloudflare.');
+    }
+    selectedAccount = preferredAccountId
+      ? accounts.find((a) => a.id === preferredAccountId) ?? accounts[0]
+      : accounts[0];
+  }
+
+  if (state.accId && !preferredAccountId) {
+    selectedAccount = accounts.find((a) => a.id === state.accId);
+    if (!selectedAccount) {
+      throw new Error('Токен не имеет доступа к аккаунту этого VPN. Выберите правильный аккаунт или создайте новый профиль.');
+    }
+  }
+  if (!selectedAccount) {
     throw new Error('Не найдено ни одного аккаунта Cloudflare.');
   }
-  const selectedAccount = state.accId ? accounts.find((a) => a.id === state.accId) : accounts[0];
-  if (!selectedAccount) throw new Error('Токен не имеет доступа к аккаунту этого VPN. Выберите правильный аккаунт или создайте новый профиль.');
   const accId = selectedAccount.id;
   if (accounts.length > 1) {
     onLog(

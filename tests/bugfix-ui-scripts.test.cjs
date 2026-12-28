@@ -55,14 +55,12 @@ function loadModule(relPath, { loader = 'ts', mocks = {}, processOverrides = {},
 }
 
 function loadAppHelpers() {
-  const src = readRel('src/renderer/src/App.tsx');
-  const startNorm = src.indexOf('function normalizePublicDomain');
-  const endPriv = src.indexOf('const paths = {');
-  assert.ok(startNorm > 0 && endPriv > startNorm, 'Expected helper functions in App.tsx');
-  const snippet = src.slice(startNorm, endPriv) + '\nexport { normalizePublicDomain, isPrivateOrReservedIpv4 };';
-  const { code } = transformSync(snippet, { loader: 'ts', format: 'cjs' });
+  const src = readRel('src/renderer/src/lib/validation.ts');
+  const { code } = transformSync(src, { loader: 'ts', format: 'cjs' });
   const mod = { exports: {} };
   vm.runInNewContext(code, { module: mod, exports: mod.exports });
+  assert.equal(typeof mod.exports.normalizePublicDomain, 'function', 'Expected normalizePublicDomain in validation.ts');
+  assert.equal(typeof mod.exports.isPrivateOrReservedIpv4, 'function', 'Expected isPrivateOrReservedIpv4 in validation.ts');
   return mod.exports;
 }
 
@@ -137,6 +135,7 @@ test('renderer main.tsx bundles cleanly via esbuild', () => {
   const result = buildSync({
     entryPoints: [path.join(ROOT, 'src/renderer/src/main.tsx')],
     bundle: true,
+    jsx: 'automatic',
     write: false,
     loader: { '.jpg': 'empty', '.png': 'empty', '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"production"' },
@@ -215,15 +214,28 @@ test('App.tsx isPrivateOrReservedIpv4 blocks reserved ranges while keeping 192.0
 });
 
 test('App.tsx preserves hardening/renderer invariants and adds race, secret, error, and locking guards', () => {
-  const src = readRel('src/renderer/src/App.tsx');
-  const settingsSrc = readRel('src/renderer/src/VpnSettings.tsx');
-  const combinedUiSrc = `${src}\n${settingsSrc}`;
+  const src = [
+    readRel('src/renderer/src/App.tsx'),
+    readRel('src/renderer/src/hooks/useVpnCore.ts'),
+    readRel('src/renderer/src/hooks/useWizardActions.ts'),
+    readRel('src/renderer/src/hooks/useDashboardActions.ts'),
+  ].join('\n');
+  const combinedUiSrc = [
+    src,
+    readRel('src/renderer/src/VpnSettings.tsx'),
+    readRel('src/renderer/src/steps/TelegramProxyCard.tsx'),
+    readRel('src/renderer/src/settings/NodesTab.tsx'),
+    readRel('src/renderer/src/settings/AccessTab.tsx'),
+    readRel('src/renderer/src/settings/SecurityTab.tsx'),
+    readRel('src/renderer/src/settings/BackupTab.tsx'),
+    readRel('src/renderer/src/lib/i18n.ts'),
+  ].join('\n');
 
   // hardening.test.cjs regexes
   assert.match(src, /if \(!tgSocksLink \|\| \(tgLan && !status\?\.tgProxyLanIp\)\) \{\s*setTgQrDataUrl\(''\);/);
-  assert.match(src, /status\.tgProxyLanIp && tgQrDataUrl \?/);
-  assert.match(src, /!status\.tgProxyLanIp \?/);
-  assert.match(src, /127\.0\.0\.1/);
+  assert.match(combinedUiSrc, /status\.tgProxyLanIp && tgQrDataUrl \?/);
+  assert.match(combinedUiSrc, /!status\.tgProxyLanIp \?/);
+  assert.match(combinedUiSrc, /127\.0\.0\.1/);
 
   // renderer.cjs IP validation message & aria-invalid
   assert.match(combinedUiSrc, /без ведущих нулей/);
@@ -235,17 +247,17 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
   assert.match(src, /if \(!subUrl\) \{\s*setSubscriptionQr\(null\);\s*return;\s*\}/);
   assert.match(
     src,
-    /if \(!tgSocksLink \|\| \(tgLan && !status\?\.tgProxyLanIp\)\) \{\s*setTgQrDataUrl\(''\);\s*return;\s*\}\s*let cancelled = false;\s*setTgQrDataUrl\(''\);\s*QRCode\.toDataURL\(tgSocksLink[\s\S]*?if \(!cancelled\) setTgQrDataUrl\(data\)[\s\S]*?if \(!cancelled\) setTgQrDataUrl\(''\)[\s\S]*?return \(\) => \{ cancelled = true; \};/
+    /if \(!tgSocksLink \|\| \(tgLan && !status\?\.tgProxyLanIp\)\) \{\s*setTgQrDataUrl\(''\);\s*return;\s*\}\s*let cancelled = false;\s*setTgQrDataUrl\(''\);\s*QRCode\.toDataURL\(tgSocksLink[\s\S]*?if \(!cancelled\) setTgQrDataUrl\(data\)[\s\S]*?if \(!cancelled\) setTgQrDataUrl\(''\)[\s\S]*?return \(\) => \{\s*cancelled = true;\s*\};/
   );
 
   // directChecksRevision & connectionRevision incremented on clearTestResults
-  assert.match(src, /const directChecksRevision = React\.useRef\(0\);/);
+  assert.match(src, /const directChecksRevision = (?:React\.)?useRef\(0\);/);
   assert.match(
     src,
     /const clearTestResults = \(\) => \{\s*directChecksRevision\.current \+= 1;\s*connectionRevision\.current \+= 1;\s*setDirectChecks\(null\);\s*setProxyCheck\(null\);\s*\};/
   );
   assert.match(src, /if \(directRev === directChecksRevision\.current\) setDirectChecks\(direct\);/);
-  assert.match(src, /if \(directRev === directChecksRevision\.current\) \{\s*const msg = error instanceof Error/);
+  assert.match(src, /if \(directRev === directChecksRevision\.current\) \{\s*[\s\S]*?error instanceof Error/);
 
   // Clipboard effect uses gcoreInputRef and does not resubscribe on gcoreInput
   const clipMatch = src.match(/window\.addEventListener\('focus', checkClipboard\);[\s\S]*?\}, \[([^\]]*)\]\);/);
@@ -274,7 +286,8 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
 
   // Error handling present for stopBootstrap, openExternal, and async handlers
   assert.match(src, /stopBootstrap\(\)[\s\S]*?\.catch\(/);
-  assert.match(src, /openExternal\('https:\/\/dash\.cloudflare\.com\/sign-up'\)[\s\S]*?\.catch\(/);
+  assert.match(src, /openExternal\((?:url|'https:\/\/dash\.cloudflare\.com\/sign-up')\)[\s\S]*?\.catch\(/);
+  assert.match(src, /https:\/\/dash\.cloudflare\.com\/sign-up/);
   for (const fn of [
     'openPage',
     'handleClearCookies',
@@ -299,7 +312,7 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
 });
 
 test('App.tsx clipboard gcorecdn regex ignores suffix spoofing and invalid leading hyphen labels', () => {
-  const src = readRel('src/renderer/src/App.tsx');
+  const src = readRel('src/renderer/src/hooks/useVpnCore.ts');
   const m = src.match(/const match = text\.match\((.+)\);/);
   assert.ok(m, 'clipboard regex not found');
   const re = vm.runInNewContext(`(${m[1]})`);
@@ -316,12 +329,30 @@ test('App.tsx clipboard gcorecdn regex ignores suffix spoofing and invalid leadi
 test('MyVpn.tsx handles missing optional myVpnPort and latencyMs cleanly', () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
+  const i18n = loadModule('src/renderer/src/lib/i18n.ts');
+  const i18nContext = loadModule('src/renderer/src/lib/i18nContext.ts', { mocks: { './i18n': i18n } });
   const motionTokens = loadModule('src/renderer/src/lib/motionTokens.ts');
   const dsSelect = loadModule('src/renderer/src/components/DsSelect.tsx', { loader: 'tsx' });
   const { VpnConnection, VpnDiagnostics } = loadModule('src/renderer/src/MyVpn.tsx', {
     loader: 'tsx',
-    mocks: { './lib/motionTokens': motionTokens, './components/DsSelect': dsSelect,
-      './components/RecoveryDetails': loadModule('src/renderer/src/components/RecoveryDetails.tsx', { loader: 'tsx' }) },
+    mocks: {
+      './lib/i18n': i18n,
+      './lib/i18nContext': i18nContext,
+      './lib/motionTokens': motionTokens,
+      './lib/vpnProblems': { isProblemAutoFixable: () => true },
+      './components/DsSelect': dsSelect,
+      './ConsoleDrawer': {
+        ConsoleDrawer: () => null,
+      },
+      './components/VpnPowerButton': loadModule('src/renderer/src/components/VpnPowerButton.tsx', {
+        loader: 'tsx',
+        mocks: { './VpnPowerButton.css': {} },
+      }),
+      './components/RecoveryDetails': loadModule('src/renderer/src/components/RecoveryDetails.tsx', {
+        loader: 'tsx',
+        mocks: { '../lib/i18nContext': i18nContext },
+      }),
+    },
   });
 
   const connHtml = renderToStaticMarkup(

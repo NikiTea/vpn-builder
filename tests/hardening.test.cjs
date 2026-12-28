@@ -8,44 +8,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, { platform = 'win32', env = {}, mocks = {}, globals = {} } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  const defaultModules = {
-    'node:path': path,
-    'node:crypto': require('node:crypto'),
-    'node:util': require('node:util'),
-    'node:http': http,
-    'node:https': require('node:https'),
-    'node:net': net,
-    'node:tls': require('node:tls'),
-    'node:os': require('node:os'),
-    'node:fs': fs,
-    'node:child_process': require('node:child_process'),
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (id in mocks) return mocks[id];
-      if (id in defaultModules) return defaultModules[id];
-      throw new Error(`Missing mock for ${id} in ${relPath}`);
-    },
-    process: { ...process, platform, env: { ...env } },
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    console,
-    AbortSignal,
-    ...globals,
-  });
-  return mod.exports;
+  return _loadTs(relPath, { platform, env, mocks, globals });
 }
 
 function createMemoryFs() {
@@ -399,16 +364,27 @@ test('externalBrowser forwards non-200 CONNECT response cleanly without tunnelin
 test('cloudflare isNetworkError does not retry on bare 403 account ID/permission error, but retries on fetch failed / ECONNRESET', async () => {
   const makeFixture = (directErr) => {
     const calls = [];
+    const fsMock = {
+      existsSync: () => true,
+      readFileSync: () => 'oauth_token = "tok"',
+      writeFileSync() {},
+      mkdirSync() {},
+    };
+    const electronMock = { app: { getPath: () => '.', getAppPath: () => '.' } };
+    const storeMock = { getCfAuthDir: () => '.cf-auth' };
+    const oauthVault = loadTsModule('src/main/oauthVault.ts', {
+      mocks: {
+        electron: electronMock,
+        './store': storeMock,
+        'node:fs': fsMock,
+      },
+    });
     const mod = loadTsModule('src/main/cloudflare.ts', {
       mocks: {
-        electron: { app: { getPath: () => '.', getAppPath: () => '.' } },
-        './store': { getCfAuthDir: () => '.cf-auth' },
-        'node:fs': {
-          existsSync: () => true,
-          readFileSync: () => 'oauth_token = "tok"',
-          writeFileSync() {},
-          mkdirSync() {},
-        },
+        electron: electronMock,
+        './store': storeMock,
+        './oauthVault': oauthVault,
+        'node:fs': fsMock,
         'node:child_process': {
           spawn() {
             const child = new EventEmitter();
@@ -649,7 +625,12 @@ test('main index waits for single cleanupPromise across repeated before-quit eve
 });
 
 test('App.tsx hides Telegram LAN QR and clears data URL when tgLan is enabled without tgProxyLanIp', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'src/renderer/src/App.tsx'), 'utf8');
+  const src = [
+    fs.readFileSync(path.join(__dirname, '..', 'src/renderer/src/App.tsx'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'src/renderer/src/hooks/useVpnCore.ts'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'src/renderer/src/steps/TelegramProxyCard.tsx'), 'utf8'),
+    fs.readFileSync(path.join(__dirname, '..', 'src/renderer/src/lib/i18n.ts'), 'utf8'),
+  ].join('\n');
   assert.match(src, /if \(!tgSocksLink \|\| \(tgLan && !status\?\.tgProxyLanIp\)\) \{\s*setTgQrDataUrl\(''\);/);
   assert.match(src, /status\.tgProxyLanIp && tgQrDataUrl \?/);
   assert.match(src, /!status\.tgProxyLanIp \?/);

@@ -10,51 +10,9 @@ const tls = require('node:tls');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, { mocks = {}, platform = 'win32' } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  const defaults = {
-    'node:crypto': require('node:crypto'),
-    'node:dns': require('node:dns'),
-    'node:fs': fs,
-    'node:http': http,
-    'node:https': https,
-    'node:net': net,
-    'node:os': require('node:os'),
-    'node:path': path,
-    'node:tls': tls,
-    'node:util': require('node:util'),
-    'node:child_process': require('node:child_process'),
-  };
-  const fakeProcess = {
-    ...process,
-    platform,
-    argv: [],
-    env: { ...process.env },
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (id in mocks) return mocks[id];
-      if (id in defaults) return defaults[id];
-      throw new Error(`Missing mock for ${id} in ${relPath}`);
-    },
-    process: fakeProcess,
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    console,
-  });
-  return mod.exports;
+  return _loadTs(relPath, { mocks, platform });
 }
 
 function createIndexHarness({

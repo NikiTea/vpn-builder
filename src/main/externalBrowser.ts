@@ -788,7 +788,7 @@ export function clearCleanBrowserProfile(
     onLog('Куки и профиль браузера регистрации очищены.', 'info');
     return { ok: true };
   } catch (err) {
-    const msg = 'Сначала закройте окно Chrome/Edge, открытое мастером, затем нажмите «Очистить куки» снова.';
+    const msg = 'Закройте окно браузера, открытое мастером, и повторите.';
     onLog(`${msg} (${err instanceof Error ? err.message : String(err)})`, 'warn');
     return { ok: false, error: msg };
   }

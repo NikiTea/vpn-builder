@@ -5,5 +5,3 @@ declare global {
     vpnApi: VpnBuilderApi;
   }
 }
-
-export {};

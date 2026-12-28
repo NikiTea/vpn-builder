@@ -1,3 +1,4 @@
+import { version } from './package.json';
 import { resolve } from 'node:path';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
@@ -24,8 +25,12 @@ function productionCspPlugin(): Plugin {
   };
 }
 
+const buildId = version + ' / ' + new Date().toISOString();
+const define = { __VPN_BUILD_ID__: JSON.stringify(buildId) };
+
 export default defineConfig({
   main: {
+    define,
     plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {
@@ -42,6 +47,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    define,
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

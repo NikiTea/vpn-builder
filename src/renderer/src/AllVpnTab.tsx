@@ -1,202 +1,106 @@
-import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Copy, Layers, Plus, Power, RefreshCw } from 'lucide-react';
-import type { ProfileOverviewItem, ProxyStatus } from '../../shared/types';
-import { ActiveNode } from './MyVpn';
-import { MOTION_SPRING_PRESS, MOTION_TAB } from './lib/motionTokens';
+import { ArrowLeft, Plus } from 'lucide-react';
+import type { ProfileOverviewItem } from '../../shared/types';
+import { useI18n } from './lib/i18nContext';
+import { MOTION_TAB } from './lib/motionTokens';
 
 export interface AllVpnTabProps {
   profiles: ProfileOverviewItem[];
   loading: boolean;
-  status: ProxyStatus | null;
   busy: boolean;
-  copiedKey: string | null;
-  onRefresh: () => void;
-  onStartCombined: () => void;
-  onStopVpn: () => void;
-  onCopyCombinedSub: () => void;
-  onSwitchProfile: (id: string) => void;
+  onBack: () => void;
+  onSelectProfile: (id: string) => void;
+  onEditProfile: (id: string, isActive: boolean) => void;
   onAddProfile: () => void;
-  onCopyText: (key: string, value: string) => void;
 }
 
 export function AllVpnTab({
   profiles,
   loading,
-  status,
   busy,
-  copiedKey,
-  onRefresh,
-  onStartCombined,
-  onStopVpn,
-  onCopyCombinedSub,
-  onSwitchProfile,
+  onBack,
+  onSelectProfile,
+  onEditProfile,
   onAddProfile,
-  onCopyText,
 }: AllVpnTabProps) {
-  const [publishing, setPublishing] = useState(false);
-  const [published, setPublished] = useState('');
-  async function publish() {
-    setPublishing(true);
-    setPublished('');
-    const unsubscribe = window.vpnApi.onLog(ev => {
-      if (ev.source === 'cf') setPublished(ev.message);
-    });
-    try {
-      const result = await window.vpnApi.publishCombinedSubscription();
-      setPublished(result.url || result.error || 'Не удалось опубликовать подписку.');
-    } catch (error) { setPublished(error instanceof Error ? error.message : String(error)); }
-    finally { unsubscribe(); setPublishing(false); }
-  }
-  const readyProfiles = profiles.filter((p) => p.ready);
-  const totalNodes = readyProfiles.reduce((acc, p) => acc + p.nodesCount, 0);
-  const combinedRunning = Boolean(status?.myVpnRunning && status?.combinedActive);
-  const anyRunning = Boolean(status?.myVpnRunning || status?.reconnecting || status?.systemProxyEnabled);
+  const { tr } = useI18n();
 
   return (
     <motion.div
-      key="final-all-vpn"
-      className="stage"
+      key="final-profiles"
+      className="stage profiles-screen"
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       transition={MOTION_TAB}
     >
-      <section className="ds-card" data-desktop="">
+      <div className="profiles-topbar">
+        <button type="button" className="ds-btn ds-btn-ghost" disabled={busy} onClick={onBack}>
+          <ArrowLeft size={15} aria-hidden="true" />
+          {tr.profilesBackBtn.replace(/^←\s*/, '')}
+        </button>
+        <button type="button" className="ds-btn ds-btn-primary" disabled={busy} onClick={onAddProfile}>
+          <Plus size={15} aria-hidden="true" />
+          {tr.profilesAddBtn}
+        </button>
+      </div>
+
+      <section className="ds-card" data-desktop="" style={{ width: '100%' }}>
         <div className="ds-card-header">
           <div>
-            <h2 className="ds-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Layers size={18} />
-              Общий VPN (все аккаунты вместе)
-            </h2>
-            <p className="ds-subtitle">
-              Объединяет готовые профили Cloudflare + Gcore. При сбое новые соединения могут перейти на проверенный резервный узел из общего пула.
-            </p>
-          </div>
-          <div className="ds-actions">
-            <button className="ds-btn" disabled={loading || busy} onClick={onRefresh}>
-              <RefreshCw size={14} />
-              Обновить
-            </button>
-            <button className="ds-btn" disabled={busy} onClick={onAddProfile}>
-              <Plus size={14} />
-              Добавить аккаунт
-            </button>
+            <h2 className="ds-title">{tr.myVpnsTitle}</h2>
+            <p className="ds-subtitle">{tr.myVpnsDesc}</p>
           </div>
         </div>
 
-        {combinedRunning && <ActiveNode status={status} />}
-        <details>
-          <summary>Общая обновляемая ссылка</summary>
-          <div className="inside combined-subscription">
-          <p className="muted">Публикует узлы всех готовых профилей в Cloudflare текущего аккаунта. Добавьте ссылку на телефоне один раз. После изменения общего пула опубликуйте его повторно. Интервал обновления клиента — 12 часов.</p>
-          <button disabled={publishing || busy || !readyProfiles.length} aria-busy={publishing} onClick={() => void publish()}>
-            {publishing ? 'Публикуем…' : 'Проверить и опубликовать общую ссылку'}
-          </button>
-          {published && <p className="mono" role="status">{published}</p>}
-          {!publishing && published.startsWith('https://') && <button onClick={() => onCopyText('combined-url', published)}>Копировать ссылку</button>}
-          </div>
-        </details>
-        <div className="kv-row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span className={`badge ${combinedRunning ? 'ok' : ''}`}>
-              <span className={`dot ${combinedRunning ? 'status-dot-pulse' : ''}`} />
-              {combinedRunning ? 'Общий VPN активен' : anyRunning ? 'Активен одиночный профиль' : 'Отключён'}
-            </span>
-            <span className="muted" style={{ fontSize: 13 }}>
-              Готово аккаунтов: <strong>{readyProfiles.length}</strong> из {profiles.length} · Всего серверов в пуле: <strong>{totalNodes}</strong>
-            </span>
-          </div>
-          <div className="row-wrap">
-            {combinedRunning ? (
-              <motion.button
-                className="danger"
-                disabled={busy}
-                whileTap={{ scale: 0.97 }}
-                transition={MOTION_SPRING_PRESS}
-                onClick={onStopVpn}
-              >
-                <Power size={14} />
-                Отключить общий VPN
-              </motion.button>
-            ) : (
-              <motion.button
-                className="primary"
-                disabled={busy || readyProfiles.length === 0}
-                whileTap={{ scale: 0.97 }}
-                transition={MOTION_SPRING_PRESS}
-                onClick={onStartCombined}
-              >
-                <Power size={14} />
-                Запустить общий VPN ({readyProfiles.length})
-              </motion.button>
-            )}
-            <button
-              className="ds-btn"
-              disabled={busy || readyProfiles.length === 0}
-              onClick={onCopyCombinedSub}
-            >
-              {copiedKey === 'combined-sub' ? <Check size={14} /> : <Copy size={14} />}
-              {copiedKey === 'combined-sub' ? 'Скопировано для Hiddify' : 'Общая подписка (Hiddify)'}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="ds-card" data-desktop="">
-        <div className="ds-card-header">
-          <div>
-            <h2 className="ds-title">Все ваши профили и аккаунты</h2>
-            <p className="ds-subtitle">
-              Каждый профиль изолирован (свой Cloudflare OAuth / API-токен, свой Pages и Gcore-домен).
-            </p>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gap: 10 }}>
+        <div className="profiles-list" aria-busy={loading}>
           {profiles.map((p, idx) => (
             <div
               key={p.id}
-              className="kv-row"
-              style={{
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 10,
-                padding: '12px 14px',
-                border: p.active ? '1px solid rgba(59, 130, 246, 0.55)' : undefined,
-              }}
+              className={`profile-row ${p.active ? 'is-active' : ''}`}
             >
-              <div style={{ display: 'grid', gap: 4, minWidth: 220 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <strong>{idx + 1}. {p.label}</strong>
-                  {p.active && <span className="badge ok">Активный</span>}
+              <div className="profile-row-meta">
+                <div className="profile-row-title">
+                  <strong>{p.label || `VPN ${idx + 1}`}</strong>
+                  {p.active && <span className="badge ok">{tr.profileCurrent}</span>}
                   <span className={`badge ${p.ready ? 'ok' : 'warn'}`}>
-                    {p.ready ? `Готов · ${p.nodesCount} IP` : 'Не завершён'}
+                    {p.ready ? `${tr.profileReady} · ${p.nodesCount} ${tr.profilesNodesSuffix}` : tr.allVpnBadgeIncomplete}
                   </span>
                 </div>
-                <span className="muted mono" style={{ fontSize: 12 }}>
-                  {p.gcoreDomain ? p.gcoreDomain : p.mainDomain ? `${p.mainDomain} (нужен Gcore)` : 'Мастер не пройден'}
+                <span className="muted mono profile-row-sub">
+                  {p.gcoreDomain
+                    ? p.gcoreDomain
+                    : p.mainDomain
+                      ? `${p.mainDomain} ${tr.allVpnNeedsGcore}`
+                      : tr.allVpnWizardNotDone}
                 </span>
               </div>
 
-              <div className="row-wrap">
-                {p.subscriptionUrl && (
+              <div className="row-wrap profile-row-actions">
+                <button
+                  type="button"
+                  className="ds-btn ds-btn-ghost sm"
+                  disabled={busy}
+                  onClick={() => onEditProfile(p.id, p.active)}
+                >
+                  {tr.profilesEditSetupBtn}
+                </button>
+                {p.ready ? (
                   <button
-                    className="ds-btn ds-btn-ghost"
+                    type="button"
+                    className={`ds-btn sm ${p.active ? '' : 'ds-btn-primary'}`}
                     disabled={busy}
-                    onClick={() => onCopyText(`prof-sub-${p.id}`, p.subscriptionUrl!)}
+                    onClick={() => (p.active ? onBack() : onSelectProfile(p.id))}
                   >
-                    {copiedKey === `prof-sub-${p.id}` ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedKey === `prof-sub-${p.id}` ? 'Скопировано' : 'Подписка'}
+                    {p.active ? tr.profileSelected : tr.profilesChooseBtn}
                   </button>
-                )}
-                {!p.active && (
+                ) : (
                   <button
-                    className="ds-btn ds-btn-primary"
+                    type="button"
+                    className="ds-btn ds-btn-primary sm"
                     disabled={busy}
-                    onClick={() => onSwitchProfile(p.id)}
+                    onClick={() => onEditProfile(p.id, p.active)}
                   >
-                    Переключиться
+                    {tr.profilesContinueSetupBtn}
                   </button>
                 )}
               </div>

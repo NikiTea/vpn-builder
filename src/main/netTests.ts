@@ -14,6 +14,7 @@ import type {
   SpeedTestResult,
   SpeedTestSizeMb,
   TrafficStats,
+  TransferCheckResult,
 } from '../shared/types';
 import { isPrivateOrReservedIp, probeGcoreIp, probeGcoreIpReal } from './gcoreTest';
 
@@ -617,6 +618,129 @@ export async function runSpeedTest(
   }
 }
 
+const VERIFY_TRANSFER_BYTES = 1024 * 1024; // 1 MB round-trip verification
+
+export async function verifyTunnelTransfer(
+  proxyPort: number,
+  signal?: AbortSignal
+): Promise<TransferCheckResult> {
+  const isAbort = (err: unknown) =>
+    err instanceof Error && (err.name === 'AbortError' || signal?.aborted);
+
+  let latencyMs: number | undefined;
+  let bytesDownloaded = 0;
+  let bytesUploaded = 0;
+  let downloadMs: number | undefined;
+  let uploadMs: number | undefined;
+
+  try {
+    const pingRes = await requestHttps({
+      url: 'https://www.gstatic.com/generate_204',
+      method: 'GET',
+      proxyPort,
+      timeoutMs: 6000,
+      maxBodyBytes: 4096,
+      signal,
+    });
+    if (pingRes.status < 200 || pingRes.status >= 400) {
+      return {
+        ok: false,
+        failedStage: 'ping',
+        error: `Пинг через VPN вернул HTTP ${pingRes.status}.`,
+      };
+    }
+    latencyMs = pingRes.elapsedMs;
+  } catch (err) {
+    if (isAbort(err)) return { ok: false, canceled: true };
+    return {
+      ok: false,
+      failedStage: 'ping',
+      error: err instanceof Error ? err.message : 'Не удалось получить ответ через VPN.',
+    };
+  }
+
+  try {
+    const downRes = await requestHttps({
+      url: `https://speed.cloudflare.com/__down?bytes=${VERIFY_TRANSFER_BYTES}`,
+      method: 'GET',
+      proxyPort,
+      timeoutMs: 15_000,
+      maxBodyBytes: 0,
+      signal,
+    });
+    bytesDownloaded = downRes.bytesRead;
+    downloadMs = downRes.elapsedMs;
+    if (downRes.status < 200 || downRes.status >= 300 || downRes.bytesRead < VERIFY_TRANSFER_BYTES) {
+      return {
+        ok: false,
+        latencyMs,
+        downloadMs,
+        bytesDownloaded,
+        failedStage: 'download',
+        error:
+          downRes.status < 200 || downRes.status >= 300
+            ? `Ошибка скачивания 1 МБ: HTTP ${downRes.status}`
+            : `Скачивание 1 МБ оборвалось (${Math.round(downRes.bytesRead / 1024)} КБ из 1024 КБ).`,
+      };
+    }
+  } catch (err) {
+    if (isAbort(err)) return { ok: false, canceled: true, latencyMs };
+    return {
+      ok: false,
+      latencyMs,
+      bytesDownloaded,
+      failedStage: 'download',
+      error: `Ошибка скачивания 1 МБ: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  try {
+    const upRes = await requestHttps({
+      url: 'https://speed.cloudflare.com/__up',
+      method: 'POST',
+      proxyPort,
+      timeoutMs: 20_000,
+      maxBodyBytes: 64 * 1024,
+      uploadBytes: VERIFY_TRANSFER_BYTES,
+      signal,
+    });
+    bytesUploaded = VERIFY_TRANSFER_BYTES;
+    uploadMs = upRes.elapsedMs;
+    if (upRes.status < 200 || upRes.status >= 300) {
+      return {
+        ok: false,
+        latencyMs,
+        downloadMs,
+        uploadMs,
+        bytesDownloaded,
+        bytesUploaded: 0,
+        failedStage: 'upload',
+        error: `Ошибка отправки 1 МБ: HTTP ${upRes.status}`,
+      };
+    }
+  } catch (err) {
+    if (isAbort(err)) return { ok: false, canceled: true, latencyMs, downloadMs, bytesDownloaded };
+    return {
+      ok: false,
+      latencyMs,
+      downloadMs,
+      bytesDownloaded,
+      bytesUploaded: 0,
+      failedStage: 'upload',
+      error: `Ошибка отправки 1 МБ: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    ok: true,
+    latencyMs,
+    downloadMs,
+    uploadMs,
+    bytesDownloaded,
+    bytesUploaded,
+  };
+}
+
 export async function checkPublicIp(
   proxyPort: number | null,
   timeoutMs = 7000
@@ -704,10 +828,17 @@ export async function checkPublicIp(
       };
     }
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    const isTlsCertErr =
+      /UNABLE_TO_VERIFY_LEAF_SIGNATURE|unable to verify the first certificate|--use-system-ca|CERT_|SELF_SIGNED_CERT/i.test(
+        rawMsg
+      );
     return {
       ok: false,
       viaProxy,
-      error: err instanceof Error ? err.message : 'Не удалось определить внешний IP.',
+      error: isTlsCertErr
+        ? 'Ошибка проверки TLS-сертификата при запросе внешнего IP (попробуйте повторить или сменить узел).'
+        : rawMsg || 'Не удалось определить внешний IP.',
     };
   }
   return { ok: false, viaProxy, error: 'Не удалось определить внешний IP.' };

@@ -1,3 +1,9 @@
+export interface CloudflareAccountInfo {
+  id: string;
+  name: string;
+  type?: string;
+}
+
 export interface ProfileSummary { id: string; label: string; projectName?: string; ready: boolean; }
 
 export interface ProfileOverviewItem {
@@ -32,6 +38,7 @@ export type ConnectionMode = 'proxy' | 'tun';
 export type UpdateSeverity = 'normal' | 'important' | 'critical';
 export type LanguagePref = 'auto' | 'ru' | 'en';
 export type ThemePref = 'dark' | 'light' | 'system';
+export type BackgroundWavesPref = 'auto' | 'on' | 'off';
 export type AppLocale = 'ru' | 'en';
 
 export interface UpdateAssetInfo {
@@ -109,6 +116,8 @@ export interface BuilderState {
   directDomains?: string[];
   vpnDomains?: string[];
   connectionMode?: ConnectionMode;
+  connectionModeConfirmed?: boolean;
+  showTelegramOnHome?: boolean;
   lastUpdateCheck?: number;
   minimizeToTray?: boolean;
   autoStart?: boolean;
@@ -116,6 +125,7 @@ export interface BuilderState {
   appsSplitMode?: AppsSplitMode;
   chainProxyUrl?: string;
   cfApiToken?: string;
+  cfAccountId?: string;
   autoFailoverIp?: boolean;
   autoFailoverProfile?: boolean;
   killSwitch?: boolean;
@@ -123,6 +133,7 @@ export interface BuilderState {
   hotkey?: string;
   language?: LanguagePref;
   theme?: ThemePref;
+  backgroundWaves?: BackgroundWavesPref;
   subscriptionTitle?: string;
   selectedNodeTag?: string;
 }
@@ -300,4 +311,19 @@ export interface VpnRecovery {
   mode: 'proxy' | 'tun';
   version: string;
   language: 'ru' | 'en';
+}
+
+export interface TransferCheckResult {
+  ok: boolean;
+  canceled?: boolean;
+  latencyMs?: number;
+  downloadMs?: number;
+  uploadMs?: number;
+  bytesDownloaded?: number;
+  bytesUploaded?: number;
+  failedStage?: 'ping' | 'download' | 'upload';
+  error?: string;
+  recentLogs?: string[];
+  autoDisconnected?: boolean;
+  status?: ProxyStatus;
 }

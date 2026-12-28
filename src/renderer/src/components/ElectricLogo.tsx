@@ -1084,18 +1084,10 @@ function ElectricLogo({
       pointer.y = e.clientY - rect.top;
       pointer.over = true;
     };
-    const onDown = (e: PointerEvent) => {
-      onMove(e);
-      if (!settingsRef.current?.interactive || reducedMotion) return;
-      pulses.push({ x: pointer.x, y: pointer.y, born: performance.now() });
-      if (pulses.length > PULSES) pulses.shift();
-      burst = { x: pointer.x, y: pointer.y };
-    };
     const onLeave = () => {
       pointer.over = false;
     };
     container.addEventListener('pointermove', onMove);
-    container.addEventListener('pointerdown', onDown);
     container.addEventListener('pointerleave', onLeave);
     container.addEventListener('pointercancel', onLeave);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -1120,7 +1112,6 @@ function ElectricLogo({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       container.removeEventListener('pointermove', onMove);
-      container.removeEventListener('pointerdown', onDown);
       container.removeEventListener('pointerleave', onLeave);
       container.removeEventListener('pointercancel', onLeave);
       gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -1128,10 +1119,18 @@ function ElectricLogo({
     };
   }, []);
 
+  const pct = Math.round(Math.min(0.85, Math.max(0.25, scale)) * 100);
+  const marginPct = ((100 - pct) / 2).toFixed(2);
+
   return (
     <div ref={containerRef} className={`electric-logo ${className}`.trim()} style={style}>
       {fallback && (
-        <svg viewBox="0 0 32 36" fill="none" aria-hidden="true" style={{ width: '75%', height: '75%', margin: '12.5%' }}>
+        <svg
+          viewBox="0 0 32 36"
+          fill="none"
+          aria-hidden="true"
+          style={{ width: `${pct}%`, height: `${pct}%`, margin: `${marginPct}%` }}
+        >
           <path d="M16 1 30 6v11q0 11-14 18Q2 28 2 17V6Z" fill="#739fff" />
           <path d="m8 11 8 13 8-13" stroke="#101a30" strokeWidth="4" strokeLinejoin="round" />
         </svg>

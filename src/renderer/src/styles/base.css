@@ -1,0 +1,161 @@
+html {
+  scrollbar-gutter: stable;
+  overflow-y: auto;
+}
+/* Radix intercepts background input. Keep the viewport track visible. */
+html > body[data-scroll-locked] {
+  overflow: visible !important;
+  margin-right: 0 !important;
+  padding-right: 0 !important;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #454a55 transparent; }
+html:root {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+html::-webkit-scrollbar { width: 10px; height: 10px; }
+html::-webkit-scrollbar-track, html::-webkit-scrollbar-corner { background: var(--bg); }
+html::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.36);
+  background-clip: content-box;
+}
+html::-webkit-scrollbar-thumb:hover { background-color: rgba(148, 163, 184, 0.58); }
+html::-webkit-scrollbar-button { display: none; }
+.combined-subscription {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 0 20px 16px;
+  overflow-wrap: anywhere;
+}
+body, h1, h2, p, ol { margin: 0; }
+body { min-width: 320px; line-height: 1.5; }
+button, input, select { font: inherit; color: inherit; }
+button, summary, .brand, .row, .row-wrap, .badge, .stepper, .topbar, .kv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+button, summary { user-select: none; cursor: pointer; }
+button {
+  justify-content: center;
+  min-height: 39px;
+  padding: 8px 15px;
+  border: 1px solid #3a3e48;
+  border-radius: 8px;
+  background: #262931;
+  box-shadow: 0 1px 2px #090b1029;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.4;
+  transition: background .15s, border-color .15s, transform .18s cubic-bezier(0.32, 1.28, 0.44, 1), color .15s;
+  overflow-wrap: anywhere;
+}
+button:hover:enabled, button[aria-pressed=true] { background: #323641; border-color: #515664; }
+button:active:enabled { transform: scale(0.985) translateY(1px); }
+button:disabled { cursor: not-allowed; opacity: .48; }
+button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+button.primary { background: var(--action); color: white; border-color: #7299f3; box-shadow: inset 0 1px #ffffff12, 0 2px 4px #0002; }
+button.primary:enabled:hover { background: #608cf3; border-color: #8db0ff; }
+button.danger, .err, .error { color: var(--red); }
+button.sm, details button { min-height: 33px; font-size: 12px; padding: 6px 10px; }
+button.square { padding: 8px; min-height: 36px; background: var(--surface); color: #c3c8d3; border-color: var(--stroke); }
+svg, .qr-wrap { flex-shrink: 0; }
+button svg { width: 16px; height: 16px; }
+.spinner, button[aria-busy=true]::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin .75s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes enter { from { opacity: 0; transform: translateY(5px); } }
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+@keyframes status-ping {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.65; }
+}
+.status-dot-pulse {
+  animation: status-ping 1.8s ease-in-out infinite;
+}
+.shimmer-status {
+  display: grid;
+  gap: 8px;
+}
+.shimmer-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.14) 0%,
+    rgba(96, 165, 250, 0.72) 50%,
+    rgba(59, 130, 246, 0.14) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+.app-shell {
+  position: relative;
+  min-height: 100vh;
+}
+.app-bg-waves {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+}
+.topbar,
+main {
+  position: relative;
+  z-index: 1;
+}
+.topbar {
+  height: 52px;
+  padding: 0 clamp(20px, 4vw, 48px);
+  background: rgba(9, 9, 11, 0.72);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--stroke);
+  justify-content: flex-end;
+}
+.vpn-heading-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.vpn-heading-logo {
+  width: 112px;
+  height: 112px;
+  margin: -28px -18px -28px -26px;
+  flex-shrink: 0;
+}
+.badge {
+  font-size: 12px;
+  font-weight: 500;
+  color: #bbc0cb;
+  background: #1e2026;
+  border: 1px solid var(--stroke);
+  padding: 6px 12px;
+  border-radius: 30px;
+  gap: 8px;
+}
+.dot { background: #898f9e; width: 7px; height: 7px; border-radius: 50%; }
+.ok .dot { background: currentColor; }
+.ok { color: var(--green); }
+.warn { color: #edc386; }
+main { width: min(810px, 92%); margin: 0 auto; padding: clamp(32px, 6vh, 70px) 0 36px; }

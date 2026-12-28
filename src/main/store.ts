@@ -245,6 +245,8 @@ export function createInitialState(): BuilderState {
     directDomains: [],
     vpnDomains: [],
     connectionMode: 'proxy',
+    connectionModeConfirmed: false,
+    showTelegramOnHome: false,
     minimizeToTray: true,
     autoStart: false,
     directApps: [],
@@ -256,6 +258,7 @@ export function createInitialState(): BuilderState {
     hotkey: 'CommandOrControl+Shift+V',
     language: 'auto',
     theme: 'dark',
+    backgroundWaves: 'auto',
   };
 }
 
@@ -328,6 +331,7 @@ const OPTIONAL_STRING_FIELDS = [
   'subscriptionTitle',
   'chainProxyUrl',
   'cfApiToken',
+  'cfAccountId',
 ] as const;
 
 const ALLOWED_STATE_KEYS = new Set<string>([
@@ -351,6 +355,8 @@ const ALLOWED_STATE_KEYS = new Set<string>([
   'directDomains',
   'vpnDomains',
   'connectionMode',
+  'connectionModeConfirmed',
+  'showTelegramOnHome',
   'lastUpdateCheck',
   'minimizeToTray',
   'autoStart',
@@ -363,6 +369,7 @@ const ALLOWED_STATE_KEYS = new Set<string>([
   'hotkey',
   'language',
   'theme',
+  'backgroundWaves',
   'nameServers',
   ...OPTIONAL_STRING_FIELDS,
 ]);
@@ -375,6 +382,7 @@ const VALID_APPS_SPLIT_MODES = new Set(['exclude', 'include']);
 const VALID_CONNECTION_MODES = new Set(['proxy', 'tun']);
 const VALID_LANGUAGES = new Set(['auto', 'ru', 'en']);
 const VALID_THEMES = new Set(['dark', 'light', 'system']);
+const VALID_BACKGROUND_WAVES = new Set(['auto', 'on', 'off']);
 const DIRECT_DOMAIN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 export function normalizeDirectApps(raw: unknown): string[] {
@@ -474,6 +482,7 @@ function normalizeBuilderState(
       | 'autoFailoverProfile'
       | 'killSwitch'
       | 'notifications'
+      | 'showTelegramOnHome'
   ): boolean => {
     const val = hasOwn(raw, key) ? raw[key] : undefined;
     if (typeof val === 'boolean') return val;
@@ -524,6 +533,19 @@ function normalizeBuilderState(
   const validConnMode = typeof rawConnMode === 'string' && VALID_CONNECTION_MODES.has(rawConnMode);
   if (!validConnMode) migrated = true;
 
+  const rawConnModeConfirmed = hasOwn(raw, 'connectionModeConfirmed') ? raw.connectionModeConfirmed : undefined;
+  let connectionModeConfirmed: boolean;
+  if (typeof rawConnModeConfirmed === 'boolean') {
+    connectionModeConfirmed = rawConnModeConfirmed;
+  } else if (validConnMode) {
+    // Legacy profile already has an explicit saved mode; keep it without prompting on first run.
+    connectionModeConfirmed = true;
+    migrated = true;
+  } else {
+    connectionModeConfirmed = false;
+    migrated = true;
+  }
+
   const rawDirect = hasOwn(raw, 'directDomains') ? raw.directDomains : undefined;
   const normalizedDirect = normalizeDirectDomains(rawDirect);
   if (!Array.isArray(rawDirect) || normalizedDirect.length !== rawDirect.length) migrated = true;
@@ -543,6 +565,10 @@ function normalizeBuilderState(
   const rawTheme = hasOwn(raw, 'theme') ? raw.theme : undefined;
   const validTheme = typeof rawTheme === 'string' && VALID_THEMES.has(rawTheme);
   if (!validTheme) migrated = true;
+
+  const rawBackgroundWaves = hasOwn(raw, 'backgroundWaves') ? raw.backgroundWaves : undefined;
+  const validBackgroundWaves = typeof rawBackgroundWaves === 'string' && VALID_BACKGROUND_WAVES.has(rawBackgroundWaves);
+  if (!validBackgroundWaves) migrated = true;
 
   const rawHotkey = hasOwn(raw, 'hotkey') ? raw.hotkey : undefined;
   const validHotkey = typeof rawHotkey === 'string' && rawHotkey.length <= 64 && !/[\r\n\0]/.test(rawHotkey);
@@ -569,6 +595,8 @@ function normalizeBuilderState(
     directDomains: Array.isArray(rawDirect) ? normalizedDirect : initial.directDomains,
     vpnDomains: normalizeDirectDomains(hasOwn(raw, 'vpnDomains') ? raw.vpnDomains : undefined),
     connectionMode: validConnMode ? (rawConnMode as BuilderState['connectionMode']) : initial.connectionMode,
+    connectionModeConfirmed,
+    showTelegramOnHome: pickBoolean('showTelegramOnHome'),
     minimizeToTray: pickBoolean('minimizeToTray'),
     autoStart: pickBoolean('autoStart'),
     directApps: Array.isArray(rawDirectApps) ? normalizedDirectApps : initial.directApps,
@@ -580,6 +608,7 @@ function normalizeBuilderState(
     hotkey: validHotkey ? rawHotkey.trim() : initial.hotkey,
     language: validLanguage ? (rawLanguage as BuilderState['language']) : initial.language,
     theme: validTheme ? (rawTheme as BuilderState['theme']) : initial.theme,
+    backgroundWaves: validBackgroundWaves ? (rawBackgroundWaves as BuilderState['backgroundWaves']) : initial.backgroundWaves,
   };
 
   if (hasOwn(raw, 'lastUpdateCheck') && raw.lastUpdateCheck !== undefined) {
@@ -601,6 +630,16 @@ function normalizeBuilderState(
           state[key] = '';
           if (trimmed !== val) migrated = true;
         } else if (trimmed.length <= 253 && VALID_DOMAIN_HOST_RE.test(trimmed)) {
+          state[key] = trimmed;
+          if (trimmed !== val) migrated = true;
+        } else {
+          migrated = true;
+        }
+      } else if (key === 'cfAccountId') {
+        const trimmed = val.trim();
+        if (trimmed === '') {
+          migrated = true;
+        } else if (/^[a-z0-9_-]{1,128}$/i.test(trimmed)) {
           state[key] = trimmed;
           if (trimmed !== val) migrated = true;
         } else {

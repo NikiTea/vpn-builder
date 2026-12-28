@@ -9,10 +9,19 @@ export type LogEntry = AppLogEvent & { id?: number };
 
 interface ConsoleDrawerProps {
   logs: LogEntry[];
+  title?: string;
+  defaultOpen?: boolean;
 }
 
-export const ConsoleDrawer = React.memo(function ConsoleDrawer({ logs }: ConsoleDrawerProps) {
-  const [open, setOpen] = useState(false);
+export const ConsoleDrawer = React.memo(function ConsoleDrawer({
+  logs,
+  title = 'Лог работы',
+  defaultOpen = false,
+}: ConsoleDrawerProps) {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [defaultOpen]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
@@ -31,7 +40,7 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({ logs }: Console
   };
 
   return (
-    <section className="console-drawer" aria-label="Лог работы">
+    <section className="console-drawer" aria-label={title}>
       <button
         type="button"
         className="console-drawer-toggle"
@@ -40,7 +49,7 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({ logs }: Console
       >
         <span className="console-drawer-left">
           <Terminal size={15} className="console-drawer-icon" />
-          <span className="console-drawer-title">Лог работы</span>
+          <span className="console-drawer-title">{title}</span>
           <span className={`console-pill ${errorCount > 0 ? 'console-pill-err' : ''}`}>
             {logs.length}
           </span>

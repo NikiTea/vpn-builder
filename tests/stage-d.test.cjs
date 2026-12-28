@@ -8,39 +8,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, { mocks = {}, platform = 'win32' } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  const defaults = {
-    'node:crypto': require('node:crypto'),
-    'node:fs': fs,
-    'node:net': net,
-    'node:os': require('node:os'),
-    'node:path': path,
-    'node:child_process': require('node:child_process'),
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (id in mocks) return mocks[id];
-      if (id in defaults) return defaults[id];
-      throw new Error(`Missing mock for ${id} in ${relPath}`);
-    },
-    process: { ...process, platform, env: {} },
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    console,
-    AbortSignal,
-  });
-  return mod.exports;
+  return _loadTs(relPath, { mocks, platform, env: {} });
 }
 
 function checkWithSingbox(cfg, label) {

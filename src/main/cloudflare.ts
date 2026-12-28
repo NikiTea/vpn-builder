@@ -5,6 +5,16 @@ import https from 'node:https';
 import tls from 'node:tls';
 import path from 'node:path';
 import { app } from 'electron';
+import type { CloudflareAccountInfo } from '../shared/types';
+import {
+  beginTransientWranglerToml,
+  clearOAuthVault,
+  endTransientWranglerToml,
+  extractOAuthTokenFromToml,
+  getWranglerConfigTomlPath as getVaultWranglerConfigTomlPath,
+  readOAuthToml,
+  withTransientWranglerToml,
+} from './oauthVault';
 import { getCfAuthDir } from './store';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -94,7 +104,7 @@ export interface CfApiResponse<T = unknown> {
 }
 
 export function getWranglerConfigTomlPath(): string {
-  return path.join(getCfAuthDir(), '.wrangler', 'config', 'default.toml');
+  return getVaultWranglerConfigTomlPath();
 }
 
 export function resolveWranglerCli(): string {
@@ -138,23 +148,7 @@ function ensureWranglerPreloadShim(): string {
 }
 
 export function readOAuthToken(): string {
-  const tomlPath = getWranglerConfigTomlPath();
-  if (!fs.existsSync(tomlPath)) {
-    throw new Error('Вы ещё не авторизовались в Cloudflare. Нажмите «Подключить Cloudflare».');
-  }
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(tomlPath, 0o600);
-    } catch {
-      // Best-effort permission tightening; do not break token reading on restricted filesystems.
-    }
-  }
-  const toml = fs.readFileSync(tomlPath, 'utf8');
-  const match = toml.match(/^\s*oauth_token\s*=\s*"([^"]+)"/m);
-  if (!match || !match[1].trim()) {
-    throw new Error('Токен Cloudflare не найден в конфиге wrangler. Повторите вход.');
-  }
-  return match[1];
+  return extractOAuthTokenFromToml(readOAuthToml());
 }
 
 export function hasOAuthToken(): boolean {
@@ -204,10 +198,7 @@ function isTokenExpiredResponse(resp: CfApiResponse<unknown>): boolean {
 }
 
 export function clearOAuthSession(): void {
-  const dir = getCfAuthDir();
-  if (fs.existsSync(dir)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  clearOAuthVault();
 }
 
 function buildWranglerEnv(
@@ -347,16 +338,18 @@ export async function runWranglerCommand(
   onLog?: CfLogFn,
   extraEnv?: Record<string, string>
 ): Promise<{ stdout: string; stderr: string }> {
-  // Always try direct first (works with user's own VPN or direct ISP access to api.cloudflare.com)
-  try {
-    return await runWranglerOnce(args, null, cwd, onLog, extraEnv);
-  } catch (directErr) {
-    if (!bootstrapPort || !isNetworkError(directErr)) {
-      throw directErr;
+  return withTransientWranglerToml(async () => {
+    // Always try direct first (works with user's own VPN or direct ISP access to api.cloudflare.com)
+    try {
+      return await runWranglerOnce(args, null, cwd, onLog, extraEnv);
+    } catch (directErr) {
+      if (!bootstrapPort || !isNetworkError(directErr)) {
+        throw directErr;
+      }
+      onLog?.('[wrangler] Прямое подключение к Cloudflare API не удалось — пробуем через прокси регистрации...', 'warn');
+      return runWranglerOnce(args, bootstrapPort, cwd, onLog, extraEnv);
     }
-    onLog?.('[wrangler] Прямое подключение к Cloudflare API не удалось — пробуем через прокси регистрации...', 'warn');
-    return runWranglerOnce(args, bootstrapPort, cwd, onLog, extraEnv);
-  }
+  });
 }
 
 let activeLoginProc: ChildProcess | null = null;
@@ -380,15 +373,23 @@ export function startWranglerOAuthLogin(
 ): Promise<string> {
   cancelWranglerLogin();
   return new Promise((resolve, reject) => {
-    const wranglerCli = resolveWranglerCli();
-    const preloadPath = ensureWranglerPreloadShim();
-    const env = buildWranglerEnv(bootstrapPort);
-    const child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, 'login', '--browser=false'], {
-      cwd: app.getPath('userData'),
-      env,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const vaultHandle = beginTransientWranglerToml();
+    let child: ChildProcess;
+    try {
+      const wranglerCli = resolveWranglerCli();
+      const preloadPath = ensureWranglerPreloadShim();
+      const env = buildWranglerEnv(bootstrapPort);
+      child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, 'login', '--browser=false'], {
+        cwd: app.getPath('userData'),
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      endTransientWranglerToml(vaultHandle, { captureUpdated: false });
+      reject(err);
+      return;
+    }
     activeLoginProc = child;
 
     let combined = '';
@@ -405,6 +406,7 @@ export function startWranglerOAuthLogin(
           // ignore kill errors
         }
         if (activeLoginProc === child) activeLoginProc = null;
+        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
         reject(new Error('Таймаут ожидания входа через Cloudflare OAuth (3 минуты).'));
       }
     }, WRANGLER_TIMEOUT_MS);
@@ -451,6 +453,7 @@ export function startWranglerOAuthLogin(
       if (activeLoginProc === child) activeLoginProc = null;
       if (!settled) {
         settled = true;
+        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
         reject(err);
       }
     });
@@ -462,11 +465,13 @@ export function startWranglerOAuthLogin(
       settled = true;
       if (code === 0) {
         try {
+          endTransientWranglerToml(vaultHandle, { captureUpdated: true });
           resolve(readOAuthToken());
         } catch (err) {
           reject(err);
         }
       } else {
+        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
         reject(
           new Error(
             lastErrorLine
@@ -762,4 +767,88 @@ export function unwrapCf<T>(resp: CfApiResponse<T>, context: string): T {
     throw new Error(`${context}: ${errs}`);
   }
   return resp.data.result;
+}
+
+const MAX_CF_ACCOUNT_PAGES = 20;
+
+/**
+ * Lists all Cloudflare accounts accessible to the current OAuth session (or explicit API token),
+ * handling pagination across /accounts.
+ */
+export async function listCloudflareAccounts(
+  opts: { token?: string; bootstrapPort?: number | null; useExplicitToken?: boolean } = {}
+): Promise<CloudflareAccountInfo[]> {
+  const explicitToken = opts.token?.trim() || '';
+  const useExplicitToken = opts.useExplicitToken ?? Boolean(explicitToken);
+  const seen = new Set<string>();
+  const accounts: CloudflareAccountInfo[] = [];
+
+  for (let page = 1; page <= MAX_CF_ACCOUNT_PAGES; page++) {
+    const resp = await cfRequest<Array<{ id?: unknown; name?: unknown; type?: unknown }>>(
+      explicitToken,
+      `/accounts?page=${page}&per_page=50`,
+      {
+        bootstrapPort: opts.bootstrapPort ?? null,
+        useExplicitToken,
+      }
+    );
+    const items = unwrapCf(resp, 'GET /accounts');
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        const id = typeof item?.id === 'string' ? item.id.trim() : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const name = typeof item?.name === 'string' && item.name.trim() ? item.name.trim() : id;
+        const type = typeof item?.type === 'string' && item.type.trim() ? item.type.trim() : undefined;
+        accounts.push(type ? { id, name, type } : { id, name });
+      }
+    }
+    const totalPages = resp.data?.result_info?.total_pages;
+    if (!totalPages || page >= totalPages || !Array.isArray(items) || items.length === 0) {
+      break;
+    }
+  }
+
+  return accounts;
+}
+
+/**
+ * Selects the preferred Cloudflare account (when a single OAuth login has multiple accounts)
+ * or falls back to the first account when no preference is set.
+ */
+export function selectCloudflareAccount(
+  accounts: CloudflareAccountInfo[],
+  preferredAccountId?: string | null
+): CloudflareAccountInfo {
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    throw new Error('Не найдено ни одного аккаунта Cloudflare.');
+  }
+  const preferred = typeof preferredAccountId === 'string' ? preferredAccountId.trim() : '';
+  if (preferred) {
+    const match = accounts.find((a) => a.id === preferred);
+    if (!match) {
+      throw new Error(
+        `Выбранный аккаунт Cloudflare (${preferred}) не найден среди доступных аккаунтов.`
+      );
+    }
+    return match;
+  }
+  return accounts[0];
+}
+
+export async function resolveCloudflareAccount(
+  opts: {
+    token?: string;
+    preferredAccountId?: string | null;
+    bootstrapPort?: number | null;
+    useExplicitToken?: boolean;
+  } = {}
+): Promise<{ account: CloudflareAccountInfo; accounts: CloudflareAccountInfo[]; multiple: boolean }> {
+  const accounts = await listCloudflareAccounts(opts);
+  const account = selectCloudflareAccount(accounts, opts.preferredAccountId);
+  return {
+    account,
+    accounts,
+    multiple: accounts.length > 1,
+  };
 }

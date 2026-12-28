@@ -8,46 +8,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 
+const { loadTsModule: _loadTs } = require('./_loadTsModule.cjs');
 function loadTsModule(relPath, { platform = 'win32', env = {}, mocks = {}, globals = {} } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  const defaultModules = {
-    'node:path': path,
-    'node:crypto': require('node:crypto'),
-    'node:util': require('node:util'),
-    'node:http': http,
-    'node:https': require('node:https'),
-    'node:net': net,
-    'node:tls': require('node:tls'),
-    'node:dns': require('node:dns'),
-    'node:os': require('node:os'),
-    'node:fs': fs,
-    'node:child_process': require('node:child_process'),
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (id in mocks) return mocks[id];
-      if (id in defaultModules) return defaultModules[id];
-      throw new Error(`Missing mock for ${id} in ${relPath}`);
-    },
-    process: { ...process, platform, env: { ...env } },
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    setImmediate,
-    console,
-    AbortSignal,
-    ...globals,
-  });
-  return mod.exports;
+  return _loadTs(relPath, { platform, env, mocks, globals });
 }
 
 function createMemoryFs() {

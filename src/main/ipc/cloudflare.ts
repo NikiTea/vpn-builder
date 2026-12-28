@@ -1,0 +1,268 @@
+import { app, shell } from 'electron';
+import { upgradeBpbWorker } from '../bpbUpdate';
+import {
+  CF_API_TOKEN_CREATION_URL,
+  cancelWranglerLogin,
+  listCloudflareAccounts,
+  normalizeCfApiToken,
+  selectCloudflareAccount,
+  startWranglerOAuthLogin,
+} from '../cloudflare';
+import {
+  deployBpbPages,
+  ensureAccountInfo,
+  publishCombinedSubscription,
+  validateGeneratedSubscription,
+} from '../deploy';
+import { openInWizardBrowser } from '../externalBrowser';
+import { loadAllReadyProfiles, loadState, updateState } from '../store';
+import type { MainContext, TypedIpcHandle } from '../services/context';
+import { redactLogMessage } from '../services/helpers';
+
+export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext): void {
+  handle('subscription:publishCombined', async () => {
+    if (ctx.deploying || ctx.loginInProgress || ctx.switching || ctx.cleanupPromise || ctx.cleanupDone) {
+      return { ok: false, error: 'Дождитесь завершения операции.' };
+    }
+    ctx.deploying = true;
+    try {
+      const profiles = await loadAllReadyProfiles();
+      for (const profile of profiles) {
+        validateGeneratedSubscription(profile.state);
+      }
+      const port = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
+      await deployBpbPages(port, (message, level) => ctx.emitLog('cf', message, level));
+      const url = await publishCombinedSubscription(
+        profiles.map((profile) => profile.state),
+        port,
+        (message, level) => ctx.emitLog('cf', message, level)
+      );
+      ctx.lastCombinedSubUrl = url;
+      return { ok: true, url };
+    } catch (error) {
+      return { ok: false, error: redactLogMessage(String(error), ctx.getDynamicSecretValues()) };
+    } finally {
+      ctx.deploying = false;
+    }
+  });
+
+  handle('cf:reopenOAuth', async (_e, useCleanBrowser = true) => {
+    if (!ctx.lastOAuthUrl) {
+      return { ok: false, error: 'Сначала нажмите «Подключить Cloudflare (OAuth)».' };
+    }
+    if (useCleanBrowser) {
+      if (
+        ctx.singbox.isBootstrapConfigured() &&
+        (!ctx.singbox.bootstrap.isRunning || ctx.singbox.bootstrap.port === null)
+      ) {
+        const started = await ctx.startBootstrapInternal();
+        if (!started.ok || ctx.singbox.bootstrap.port === null) {
+          return {
+            ok: false,
+            error: started.error || 'Не удалось запустить временный прокси.',
+          };
+        }
+      }
+      if (!ctx.lastOAuthUrl) return { ok: false, error: 'Вход завершён или отменён.' };
+      return openInWizardBrowser(ctx.lastOAuthUrl, ctx.singbox.bootstrap.port, (msg, lvl = 'info') =>
+        ctx.emitLog('browser', msg, lvl)
+      );
+    }
+    try {
+      await shell.openExternal(ctx.lastOAuthUrl);
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      ctx.emitLog('browser', `Не удалось открыть OAuth-ссылку: ${error}`, 'error');
+      return { ok: false, error };
+    }
+  });
+
+  handle('cf:cancelLogin', async () => {
+    cancelWranglerLogin();
+    ctx.lastOAuthUrl = null;
+    ctx.emitLog('cf', 'Ожидание OAuth отменено', 'info');
+    return true;
+  });
+
+  handle('cf:tokenUrl', () => CF_API_TOKEN_CREATION_URL);
+
+  handle('cf:loginWithToken', async (_e, rawToken: unknown) => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (ctx.loginInProgress || ctx.deploying) return { ok: false, error: 'Вход или деплой уже выполняется.' };
+    ctx.loginInProgress = true;
+    try {
+      const token = normalizeCfApiToken(typeof rawToken === 'string' ? rawToken : '');
+      const port = ctx.singbox.bootstrap.isRunning ? ctx.singbox.bootstrap.port : null;
+      const info = await ensureAccountInfo(port, (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl), token);
+      ctx.emitLog('cf', `Успешный вход Cloudflare по API-токену: ${info.accEmail}`, 'info');
+      const state = await loadState();
+      ctx.syncLogSecrets(state);
+      return { ok: true, accEmail: info.accEmail, accId: info.accId, state };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      ctx.emitLog('cf', `Ошибка входа по API-токену Cloudflare: ${error}`, 'error');
+      return { ok: false, error };
+    } finally {
+      ctx.loginInProgress = false;
+    }
+  });
+
+  handle('cf:login', async (_e, useSystemDefault = false) => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (ctx.loginInProgress || ctx.deploying) return { ok: false, error: 'Вход или деплой уже выполняется.' };
+    ctx.loginInProgress = true;
+    try {
+      let port = ctx.singbox.bootstrap.port;
+      if (!useSystemDefault && (!ctx.singbox.bootstrap.isRunning || port === null)) {
+        if (ctx.singbox.isBootstrapConfigured()) {
+          const started = await ctx.startBootstrapInternal();
+          if (!started.ok || ctx.singbox.bootstrap.port === null) {
+            return { ok: false, error: started.error || 'Не удалось запустить временный прокси.' };
+          }
+          port = ctx.singbox.bootstrap.port;
+        } else {
+          port = null;
+        }
+      }
+      ctx.lastOAuthUrl = null;
+      ctx.emitLog('cf', 'Запуск Cloudflare OAuth — откроется браузер, нажмите «Allow»...', 'info');
+      await startWranglerOAuthLogin(
+        port,
+        (oauthUrl) => {
+          ctx.lastOAuthUrl = oauthUrl;
+          if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
+            ctx.mainWindow.webContents.send('cf:oauthUrl', oauthUrl);
+          }
+          if (useSystemDefault) {
+            ctx.emitLog('cf', 'Открываем OAuth в вашем основном браузере...', 'info');
+            void shell.openExternal(oauthUrl).catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              ctx.emitLog('browser', `Не удалось открыть OAuth-ссылку: ${msg}`, 'error');
+            });
+          } else {
+            ctx.emitLog('cf', 'Открываем OAuth в изолированном браузере...', 'info');
+            void openInWizardBrowser(oauthUrl, port, (msg, lvl = 'info') => ctx.emitLog('browser', msg, lvl));
+          }
+        },
+        (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl)
+      );
+      ctx.lastOAuthUrl = null;
+      const info = await ensureAccountInfo(port, (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl));
+      ctx.emitLog('cf', `Успешный вход Cloudflare: ${info.accEmail}`, 'info');
+      const state = await loadState();
+      ctx.syncLogSecrets(state);
+      return { ok: true, accEmail: info.accEmail, accId: info.accId, state };
+    } catch (err) {
+      ctx.lastOAuthUrl = null;
+      const error = err instanceof Error ? err.message : String(err);
+      ctx.emitLog('cf', `Ошибка входа Cloudflare: ${error}`, 'error');
+      return { ok: false, error };
+    } finally {
+      ctx.loginInProgress = false;
+    }
+  });
+
+  handle('cf:deployBpb', async (_e, gcoreDomain?: string) => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.', state: await loadState() };
+    }
+    if (gcoreDomain !== undefined && typeof gcoreDomain !== 'string') {
+      return { ok: false, error: 'Некорректный домен Gcore', state: await loadState() };
+    }
+    if (ctx.deploying || ctx.loginInProgress) {
+      return { ok: false, error: 'Деплой или вход уже выполняется.', state: await loadState() };
+    }
+    ctx.deploying = true;
+    try {
+      const state = await deployBpbPages(
+        ctx.singbox.bootstrap.port,
+        (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl),
+        gcoreDomain
+      );
+      ctx.syncLogSecrets(state);
+      return { ok: true, state };
+    } catch (err) {
+      const rawError = err instanceof Error ? err.message : String(err);
+      const error = redactLogMessage(rawError, ctx.getDynamicSecretValues());
+      ctx.emitLog('cf', `Ошибка деплоя BPB: ${error}`, 'error');
+      return { ok: false, error, state: await loadState() };
+    } finally {
+      ctx.deploying = false;
+    }
+  });
+
+  handle('cf:listAccounts', async () => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    try {
+      const state = await loadState();
+      const port = ctx.singbox.bootstrap.isRunning
+        ? ctx.singbox.bootstrap.port
+        : ctx.singbox.personal.isRunning && !ctx.tunActive
+          ? ctx.singbox.personal.port
+          : null;
+      const accounts = await listCloudflareAccounts({
+        token: state.cfApiToken,
+        bootstrapPort: port,
+        useExplicitToken: Boolean(state.cfApiToken),
+      });
+      const selectedAccountId = state.cfAccountId || state.accId || accounts[0]?.id;
+      return { ok: true, accounts, selectedAccountId };
+    } catch (err) {
+      const error = redactLogMessage(err instanceof Error ? err.message : String(err), ctx.getDynamicSecretValues());
+      return { ok: false, error };
+    }
+  });
+
+  handle('cf:selectAccount', async (_e, rawAccountId: unknown) => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (typeof rawAccountId !== 'string' || !rawAccountId.trim()) {
+      return { ok: false, error: 'Некорректный идентификатор аккаунта Cloudflare.' };
+    }
+    try {
+      const state = await loadState();
+      const port = ctx.singbox.bootstrap.isRunning
+        ? ctx.singbox.bootstrap.port
+        : ctx.singbox.personal.isRunning && !ctx.tunActive
+          ? ctx.singbox.personal.port
+          : null;
+      const accounts = await listCloudflareAccounts({
+        token: state.cfApiToken,
+        bootstrapPort: port,
+        useExplicitToken: Boolean(state.cfApiToken),
+      });
+      const picked = selectCloudflareAccount(accounts, rawAccountId.trim());
+      const updated = await updateState({ cfAccountId: picked.id, accId: picked.id });
+      ctx.syncLogSecrets(updated);
+      ctx.emitLog('cf', `Выбран аккаунт Cloudflare: ${picked.name} (${picked.id})`, 'info');
+      return { ok: true, accountId: picked.id, accountName: picked.name };
+    } catch (err) {
+      const error = redactLogMessage(err instanceof Error ? err.message : String(err), ctx.getDynamicSecretValues());
+      return { ok: false, error };
+    }
+  });
+
+  handle('bpb:upgrade', async () => {
+    if (ctx.cleanupPromise || ctx.cleanupDone) {
+      return { ok: false, error: 'Приложение завершает работу.' };
+    }
+    if (ctx.deploying || ctx.loginInProgress || ctx.gcoreSetupInProgress) {
+      return { ok: false, error: 'Дождитесь завершения текущей операции.' };
+    }
+    ctx.deploying = true;
+    try {
+      return await upgradeBpbWorker({
+        userDataDir: app.getPath('userData'),
+        deployFn: async () => {
+          const updated = await deployBpbPages(ctx.singbox.bootstrap.port, (msg, lvl = 'info') =>
+            ctx.emitLog('cf', msg, lvl)
+          );
+          ctx.syncLogSecrets(updated);
+        },
+        onLog: (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl),
+      });
+    } finally {
+      ctx.deploying = false;
+    }
+  });
+}

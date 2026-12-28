@@ -133,8 +133,8 @@ function makeFakeChild() {
   return child;
 }
 
-function createBaseCloudflareMocks(overrides = {}) {
-  return {
+function createBaseCloudflareMocks(overrides = {}, platform = 'win32') {
+  const base = {
     electron: { app: { getPath: () => '/user-data', getAppPath: () => '/app' } },
     './store': { getCfAuthDir: () => '/cf-auth' },
     'node:fs': {
@@ -146,6 +146,17 @@ function createBaseCloudflareMocks(overrides = {}) {
     },
     ...overrides,
   };
+  if (!('./oauthVault' in base)) {
+    base['./oauthVault'] = loadTsModule('src/main/oauthVault.ts', {
+      platform,
+      mocks: {
+        electron: base.electron,
+        './store': base['./store'],
+        'node:fs': base['node:fs'],
+      },
+    });
+  }
+  return base;
 }
 
 function createDeployFixture({
@@ -509,7 +520,7 @@ test('readOAuthToken and hasOAuthToken ignore chmodSync errors on non-win32 and 
         writeFileSync() {},
         mkdirSync() {},
       },
-    }),
+    }, 'linux'),
   });
   assert.equal(modOk.hasOAuthToken(), true);
   assert.equal(modOk.readOAuthToken(), 'valid-linux-tok');
