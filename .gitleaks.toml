@@ -3,7 +3,7 @@ title = "VPN Builder gitleaks config"
 [extend]
 useDefault = true
 
-[[allowlists]]
+[allowlist]
 description = "Synthetic test fixtures in unit tests"
 paths = [
   '''tests/oauth-vault\.test\.cjs$''',
