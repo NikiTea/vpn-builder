@@ -43,9 +43,53 @@ export function isOAuthVaultEncryptionAvailable(): boolean {
 export function extractOAuthTokenFromToml(toml: string): string {
   const match = toml.match(/^\s*oauth_token\s*=\s*"([^"]+)"/m);
   if (!match?.[1].trim()) {
-    throw new Error('Токен Cloudflare не найден в конфиге wrangler. Повторите вход.');
+    throw new Error('Токен Cloudflare не найден в хранилище OAuth. Повторите вход.');
   }
   return match[1];
+}
+
+export function extractRefreshTokenFromToml(toml: string): string {
+  const match = toml.match(/^\s*refresh_token\s*=\s*"([^"]+)"/m);
+  if (!match?.[1].trim()) {
+    throw new Error('Refresh-токен Cloudflare не найден. Повторите вход в Cloudflare.');
+  }
+  return match[1];
+}
+
+export function formatOAuthToml(tokens: {
+  accessToken: string;
+  refreshToken?: string;
+  expiresIn?: number;
+}): string {
+  const safeAccess = tokens.accessToken.replace(/["\\\r\n]/g, '');
+  if (!safeAccess) {
+    throw new Error('Пустой access_token не может быть сохранён.');
+  }
+  const lines = [`oauth_token = "${safeAccess}"`];
+  if (tokens.refreshToken) {
+    const safeRefresh = tokens.refreshToken.replace(/["\\\r\n]/g, '');
+    if (safeRefresh) {
+      lines.push(`refresh_token = "${safeRefresh}"`);
+    }
+  }
+  if (typeof tokens.expiresIn === 'number' && Number.isFinite(tokens.expiresIn) && tokens.expiresIn > 0) {
+    const expIso = new Date(Date.now() + tokens.expiresIn * 1000).toISOString();
+    lines.push(`expiration_time = "${expIso}"`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function saveOAuthTokens(
+  tokens: { accessToken: string; refreshToken?: string; expiresIn?: number },
+  cfAuthDir: string = getCfAuthDir()
+): void {
+  const toml = formatOAuthToml(tokens);
+  if (saveOAuthTomlToVault(toml, cfAuthDir)) {
+    purgePlaintextWranglerToml(cfAuthDir);
+    return;
+  }
+  const tomlPath = getWranglerConfigTomlPath(cfAuthDir);
+  writeFileAtomic(tomlPath, toml, 0o600);
 }
 
 function tightenPermissions(filePath: string, mode: number): void {

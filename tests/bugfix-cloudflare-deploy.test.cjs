@@ -141,6 +141,9 @@ function createBaseCloudflareMocks(overrides = {}, platform = 'win32') {
       existsSync: () => true,
       readFileSync: () => 'oauth_token = "tok-default"',
       writeFileSync() {},
+      renameSync() {},
+      rmSync() {},
+      unlinkSync() {},
       mkdirSync() {},
       chmodSync() {},
     },
@@ -204,11 +207,18 @@ function createDeployFixture({
   memFs.files.set(rawWorkerPath, rawWorker);
 
   const cfRequests = [];
-  const wranglerCalls = [];
+  const deployCalls = [];
   let capturedWorkerSource = '';
 
   const cloudflare = {
     readOAuthToken: () => 'fresh-oauth-tok',
+    buildMultipartFormData(parts) {
+      const workerPart = parts.find((p) => p.name === '_worker.js');
+      const payload = Buffer.isBuffer(workerPart?.value)
+        ? workerPart.value
+        : Buffer.from(String(workerPart?.value || ''), 'utf8');
+      return { contentType: 'multipart/form-data; boundary=test', payload };
+    },
     unwrapCf(resp) {
       if (Array.isArray(resp)) return resp;
       if (resp && resp.ok && resp.data && resp.data.success) return resp.data.result;
@@ -250,16 +260,19 @@ function createDeployFixture({
       if (url.endsWith('/storage/kv/namespaces') && opts?.method === 'POST') {
         return { ok: true, status: 200, data: { success: true, result: { id: 'kv-new', title: opts.body.title } } };
       }
+      if (url.endsWith('/deployments') && opts?.method === 'POST') {
+        capturedWorkerSource = Buffer.isBuffer(opts.rawBody) ? opts.rawBody.toString('utf8') : '';
+        deployCalls.push({ url, opts });
+        return {
+          ok: true,
+          status: 200,
+          data: { success: true, result: { id: 'dep-1', latest_stage: { name: 'deploy', status: 'success' } } },
+        };
+      }
       if (url.includes('/pages/projects')) {
         return { ok: true, status: 200, data: { success: true, result: { subdomain: 'demo.pages.dev' } } };
       }
       throw new Error(`Unexpected cfRequest: ${url}`);
-    },
-    async runWranglerCommand(args, bootstrapPort, cwd, _onLog, extraEnv) {
-      const workerPath = path.join('/user-data', 'deploy-build', 'dist', '_worker.js');
-      capturedWorkerSource = memFs.files.get(workerPath) || '';
-      wranglerCalls.push({ args, bootstrapPort, cwd, extraEnv });
-      return { stdout: '', stderr: '' };
     },
   };
 
@@ -281,7 +294,7 @@ function createDeployFixture({
       deployBpbPages: async (...args) => { await seedPromise; return deploy.deployBpbPages(...args); },
     },
     cfRequests,
-    wranglerCalls,
+    deployCalls,
     getWorkerSource: () => capturedWorkerSource,
   };
 }
@@ -310,201 +323,89 @@ function executeWorkerGcore(workerSource, securePath, suffix = 'gcore', saved = 
 
 // --- cloudflare.ts tests ---
 
-test('buildWranglerEnv strips inherited secrets first, preserves explicit extraEnv, and forces isolation vars', async () => {
-  const capturedEnvs = [];
-  let spawnCount = 0;
+test('buildMultipartFormData formats multipart boundaries, filename, and content-type cleanly', () => {
   const mod = loadTsModule('src/main/cloudflare.ts', {
-    env: {
-      CI: 'true',
-      CLOUDFLARE_API_TOKEN: 'inherited-token',
-      Cloudflare_Api_Token: 'inherited-mixed-case-token',
-      CF_API_TOKEN: 'inherited-cf-token',
-      CLOUDFLARE_API_KEY: 'inherited-key',
-      CF_API_KEY: 'inherited-cf-key',
-      CLOUDFLARE_EMAIL: 'inherited@example.com',
-      CF_EMAIL: 'inherited-cf@example.com',
-      CLOUDFLARE_ACCOUNT_ID: 'inherited-acc',
-      CF_ACCOUNT_ID: 'inherited-cf-acc',
-      WRANGLER_HOME: '/bad/home',
-      PATH: '/usr/bin',
+    mocks: createBaseCloudflareMocks(),
+  });
+  const { contentType, payload } = mod.buildMultipartFormData([
+    { name: 'manifest', value: '{}' },
+    { name: 'branch', value: 'main' },
+    {
+      name: '_worker.js',
+      value: Buffer.from('export default { fetch() {} };', 'utf8'),
+      filename: '_worker.js',
+      contentType: 'application/javascript+module',
     },
-    mocks: createBaseCloudflareMocks({
-      'node:child_process': {
-        spawn(_cmd, _args, opts) {
-          spawnCount++;
-          capturedEnvs.push(opts.env);
-          const child = makeFakeChild();
-          const currentCall = spawnCount;
-          process.nextTick(() => {
-            if (currentCall === 1) {
-              child.stderr.emit('data', Buffer.from('fetch failed'));
-              child.emit('exit', 1);
-            } else {
-              child.emit('exit', 0);
-            }
-          });
-          return child;
-        },
-      },
-    }),
-  });
-
-  // Case 1: explicit extraEnv must survive credential scrubbing, while inherited vars are dropped.
-  await mod.runWranglerCommand(['pages', 'deploy', 'dist'], 10809, '/work', undefined, {
-    CLOUDFLARE_API_TOKEN: 'explicit-oauth-token',
-    CLOUDFLARE_ACCOUNT_ID: 'explicit-acc-id',
-    ELECTRON_RUN_AS_NODE: '0',
-    XDG_CONFIG_HOME: '/evil',
-    NO_PROXY: '*',
-  });
-
-  assert.equal(capturedEnvs.length, 2, 'should try direct then fallback via bootstrapPort');
-  for (const [idx, env] of capturedEnvs.entries()) {
-    assert.equal(env.CLOUDFLARE_API_TOKEN, 'explicit-oauth-token', `attempt ${idx}: explicit token preserved`);
-    assert.equal(env.CLOUDFLARE_ACCOUNT_ID, 'explicit-acc-id', `attempt ${idx}: explicit accId preserved`);
-    assert.equal('CI' in env, false);
-    assert.equal('Cloudflare_Api_Token' in env, false);
-    assert.equal('CF_API_TOKEN' in env, false);
-    assert.equal('CLOUDFLARE_API_KEY' in env, false);
-    assert.equal('CF_API_KEY' in env, false);
-    assert.equal('CLOUDFLARE_EMAIL' in env, false);
-    assert.equal('CF_EMAIL' in env, false);
-    assert.equal('CF_ACCOUNT_ID' in env, false);
-    assert.equal('WRANGLER_HOME' in env, false);
-    assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
-    assert.equal(env.XDG_CONFIG_HOME, '/cf-auth');
-    assert.equal(env.HOME, '/cf-auth');
-    assert.equal(env.USERPROFILE, '/cf-auth');
-    assert.equal(env.NO_PROXY, 'localhost,127.0.0.1');
-    assert.equal(env.no_proxy, 'localhost,127.0.0.1');
-    assert.equal(env.PATH, '/usr/bin');
-  }
-  assert.equal(capturedEnvs[0].HTTPS_PROXY, undefined);
-  assert.equal(capturedEnvs[1].HTTPS_PROXY, 'http://127.0.0.1:10809');
-  assert.equal(capturedEnvs[1].HTTP_PROXY, 'http://127.0.0.1:10809');
-  assert.equal(capturedEnvs[1].https_proxy, 'http://127.0.0.1:10809');
-  assert.equal(capturedEnvs[1].http_proxy, 'http://127.0.0.1:10809');
-
-  // Case 2: without extraEnv, inherited CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID stay stripped.
-  capturedEnvs.length = 0;
-  await mod.runWranglerCommand(['whoami'], null, '/work');
-  assert.equal(capturedEnvs.length, 1);
-  assert.equal('CLOUDFLARE_API_TOKEN' in capturedEnvs[0], false);
-  assert.equal('CLOUDFLARE_ACCOUNT_ID' in capturedEnvs[0], false);
+  ]);
+  assert.match(contentType, /^multipart\/form-data; boundary=----VpnBuilderForm[a-f0-9]+$/);
+  const text = payload.toString('utf8');
+  assert.ok(text.includes('name="manifest"\r\n\r\n{}\r\n'));
+  assert.ok(text.includes('name="branch"\r\n\r\nmain\r\n'));
+  assert.ok(text.includes('name="_worker.js"; filename="_worker.js"\r\nContent-Type: application/javascript+module\r\n\r\nexport default { fetch() {} };\r\n'));
 });
 
-test('runWranglerOnce enforces 180s timeout, settled guard, stdio error listeners, and output buffer cap', async () => {
-  const fakeTimers = createFakeTimers();
-  const spawned = [];
-  const unhandled = [];
-  const onUnhandled = (e) => unhandled.push(e);
-  process.on('uncaughtException', onUnhandled);
+test('startWranglerOAuthLogin performs PKCE callback, validates state, exchanges token, and supports cancel', async () => {
+  let reqHandler = null;
+  let serverClosed = false;
+  const fakeHttp = {
+    createServer(handler) {
+      reqHandler = handler;
+      const srv = new EventEmitter();
+      srv.listen = (_port, _host, cb) => process.nextTick(cb);
+      srv.close = () => { serverClosed = true; };
+      srv.closeAllConnections = () => {};
+      return srv;
+    },
+  };
 
-  try {
-    const mod = loadTsModule('src/main/cloudflare.ts', {
-      globals: { setTimeout: fakeTimers.setTimeout, clearTimeout: fakeTimers.clearTimeout },
-      mocks: createBaseCloudflareMocks({
-        'node:child_process': {
-          spawn() {
-            const child = makeFakeChild();
-            spawned.push(child);
-            return child;
-          },
-        },
-      }),
-    });
-
-    // Timeout path
-    const pTimeout = mod.runWranglerCommand(['whoami'], null, '/work');
-    const c1 = spawned[0];
-    assert.deepEqual([...fakeTimers.timers.values()].map(timer => timer.ms), [60_000, 180_000]);
-    // Stdio errors must not crash process.
-    c1.stdout.emit('error', new Error('EPIPE stdout'));
-    c1.stderr.emit('error', new Error('EPIPE stderr'));
-    fakeTimers.fireFirst();
-    await assert.rejects(pTimeout, /60 секунд/);
-    assert.equal(c1.killCalls, 1);
-    // Late exit/error after timeout must be ignored cleanly.
-    c1.emit('error', new Error('late error'));
-    c1.emit('exit', 0);
-
-    // Normal exit with >1MB stdout capped + error-before-exit settled guard
-    const pCap = mod.runWranglerCommand(['whoami'], null, '/work');
-    const c2 = spawned[1];
-    c2.stdout.emit('data', Buffer.from('A'.repeat(1_100_000) + 'TAIL_MARKER'));
-    c2.emit('exit', 0);
-    const out = await pCap;
-    assert.ok(out.stdout.length <= 1024 * 1024, `stdout should be capped, got ${out.stdout.length}`);
-    assert.ok(out.stdout.endsWith('TAIL_MARKER'));
-    assert.equal(fakeTimers.timers.size, 0, 'timer must be cleared on exit');
-
-    const pErr = mod.runWranglerCommand(['whoami'], null, '/work');
-    const c3 = spawned[2];
-    c3.emit('error', new Error('ENOENT spawn'));
-    c3.emit('exit', 1);
-    await assert.rejects(pErr, /ENOENT spawn/);
-    assert.equal(fakeTimers.timers.size, 0, 'timer must be cleared on error');
-
-    assert.equal(unhandled.length, 0);
-  } finally {
-    process.off('uncaughtException', onUnhandled);
-  }
-});
-
-test('startWranglerOAuthLogin handles stdio errors, scopes timeout kill to local child, and preserves код null error text', async () => {
-  const fakeTimers = createFakeTimers();
-  const spawned = [];
-  const logs = [];
+  let tokenExchangeBody = '';
   const authUrls = [];
-  const unhandled = [];
-  const onUnhandled = (e) => unhandled.push(e);
-  process.on('uncaughtException', onUnhandled);
+  const mod = loadTsModule('src/main/cloudflare.ts', {
+    globals: {
+      fetch: async (url, init) => {
+        assert.equal(url, 'https://dash.cloudflare.com/oauth2/token');
+        tokenExchangeBody = Buffer.isBuffer(init.body) ? init.body.toString('utf8') : String(init.body || '');
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ access_token: 'pkce-access-123', refresh_token: 'pkce-ref-456', expires_in: 3600 }),
+        };
+      },
+    },
+    mocks: createBaseCloudflareMocks({ 'node:http': fakeHttp }),
+  });
 
-  try {
-    const mod = loadTsModule('src/main/cloudflare.ts', {
-      globals: { setTimeout: fakeTimers.setTimeout, clearTimeout: fakeTimers.clearTimeout },
-      mocks: createBaseCloudflareMocks({
-        'node:child_process': {
-          spawn() {
-            const child = makeFakeChild();
-            spawned.push(child);
-            return child;
-          },
-        },
-      }),
-    });
+  // 1. Cancel path
+  const pCancel = mod.startWranglerOAuthLogin(null, () => {}, () => {});
+  mod.cancelWranglerLogin();
+  await assert.rejects(pCancel, /отменён/);
+  assert.equal(serverClosed, true);
 
-    // First login hangs (simulate SIGTERM ignored so exit never fires before second login starts).
-    const p1 = mod.startWranglerOAuthLogin(null, (u) => authUrls.push(u), (m) => logs.push(m));
-    const child1 = spawned[0];
-    child1.stdout.emit('error', new Error('stdout broken'));
-    child1.stderr.emit('error', new Error('stderr broken'));
-    child1.stdout.emit('data', Buffer.from('Visit https://dash.cloudflare.com/oauth2/'));
-    child1.stdout.emit('data', Buffer.from('auth?state=secret123\n'));
-    assert.deepEqual(authUrls, ['https://dash.cloudflare.com/oauth2/auth?state=secret123']);
-    assert.equal(logs.length, 0, 'OAuth URL lines must not be logged');
+  // 2. Happy path PKCE callback + state validation
+  serverClosed = false;
+  const pOk = mod.startWranglerOAuthLogin(null, (u) => authUrls.push(u), () => {});
+  await new Promise((r) => setImmediate(r));
+  assert.equal(authUrls.length, 1);
+  const parsedAuth = new URL(authUrls[0]);
+  assert.equal(parsedAuth.origin + parsedAuth.pathname, 'https://dash.cloudflare.com/oauth2/auth');
+  assert.equal(parsedAuth.searchParams.get('code_challenge_method'), 'S256');
+  const state = parsedAuth.searchParams.get('state');
+  assert.ok(state && state.length > 10);
 
-    // Start second login while first child has NOT yet emitted exit.
-    const p2 = mod.startWranglerOAuthLogin(null, () => {}, () => {});
-    const child2 = spawned[1];
-    assert.equal(child1.killCalls, 1);
+  // Wrong state must return 400 and not resolve
+  let badStatus = 0;
+  reqHandler({ url: `/oauth/callback?code=abc&state=wrong` }, { writeHead(s) { badStatus = s; }, end() {} });
+  assert.equal(badStatus, 400);
 
-    // Fire FIRST timer (belonging to child1); child2 must NOT be killed or cleared!
-    fakeTimers.fireFirst();
-    await assert.rejects(p1, /Таймаут ожидания входа через Cloudflare OAuth/);
-    assert.equal(child2.killCalls, 0, 'stale timer from login #1 must not kill login #2');
-
-    // Cancel login #2 safely even if kill throws, and exit with null -> exact Russian message.
-    child2.kill = () => {
-      throw new Error('kill denied');
-    };
-    mod.cancelWranglerLogin();
-    child2.emit('exit', null);
-    await assert.rejects(p2, /^Error: wrangler login завершился с кодом null$/);
-    assert.equal(unhandled.length, 0);
-  } finally {
-    process.off('uncaughtException', onUnhandled);
-  }
+  // Valid state resolves with exchanged access_token
+  let okStatus = 0;
+  reqHandler({ url: `/oauth/callback?code=goodcode&state=${encodeURIComponent(state)}` }, { writeHead(s) { okStatus = s; }, end() {} });
+  assert.equal(okStatus, 200);
+  const token = await pOk;
+  assert.equal(token, 'pkce-access-123');
+  assert.ok(tokenExchangeBody.includes('grant_type=authorization_code'));
+  assert.ok(tokenExchangeBody.includes('code=goodcode'));
+  assert.ok(tokenExchangeBody.includes('code_verifier='));
 });
 
 test('readOAuthToken and hasOAuthToken ignore chmodSync errors on non-win32 and reject blank tokens', () => {
@@ -817,13 +718,13 @@ test('deploy.ts encodes projectName in Pages URLs, sanitizes accEmail comment, p
   );
   assert.ok(fx.cfRequests.some((r) => r.url.includes('page=2')));
 
-  // Pages API URLs encode projectName.
+  // Pages API URLs encode projectName (GET, PATCH, POST /deployments).
   const encoded = encodeURIComponent(specialProject);
   const pagesUrls = fx.cfRequests.filter((r) => r.url.includes('/pages/projects/')).map((r) => r.url);
-  assert.equal(pagesUrls.length, 2, 'expected GET and PATCH Pages requests');
-  for (const u of pagesUrls) {
-    assert.ok(u.endsWith(`/pages/projects/${encoded}`), `expected encoded projectName in ${u}`);
-  }
+  assert.equal(pagesUrls.length, 3, 'expected GET, PATCH, and POST /deployments Pages requests');
+  assert.ok(pagesUrls[0].endsWith(`/pages/projects/${encoded}`));
+  assert.ok(pagesUrls[1].endsWith(`/pages/projects/${encoded}`));
+  assert.ok(pagesUrls[2].endsWith(`/pages/projects/${encoded}/deployments`));
 
   // First line comment must not break onto a new line with executable code.
   const src = fx.getWorkerSource();
@@ -832,18 +733,11 @@ test('deploy.ts encodes projectName in Pages URLs, sanitizes accEmail comment, p
   assert.equal(/[\r\u2028\u2029]/.test(lines[0]), false);
   assert.equal(lines[1].startsWith('// '), true, 'line 2 must still be ISO timestamp comment');
 
-  // Explicit credentials passed through to wrangler deploy.
-  assert.equal(fx.wranglerCalls.length, 1);
-  assert.equal(fx.wranglerCalls[0].extraEnv.CLOUDFLARE_API_TOKEN, 'fresh-oauth-tok');
-  assert.equal(fx.wranglerCalls[0].extraEnv.CLOUDFLARE_ACCOUNT_ID, 'acc-1');
-  assert.equal(fx.wranglerCalls[0].cwd, path.join('/user-data', 'deploy-build'));
-
-  // Even if writing _worker.js fails mid-way, finally removes it via rmSync.
-  const fxWriteFail = createDeployFixture({ failWriteWorker: true });
-  await assert.rejects(fxWriteFail.deploy.deployBpbPages(null, () => {}, 'cdn.example.org'), /ENOSPC/);
+  // Direct multipart deploy happened in-memory without writing _worker.js to disk.
+  assert.equal(fx.deployCalls.length, 1);
+  assert.equal(fx.deployCalls[0].opts.contentType, 'multipart/form-data; boundary=test');
   const workerPath = path.join('/user-data', 'deploy-build', 'dist', '_worker.js');
-  assert.equal(fxWriteFail.memFs.files.has(workerPath), false);
-  assert.ok(fxWriteFail.memFs.rmCalls.some((c) => c.file === workerPath && c.opts?.force === true));
+  assert.equal(fx.memFs.files.has(workerPath), false);
 });
 
 test('subscription metadata is UTF-8 safe and rejected drafts never reach Cloudflare', async () => {

@@ -502,17 +502,24 @@ test('deploy.ts sets nosniff and no-referrer headers on /gcore and /warp and rem
   const cloudflare = {
     readOAuthToken: () => 'tok',
     unwrapCf: (v) => v,
-    async cfRequest(_tok, url) {
+    buildMultipartFormData(parts) {
+      const workerPart = parts.find((p) => p.name === '_worker.js');
+      const payload = Buffer.isBuffer(workerPart?.value)
+        ? workerPart.value
+        : Buffer.from(String(workerPart?.value || ''), 'utf8');
+      return { contentType: 'multipart/form-data; boundary=test', payload };
+    },
+    async cfRequest(_tok, url, opts) {
       if (url === '/accounts') return [{ id: 'acc-1', name: 'Main' }];
       if (url === '/user') return { ok: true, data: { success: true, result: { email: 'dev@example.org' } } };
       if (url.includes('/storage/kv/')) return [{ id: 'kv-1', title: (await store.loadState()).projectName + '-kv' }];
+      if (url.endsWith('/deployments')) {
+        capturedWorkerSource = Buffer.isBuffer(opts?.rawBody) ? opts.rawBody.toString('utf8') : '';
+        if (shouldFailDeploy) throw new Error('direct deploy failed');
+        return { id: 'dep-1', latest_stage: { name: 'deploy', status: 'success' } };
+      }
       if (url.includes('/pages/projects')) return { subdomain: 'demo.pages.dev' };
       throw new Error(`Unexpected cfRequest: ${url}`);
-    },
-    async runWranglerCommand() {
-      const workerPath = path.join('deploy-build', 'dist', '_worker.js');
-      capturedWorkerSource = memFs.files.get(workerPath) || '';
-      if (shouldFailDeploy) throw new Error('wrangler deploy failed');
     },
   };
 
@@ -525,11 +532,10 @@ test('deploy.ts sets nosniff and no-referrer headers on /gcore and /warp and rem
     },
   });
 
-  // 1. Successful deploy: verify headers in generated worker AND _worker.js removed afterwards
+  // 1. Successful deploy: verify headers in generated worker AND _worker.js is never written to disk
   await deployBpbPages(null, () => {}, 'cdn.example.org');
   const workerPath = path.join('deploy-build', 'dist', '_worker.js');
-  assert.equal(memFs.files.has(workerPath), false, 'dist/_worker.js must be removed after successful deploy');
-  assert.ok(memFs.rmCalls.some((c) => c.file === workerPath));
+  assert.equal(memFs.files.has(workerPath), false, 'dist/_worker.js must never be written to disk');
 
   // Verify both /gcore and /warp branches include security headers
   const gcoreIdx = capturedWorkerSource.indexOf('url.pathname === base + "/gcore"');
@@ -543,8 +549,8 @@ test('deploy.ts sets nosniff and no-referrer headers on /gcore and /warp and rem
     assert.match(block, /"referrer-policy":\s*"no-referrer"/, `missing no-referrer header in ${name}`);
   }
 
-  // 2. Failed deploy: verify _worker.js is STILL removed via finally
+  // 2. Failed deploy: verify _worker.js is still not written to disk
   shouldFailDeploy = true;
-  await assert.rejects(deployBpbPages(null, () => {}, 'cdn.example.org'), /wrangler deploy failed/);
-  assert.equal(memFs.files.has(workerPath), false, 'dist/_worker.js must be removed even when deploy fails');
+  await assert.rejects(deployBpbPages(null, () => {}, 'cdn.example.org'), /direct deploy failed/);
+  assert.equal(memFs.files.has(workerPath), false, 'dist/_worker.js must not exist when deploy fails');
 });

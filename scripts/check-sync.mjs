@@ -69,20 +69,32 @@ function checkVersionSync() {
   return version;
 }
 
-function checkI18nParity() {
-  const relPath = 'src/renderer/src/lib/i18n.ts';
-  const source = readText(relPath);
+function loadTsModuleForSync(relPath) {
+  const fullPath = path.join(rootDir, relPath);
+  const source = fs.readFileSync(fullPath, 'utf8');
   const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
   const mod = { exports: {} };
   vm.runInNewContext(code, {
     module: mod,
     exports: mod.exports,
-    require() {
+    require(id) {
+      if (id.startsWith('.')) {
+        const base = path.resolve(path.dirname(fullPath), id);
+        const candidate = fs.existsSync(`${base}.ts`) ? `${base}.ts` : base;
+        if (fs.existsSync(candidate)) {
+          return loadTsModuleForSync(path.relative(rootDir, candidate));
+        }
+      }
       return {};
     },
   });
+  return mod.exports;
+}
 
-  const dict = mod.exports.I18N;
+function checkI18nParity() {
+  const relPath = 'src/renderer/src/lib/i18n.ts';
+  const exported = loadTsModuleForSync(relPath);
+  const dict = exported.I18N;
   if (!dict || typeof dict !== 'object' || !dict.ru || !dict.en) {
     errors.push(`${relPath}: missing exported I18N.ru or I18N.en`);
     return { ruCount: 0, enCount: 0 };

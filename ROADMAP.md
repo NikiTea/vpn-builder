@@ -1,6 +1,6 @@
 # Roadmap
 
-## Implemented (up to v1.4.5)
+## Implemented (up to v1.4.6)
 
 - [x] Resume wizard and pending Gcore deployment
 - [x] Local state encryption with async Electron `safeStorage` where available
@@ -31,8 +31,8 @@
 ## Remaining / Optional
 
 - [ ] Code signing / notarization — skipped because OV/EV and Apple Developer ID certificates are paid (free OSS option: SignPath Foundation)
-- [ ] Wrangler OAuth vault integration inside `safeStorage`
-- [ ] Selecting among multiple Cloudflare accounts within a single OAuth login
+- [x] Wrangler OAuth vault integration inside `safeStorage` (`oauthVault.ts`)
+- [x] Selecting among multiple Cloudflare accounts within a single OAuth login
 - [ ] Additional, separately validated client-specific subscription formats/presets beyond existing compatible QR and URL export
 - [ ] Live end-to-end OS integration tests across Windows WFP, macOS pf and Linux nftables
 

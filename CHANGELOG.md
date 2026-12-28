@@ -2,6 +2,12 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.4.6](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.6) — 2026-12-28
+
+- Replaced bundled `wrangler` CLI (`workerd` + 54 packages) with native Cloudflare OAuth2 PKCE (`refresh_token` in `safeStorage`) and direct in-memory Cloudflare Pages `multipart/form-data` worker deployment — dramatically smaller builds and zero worker secrets written to disk.
+- Improved multi-account Cloudflare login: when an OAuth session or API token has access to multiple Cloudflare accounts, the wizard stays on Step 1 so the user can choose the target account before deploying.
+- Refactored large renderer modules (`i18n.ts` split into `locales/ru.ts` and `locales/en.ts`, `MyVpn.tsx` split into `myvpn/*`, `useDashboardActions.ts` split into `useMaintenanceActions.ts` and `useNetworkTestActions.ts`) and added Biome static linting (`npm run lint`).
+
 ## [1.4.5](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.5) — 2026-12-28
 
 - Redesigned "My VPN" home screen with animated connection orb, unified personal/combined profile selector, first-run Proxy/TUN mode prompt, inline 3-row diagnostics with embedded live logs, and 7-section "All Settings".

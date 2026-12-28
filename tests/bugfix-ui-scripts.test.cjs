@@ -39,6 +39,25 @@ function loadModule(relPath, { loader = 'ts', mocks = {}, processOverrides = {},
     require(id) {
       if (id in mocks) return mocks[id];
       if (id in defaults) return defaults[id];
+      if (id.startsWith('.')) {
+        const resolved = path.resolve(path.dirname(fullPath), id);
+        for (const [k, v] of Object.entries(mocks)) {
+          if (k.startsWith('.') && path.resolve(ROOT, 'src/renderer/src', k) === resolved) {
+            return v;
+          }
+        }
+        if (path.basename(resolved) === 'ServicePicker') return defaults['./ServicePicker'];
+        for (const ext of ['.ts', '.tsx', '.js', '.cjs']) {
+          if (fs.existsSync(resolved + ext)) {
+            return loadModule(path.relative(ROOT, resolved + ext), {
+              loader: ext === '.tsx' ? 'tsx' : 'ts',
+              mocks,
+              globals,
+              processOverrides,
+            });
+          }
+        }
+      }
       return require(id);
     },
     process: proc,
@@ -219,6 +238,8 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
     readRel('src/renderer/src/hooks/useVpnCore.ts'),
     readRel('src/renderer/src/hooks/useWizardActions.ts'),
     readRel('src/renderer/src/hooks/useDashboardActions.ts'),
+    readRel('src/renderer/src/hooks/useMaintenanceActions.ts'),
+    readRel('src/renderer/src/hooks/useNetworkTestActions.ts'),
   ].join('\n');
   const combinedUiSrc = [
     src,
@@ -229,6 +250,8 @@ test('App.tsx preserves hardening/renderer invariants and adds race, secret, err
     readRel('src/renderer/src/settings/SecurityTab.tsx'),
     readRel('src/renderer/src/settings/BackupTab.tsx'),
     readRel('src/renderer/src/lib/i18n.ts'),
+    readRel('src/renderer/src/lib/locales/ru.ts'),
+    readRel('src/renderer/src/lib/locales/en.ts'),
   ].join('\n');
 
   // hardening.test.cjs regexes

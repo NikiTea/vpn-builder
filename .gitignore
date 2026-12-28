@@ -8,6 +8,8 @@ resources/raw-worker.js
 resources/*.integrity.json
 src/main/bootstrap.generated.ts
 MEMORY.md
+AGENTS.md
+.agents/
 *.log
 *.tsbuildinfo
 

@@ -4,10 +4,10 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { BuilderState } from '../shared/types';
 import {
+  buildMultipartFormData,
   cfRequest,
   readOAuthToken,
   resolveCloudflareAccount,
-  runWranglerCommand,
   unwrapCf,
   type CfLogFn,
 } from './cloudflare';
@@ -208,12 +208,6 @@ export async function ensureAccountInfo(
   const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort, useExplicitToken });
   if (userResp.ok && userResp.data?.success && userResp.data.result?.email) {
     accEmail = String(userResp.data.result.email).toLowerCase();
-  } else if (!useExplicitToken) {
-    const whoami = await runWranglerCommand(['whoami'], bootstrapPort, app.getPath('userData'), onLog);
-    const match = `${whoami.stdout}\n${whoami.stderr}`.match(
-      /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
-    );
-    if (match) accEmail = match[0].toLowerCase();
   } else {
     accEmail = selectedAccount.name || `cf-${accId.slice(0, 8)}`;
   }
@@ -489,91 +483,61 @@ export { __gcoreSubWrapper as default };
     `const EMBEDED_SETTINGS = ${safeJsonForScript(embeddedSettings)};${patchedWorker}`,
   ].join('\n');
 
-  const userDataDir = app.getPath('userData');
-  let workDir: string;
-  let isTempWorkDir = false;
-  if (typeof fs.mkdtempSync === 'function') {
-    fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
-    workDir = fs.mkdtempSync(path.join(userDataDir, 'deploy-build-'));
-    isTempWorkDir = true;
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(workDir, 0o700);
-      } catch {
-        // Best-effort permission tightening.
-      }
-    }
-  } else {
-    workDir = path.join(userDataDir, 'deploy-build');
-  }
-  const distDir = path.join(workDir, 'dist');
-  const workerFilePath = path.join(distDir, '_worker.js');
-  const wranglerConfigPath = path.join(workDir, 'wrangler.jsonc');
-  fs.mkdirSync(distDir, { recursive: true, mode: 0o700 });
+  onLog('Деплоим воркер на Cloudflare Pages (Direct API)...', 'info');
+  const { contentType, payload } = buildMultipartFormData([
+    { name: 'manifest', value: '{}' },
+    { name: 'branch', value: 'main' },
+    {
+      name: '_worker.js',
+      value: Buffer.from(bundledWorker, 'utf8'),
+      filename: '_worker.js',
+      contentType: 'application/javascript+module',
+    },
+  ]);
 
-  try {
-    fs.writeFileSync(workerFilePath, bundledWorker, { encoding: 'utf8', mode: 0o600 });
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(workerFilePath, 0o600);
-      } catch {
-        // Best-effort permission tightening.
-      }
-    }
-    const wranglerConfig = {
-      name: state.projectName,
-      pages_build_output_dir: './dist',
-      compatibility_date: COMPAT_DATE,
-      compatibility_flags: ['nodejs_compat'],
-      kv_namespaces: [
-        {
-          binding: 'kv',
-          id: kvNs.id,
-        },
-      ],
-    };
-    fs.writeFileSync(
-      wranglerConfigPath,
-      JSON.stringify(wranglerConfig, null, 2) + '\n',
-      { encoding: 'utf8', mode: 0o600 }
-    );
-
-    onLog('Деплоим воркер на Cloudflare Pages...', 'info');
-    await runWranglerCommand(
-      [
-        'pages',
-        'deploy',
-        'dist',
-        '--project-name',
-        state.projectName,
-        '--branch',
-        'main',
-        '--commit-dirty=true',
-      ],
+  const deployResp = await cfRequest<{
+    id?: string;
+    url?: string;
+    latest_stage?: { name?: string; status?: string };
+  }>(
+    token,
+    `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}/deployments`,
+    {
+      method: 'POST',
+      rawBody: payload,
+      contentType,
+      timeoutMs: 60_000,
       bootstrapPort,
-      workDir,
-      onLog,
-      {
-        CLOUDFLARE_API_TOKEN: state.cfApiToken?.trim() || readOAuthToken(),
-        CLOUDFLARE_ACCOUNT_ID: accId,
-      }
-    );
-  } finally {
-    try {
-      fs.rmSync(workerFilePath, { force: true });
-    } catch {
-      // Best-effort removal so embedded secrets do not linger on disk.
+      useExplicitToken,
     }
-    try {
-      if (isTempWorkDir) {
-        fs.rmSync(workDir, { recursive: true, force: true });
-      } else {
-        fs.rmSync(wranglerConfigPath, { force: true });
+  );
+  const deployment = unwrapCf(deployResp, 'Deploy Pages worker');
+
+  if (
+    deployment?.id &&
+    !(deployment.latest_stage?.name === 'deploy' && deployment.latest_stage?.status === 'success')
+  ) {
+    const encodedDeploymentId = encodeURIComponent(deployment.id);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const statusResp = await cfRequest<{
+        latest_stage?: { name?: string; status?: string };
+      }>(
+        token,
+        `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}/deployments/${encodedDeploymentId}`,
+        { bootstrapPort, useExplicitToken }
+      );
+      if (!statusResp.ok || !statusResp.data?.success) continue;
+      const stage = statusResp.data.result?.latest_stage;
+      if (stage?.name === 'deploy' && stage.status === 'success') {
+        break;
       }
-    } catch {
-      // Best-effort removal of temp work directory / wrangler config.
+      if (stage?.status === 'failure') {
+        throw new Error(`Деплой Cloudflare Pages завершился с ошибкой на стадии "${stage.name || 'deploy'}".`);
+      }
     }
   }
+
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
   return await updateState({
     mainDomain,

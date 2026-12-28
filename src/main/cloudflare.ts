@@ -1,23 +1,37 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
-import path from 'node:path';
-import { app } from 'electron';
 import type { CloudflareAccountInfo } from '../shared/types';
 import {
-  beginTransientWranglerToml,
   clearOAuthVault,
-  endTransientWranglerToml,
   extractOAuthTokenFromToml,
+  extractRefreshTokenFromToml,
   getWranglerConfigTomlPath as getVaultWranglerConfigTomlPath,
   readOAuthToml,
-  withTransientWranglerToml,
+  saveOAuthTokens,
 } from './oauthVault';
-import { getCfAuthDir } from './store';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
+const CF_OAUTH_CLIENT_ID = '54d11594-84e4-41aa-b438-e81b8fa78ee7';
+const CF_OAUTH_AUTH_URL = 'https://dash.cloudflare.com/oauth2/auth';
+const CF_OAUTH_TOKEN_URL = 'https://dash.cloudflare.com/oauth2/token';
+const CF_OAUTH_CALLBACK_PORT = 8976;
+const CF_OAUTH_REDIRECT_URI = `http://localhost:${CF_OAUTH_CALLBACK_PORT}/oauth/callback`;
+const CF_OAUTH_SCOPES = [
+  'account:read',
+  'user:read',
+  'workers:write',
+  'workers_kv:write',
+  'workers_routes:write',
+  'workers_scripts:write',
+  'workers_tail:read',
+  'pages:write',
+  'offline_access',
+].join(' ');
+
+const OAUTH_TIMEOUT_MS = 180_000;
+const MAX_CF_RESPONSE_BYTES = 10 * 1024 * 1024;
 
 export const CF_API_TOKEN_CREATION_URL = (() => {
   const permissions = JSON.stringify([
@@ -59,30 +73,6 @@ export function normalizeCfApiToken(input: string): string {
   }
   return cleaned;
 }
-const WRANGLER_TIMEOUT_MS = 180_000;
-const MAX_WRANGLER_OUTPUT_CHARS = 1024 * 1024;
-const MAX_OAUTH_BUFFER_CHARS = 65_536;
-const MAX_CF_RESPONSE_BYTES = 10 * 1024 * 1024;
-
-const BLOCKED_INHERITED_ENV_KEYS: ReadonlySet<string> = new Set([
-  'ci',
-  'cloudflare_api_token',
-  'cf_api_token',
-  'cloudflare_api_key',
-  'cf_api_key',
-  'cloudflare_email',
-  'cf_email',
-  'cloudflare_account_id',
-  'cf_account_id',
-  'wrangler_home',
-  'home',
-  'userprofile',
-  'node_options',
-  'node_extra_ca_certs',
-  'node_tls_reject_unauthorized',
-  'ssl_cert_file',
-  'ssl_cert_dir',
-]);
 
 export type CfLogFn = (msg: string, level?: 'info' | 'warn' | 'error') => void;
 
@@ -103,48 +93,44 @@ export interface CfApiResponse<T = unknown> {
   } | null;
 }
 
+export interface MultipartPart {
+  name: string;
+  value: string | Buffer;
+  filename?: string;
+  contentType?: string;
+}
+
+export function buildMultipartFormData(parts: MultipartPart[]): {
+  contentType: string;
+  payload: Buffer;
+} {
+  const boundary = `----VpnBuilderForm${crypto.randomBytes(12).toString('hex')}`;
+  const chunks: Buffer[] = [];
+  for (const part of parts) {
+    const safeName = part.name.replace(/["\r\n]/g, '');
+    let header = `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"`;
+    if (part.filename) {
+      const safeFile = part.filename.replace(/["\r\n]/g, '');
+      header += `; filename="${safeFile}"`;
+    }
+    header += '\r\n';
+    if (part.contentType) {
+      header += `Content-Type: ${part.contentType.replace(/[\r\n]/g, '')}\r\n`;
+    }
+    header += '\r\n';
+    chunks.push(Buffer.from(header, 'utf8'));
+    chunks.push(Buffer.isBuffer(part.value) ? part.value : Buffer.from(part.value, 'utf8'));
+    chunks.push(Buffer.from('\r\n', 'utf8'));
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    payload: Buffer.concat(chunks),
+  };
+}
+
 export function getWranglerConfigTomlPath(): string {
   return getVaultWranglerConfigTomlPath();
-}
-
-export function resolveWranglerCli(): string {
-  const candidates = [
-    path.join(app.getAppPath(), 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
-    ...(process.resourcesPath
-      ? [
-          path.join(process.resourcesPath, 'app', 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
-          path.join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
-        ]
-      : []),
-    path.join(process.cwd(), 'node_modules', 'wrangler', 'wrangler-dist', 'cli.js'),
-  ];
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) {
-      return c;
-    }
-  }
-  try {
-    return require.resolve('wrangler/wrangler-dist/cli.js');
-  } catch {
-    throw new Error('Не найден модуль wrangler/wrangler-dist/cli.js');
-  }
-}
-
-function ensureWranglerPreloadShim(): string {
-  const shimPath = path.join(app.getPath('userData'), 'wrangler-preload.cjs');
-  const content = "Object.defineProperty(process,'defaultApp',{value:true,configurable:true});\n";
-  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf8') !== content) {
-    fs.mkdirSync(path.dirname(shimPath), { recursive: true });
-    fs.writeFileSync(shimPath, content, { encoding: 'utf8', mode: 0o600 });
-  }
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(shimPath, 0o600);
-    } catch {
-      // Best-effort permission tightening.
-    }
-  }
-  return shimPath;
 }
 
 export function readOAuthToken(): string {
@@ -160,6 +146,74 @@ export function hasOAuthToken(): boolean {
   }
 }
 
+export function clearOAuthSession(): void {
+  clearOAuthVault();
+}
+
+function base64url(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+interface OAuthTokenResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+}
+
+async function postOAuthTokenForm(
+  params: URLSearchParams,
+  bootstrapPort: number | null
+): Promise<OAuthTokenResponse> {
+  const bodyBuf = Buffer.from(params.toString(), 'utf8');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    'Content-Length': String(bodyBuf.length),
+  };
+  let status = 0;
+  let parsed: OAuthTokenResponse | null = null;
+  try {
+    const res = await fetch(CF_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers,
+      body: bodyBuf,
+      signal: AbortSignal.timeout(20_000),
+    });
+    status = res.status;
+    parsed = (await readBoundedJson(res)) as OAuthTokenResponse | null;
+  } catch (directErr) {
+    if (
+      !bootstrapPort ||
+      (directErr instanceof Error && directErr.message.includes('превысил допустимый размер'))
+    ) {
+      throw directErr;
+    }
+    const viaProxy = await httpsOverHttpProxy<OAuthTokenResponse>(
+      CF_OAUTH_TOKEN_URL,
+      'POST',
+      headers,
+      bodyBuf,
+      bootstrapPort
+    );
+    status = viaProxy.status;
+    parsed = viaProxy.data as OAuthTokenResponse | null;
+  }
+
+  if (!parsed || status < 200 || status >= 300 || !parsed.access_token) {
+    const detail = parsed?.error_description || parsed?.error || `HTTP ${status}`;
+    throw new Error(`Ошибка Cloudflare OAuth token endpoint: ${detail}`);
+  }
+  return parsed;
+}
+
 let refreshInFlight: Promise<string> | null = null;
 
 export async function refreshOAuthToken(
@@ -171,8 +225,23 @@ export async function refreshOAuthToken(
   }
   refreshInFlight = (async () => {
     try {
-      await runWranglerCommand(['whoami'], bootstrapPort, app.getPath('userData'), onLog);
-      return readOAuthToken();
+      const currentToml = readOAuthToml();
+      const refreshToken = extractRefreshTokenFromToml(currentToml);
+      onLog?.('Обновляем истёкший токен Cloudflare OAuth...', 'info');
+      const tokenData = await postOAuthTokenForm(
+        new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: CF_OAUTH_CLIENT_ID,
+          refresh_token: refreshToken,
+        }),
+        bootstrapPort
+      );
+      saveOAuthTokens({
+        accessToken: tokenData.access_token!,
+        refreshToken: tokenData.refresh_token || refreshToken,
+        expiresIn: tokenData.expires_in,
+      });
+      return tokenData.access_token!;
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
@@ -197,174 +266,21 @@ function isTokenExpiredResponse(resp: CfApiResponse<unknown>): boolean {
   );
 }
 
-export function clearOAuthSession(): void {
-  clearOAuthVault();
-}
-
-function buildWranglerEnv(
-  bootstrapPort: number | null,
-  extraEnv?: Record<string, string>
-): NodeJS.ProcessEnv {
-  const cfAuth = getCfAuthDir();
-  fs.mkdirSync(cfAuth, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(cfAuth, 0o700);
-    } catch {
-      // Best-effort permission tightening.
-    }
-  }
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.CI;
-  // OAuth must use this profile, not a token inherited from the shell (case-insensitive for Windows).
-  for (const key of Object.keys(env)) {
-    if (BLOCKED_INHERITED_ENV_KEYS.has(key.toLowerCase())) {
-      delete env[key];
-    }
-  }
-  if (extraEnv) {
-    Object.assign(env, extraEnv);
-  }
-  env.ELECTRON_RUN_AS_NODE = '1';
-  env.XDG_CONFIG_HOME = cfAuth;
-  env.HOME = cfAuth;
-  env.USERPROFILE = cfAuth;
-  env.NO_PROXY = 'localhost,127.0.0.1';
-  env.no_proxy = 'localhost,127.0.0.1';
-  if (bootstrapPort) {
-    const proxyUrl = `http://127.0.0.1:${bootstrapPort}`;
-    env.HTTPS_PROXY = proxyUrl;
-    env.HTTP_PROXY = proxyUrl;
-    env.https_proxy = proxyUrl;
-    env.http_proxy = proxyUrl;
-  }
-  return env;
-}
-
-function appendCapped(current: string, chunk: string, limit: number): string {
-  const next = current + chunk;
-  return next.length > limit ? next.slice(-limit) : next;
-}
-
-function runWranglerOnce(
-  args: string[],
-  bootstrapPort: number | null,
-  cwd: string,
-  onLog?: CfLogFn,
-  extraEnv?: Record<string, string>
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const wranglerCli = resolveWranglerCli();
-    const preloadPath = ensureWranglerPreloadShim();
-    const env = buildWranglerEnv(bootstrapPort, extraEnv);
-    const child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, ...args], {
-      cwd,
-      env,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const idleTimer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      child.kill();
-      reject(new Error('Cloudflare не сообщает о ходе операции уже 60 секунд. Повторите попытку.'));
-    }, 60_000);
-    const timer = setTimeout(() => {
-      clearTimeout(idleTimer);
-      if (settled) return;
-      settled = true;
-      try {
-        if (!child.killed) child.kill();
-      } catch {
-        // ignore kill errors
-      }
-      reject(new Error(`Таймаут выполнения wrangler ${args.join(' ')} (3 минуты).`));
-    }, WRANGLER_TIMEOUT_MS);
-
-    child.stdout?.on('error', () => {});
-    child.stderr?.on('error', () => {});
-    child.stdout?.on('data', (d: Buffer) => {
-      idleTimer.refresh?.();
-      const s = d.toString('utf8');
-      stdout = appendCapped(stdout, s, MAX_WRANGLER_OUTPUT_CHARS);
-      const clean = s.trim();
-      if (clean && onLog) onLog(`[wrangler] ${clean}`, 'info');
-    });
-    child.stderr?.on('data', (d: Buffer) => {
-      idleTimer.refresh?.();
-      const s = d.toString('utf8');
-      stderr = appendCapped(stderr, s, MAX_WRANGLER_OUTPUT_CHARS);
-      const clean = s.trim();
-      if (clean && onLog) onLog(`[wrangler] ${clean}`, 'warn');
-    });
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(idleTimer);
-      reject(err);
-    });
-    child.on('exit', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(idleTimer);
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        const msg = [stdout, stderr].filter(Boolean).join('\n').trim();
-        reject(new Error(`wrangler ${args.join(' ')} завершился с кодом ${code}${msg ? `:\n${msg}` : ''}`));
-      }
-    });
-  });
-}
-
-function isNetworkError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /fetch failed|ECONN[A-Z]*|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|socket|TLS|network|timeout|aborted|\b(?:error\s*1020|blocked by cloudflare)\b/i.test(
-    msg
-  );
-}
-
-export async function runWranglerCommand(
-  args: string[],
-  bootstrapPort: number | null,
-  cwd: string,
-  onLog?: CfLogFn,
-  extraEnv?: Record<string, string>
-): Promise<{ stdout: string; stderr: string }> {
-  return withTransientWranglerToml(async () => {
-    // Always try direct first (works with user's own VPN or direct ISP access to api.cloudflare.com)
-    try {
-      return await runWranglerOnce(args, null, cwd, onLog, extraEnv);
-    } catch (directErr) {
-      if (!bootstrapPort || !isNetworkError(directErr)) {
-        throw directErr;
-      }
-      onLog?.('[wrangler] Прямое подключение к Cloudflare API не удалось — пробуем через прокси регистрации...', 'warn');
-      return runWranglerOnce(args, bootstrapPort, cwd, onLog, extraEnv);
-    }
-  });
-}
-
-let activeLoginProc: ChildProcess | null = null;
+let activeLoginCancel: (() => void) | null = null;
 
 export function cancelWranglerLogin(): void {
-  const proc = activeLoginProc;
-  activeLoginProc = null;
-  if (proc && !proc.killed) {
+  const cancel = activeLoginCancel;
+  activeLoginCancel = null;
+  if (cancel) {
     try {
-      proc.kill();
+      cancel();
     } catch {
-      // ignore kill errors
+      // ignore cancel errors
     }
   }
 }
+
+export const cancelCloudflareLogin = cancelWranglerLogin;
 
 export function startWranglerOAuthLogin(
   bootstrapPort: number | null,
@@ -373,123 +289,158 @@ export function startWranglerOAuthLogin(
 ): Promise<string> {
   cancelWranglerLogin();
   return new Promise((resolve, reject) => {
-    const vaultHandle = beginTransientWranglerToml();
-    let child: ChildProcess;
-    try {
-      const wranglerCli = resolveWranglerCli();
-      const preloadPath = ensureWranglerPreloadShim();
-      const env = buildWranglerEnv(bootstrapPort);
-      child = spawn(process.execPath, ['-r', preloadPath, wranglerCli, 'login', '--browser=false'], {
-        cwd: app.getPath('userData'),
-        env,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      endTransientWranglerToml(vaultHandle, { captureUpdated: false });
-      reject(err);
-      return;
-    }
-    activeLoginProc = child;
+    const codeVerifier = base64url(crypto.randomBytes(64));
+    const codeChallenge = base64url(crypto.createHash('sha256').update(codeVerifier).digest());
+    const expectedState = base64url(crypto.randomBytes(24));
 
-    let combined = '';
-    let urlEmitted = false;
+    const authUrl = new URL(CF_OAUTH_AUTH_URL);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', CF_OAUTH_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', CF_OAUTH_REDIRECT_URI);
+    authUrl.searchParams.set('scope', CF_OAUTH_SCOPES);
+    authUrl.searchParams.set('state', expectedState);
+    authUrl.searchParams.set('code_challenge', codeChallenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+
     let settled = false;
-    let lastErrorLine = '';
+    let server: http.Server | null = null;
+    let timer: NodeJS.Timeout | null = null;
 
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (activeLoginCancel === doCancel) {
+        activeLoginCancel = null;
+      }
+      if (server) {
         try {
-          if (!child.killed) child.kill();
+          server.closeAllConnections?.();
+          server.close();
         } catch {
-          // ignore kill errors
+          // ignore close errors
         }
-        if (activeLoginProc === child) activeLoginProc = null;
-        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
-        reject(new Error('Таймаут ожидания входа через Cloudflare OAuth (3 минуты).'));
-      }
-    }, WRANGLER_TIMEOUT_MS);
-
-    const inspectChunk = (chunk: string, level: 'info' | 'warn') => {
-      if (settled) return;
-      const continuesOAuthUrl =
-        !urlEmitted && /https:\/\/dash\.cloudflare\.com\/oauth2\/[^\s"'<>]*$/i.test(combined);
-      const clean = chunk.trim();
-      const hasSecretOrAuthUrl =
-        /dash\.cloudflare\.com\/oauth2\/(?!token\b)|oauth_token|refresh_token|authorization|[?&](?:state|code_challenge|code_verifier|redirect_uri|client_id)=/i.test(
-          clean
-        );
-      if (clean && !continuesOAuthUrl && !hasSecretOrAuthUrl) {
-        onLog(`[wrangler login] ${clean}`, level);
-        const plain = clean.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim();
-        if (
-          plain &&
-          (level === 'warn' ||
-            /\[ERROR\]|Could not reach|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed/i.test(plain)) &&
-          !/Logs were written to/i.test(plain)
-        ) {
-          lastErrorLine = plain.split(/\r?\n/).find((l) => l.trim())?.trim() || plain;
-        }
-      }
-      if (!urlEmitted) {
-        combined = appendCapped(combined, chunk, MAX_OAUTH_BUFFER_CHARS);
-        const match = combined.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/auth[^\s"'<>]+/i);
-        if (match) {
-          urlEmitted = true;
-          combined = '';
-          onAuthUrl(match[0]);
-        }
+        server = null;
       }
     };
 
-    child.stdout?.on('error', () => {});
-    child.stderr?.on('error', () => {});
-    child.stdout?.on('data', (d: Buffer) => inspectChunk(d.toString('utf8'), 'info'));
-    child.stderr?.on('data', (d: Buffer) => inspectChunk(d.toString('utf8'), 'warn'));
+    const finishResolve = (token: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(token);
+    };
 
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      if (activeLoginProc === child) activeLoginProc = null;
-      if (!settled) {
-        settled = true;
-        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
-        reject(err);
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const doCancel = () => {
+      finishReject(new Error('Вход через Cloudflare OAuth отменён.'));
+    };
+    activeLoginCancel = doCancel;
+
+    timer = setTimeout(() => {
+      finishReject(new Error('Таймаут ожидания входа через Cloudflare OAuth (3 минуты).'));
+    }, OAUTH_TIMEOUT_MS);
+    timer.unref?.();
+
+    server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', `http://localhost:${CF_OAUTH_CALLBACK_PORT}`);
+      if (reqUrl.pathname !== '/oauth/callback') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+
+      const oauthErr = reqUrl.searchParams.get('error');
+      const oauthErrDesc = reqUrl.searchParams.get('error_description');
+      const retState = reqUrl.searchParams.get('state') || '';
+      const retCode = reqUrl.searchParams.get('code') || '';
+
+      if (oauthErr) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><meta charset="utf-8"><h3>Ошибка входа Cloudflare OAuth. Окно можно закрыть.</h3>');
+        finishReject(new Error(`Cloudflare OAuth отклонил вход: ${oauthErrDesc || oauthErr}`));
+        return;
+      }
+
+      if (!retCode || !constantTimeEquals(retState, expectedState)) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Invalid OAuth state or missing authorization code.');
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(
+        '<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:32px;background:#0f172a;color:#e2e8f0"><h2>Вход в Cloudflare выполнен</h2><p>Эту вкладку можно закрыть и вернуться в VPN Builder.</p></body>'
+      );
+
+      if (server) {
+        try {
+          server.close();
+        } catch {
+          // ignore
+        }
+        server = null;
+      }
+
+      onLog('Код авторизации Cloudflare получен, обмениваем на токен...', 'info');
+      void postOAuthTokenForm(
+        new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: CF_OAUTH_CLIENT_ID,
+          code: retCode,
+          redirect_uri: CF_OAUTH_REDIRECT_URI,
+          code_verifier: codeVerifier,
+        }),
+        bootstrapPort
+      )
+        .then((tokenData) => {
+          saveOAuthTokens({
+            accessToken: tokenData.access_token!,
+            refreshToken: tokenData.refresh_token,
+            expiresIn: tokenData.expires_in,
+          });
+          finishResolve(tokenData.access_token!);
+        })
+        .catch((err) => {
+          finishReject(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        finishReject(
+          new Error(
+            `Локальный порт ${CF_OAUTH_CALLBACK_PORT} занят другим процессом. Закройте сторонний wrangler/приложение и повторите вход.`
+          )
+        );
+      } else {
+        finishReject(err);
       }
     });
 
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      if (activeLoginProc === child) activeLoginProc = null;
+    server.listen(CF_OAUTH_CALLBACK_PORT, '127.0.0.1', () => {
       if (settled) return;
-      settled = true;
-      if (code === 0) {
-        try {
-          endTransientWranglerToml(vaultHandle, { captureUpdated: true });
-          resolve(readOAuthToken());
-        } catch (err) {
-          reject(err);
-        }
-      } else {
-        endTransientWranglerToml(vaultHandle, { captureUpdated: false });
-        reject(
-          new Error(
-            lastErrorLine
-              ? `wrangler login завершился с кодом ${code}: ${lastErrorLine}`
-              : `wrangler login завершился с кодом ${code}`
-          )
-        );
-      }
+      onAuthUrl(authUrl.toString());
     });
   });
 }
+
+export const startCloudflareOAuthLogin = startWranglerOAuthLogin;
 
 function httpsOverHttpProxy<T>(
   targetUrl: string,
   method: string,
   headers: Record<string, string>,
-  bodyStr: string | undefined,
-  proxyPort: number
+  bodyData: string | Buffer | undefined,
+  proxyPort: number,
+  timeoutMs = 25_000
 ): Promise<CfApiResponse<T>> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(targetUrl);
@@ -576,7 +527,7 @@ function httpsOverHttpProxy<T>(
             path: parsed.pathname + parsed.search,
             method,
             headers,
-            timeout: 25_000,
+            timeout: timeoutMs,
             createConnection: () => currentTlsSock,
           },
           (resp) => {
@@ -620,8 +571,8 @@ function httpsOverHttpProxy<T>(
         req.on('timeout', () => {
           req.destroy(new Error('Cloudflare API request timeout'));
         });
-        if (bodyStr !== undefined && bodyStr.length > 0) {
-          req.write(bodyStr);
+        if (bodyData !== undefined && bodyData.length > 0) {
+          req.write(bodyData);
         }
         req.end();
       } catch (err) {
@@ -642,7 +593,7 @@ function httpsOverHttpProxy<T>(
   });
 }
 
-async function readBoundedCfJson<T>(res: Response): Promise<CfApiResponse<T>['data']> {
+async function readBoundedJson(res: Response): Promise<unknown> {
   const contentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
   if (contentLength !== null) {
     const parsedLen = Number(contentLength);
@@ -672,7 +623,7 @@ async function readBoundedCfJson<T>(res: Response): Promise<CfApiResponse<T>['da
     }
     const raw = Buffer.concat(chunks).toString('utf8');
     try {
-      return JSON.parse(raw) as CfApiResponse<T>['data'];
+      return JSON.parse(raw);
     } catch {
       return null;
     }
@@ -683,25 +634,41 @@ async function readBoundedCfJson<T>(res: Response): Promise<CfApiResponse<T>['da
       throw new Error('Ответ Cloudflare API превысил допустимый размер (10 МБ).');
     }
     try {
-      return JSON.parse(raw) as CfApiResponse<T>['data'];
+      return JSON.parse(raw);
     } catch {
       return null;
     }
   }
-  return (await res.json().catch(() => null)) as CfApiResponse<T>['data'];
+  return await res.json().catch(() => null);
+}
+
+interface CfRequestOptions {
+  method?: string;
+  body?: unknown;
+  rawBody?: Buffer;
+  contentType?: string;
+  timeoutMs?: number;
+  bootstrapPort?: number | null;
+  useExplicitToken?: boolean;
 }
 
 async function sendCfRequestOnce<T = unknown>(
   token: string,
   endpoint: string,
-  opts: { method?: string; body?: unknown; bootstrapPort?: number | null } = {}
+  opts: CfRequestOptions = {}
 ): Promise<CfApiResponse<T>> {
   const method = opts.method || 'GET';
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
   };
-  let payload: string | undefined;
-  if (opts.body !== undefined) {
+  let payload: string | Buffer | undefined;
+  if (opts.rawBody !== undefined) {
+    payload = opts.rawBody;
+    if (opts.contentType) {
+      headers['Content-Type'] = opts.contentType;
+    }
+    headers['Content-Length'] = String(opts.rawBody.length);
+  } else if (opts.body !== undefined) {
     const serialized = JSON.stringify(opts.body);
     if (serialized !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -710,6 +677,7 @@ async function sendCfRequestOnce<T = unknown>(
     }
   }
   const url = `${CF_API_BASE}${endpoint}`;
+  const timeoutMs = opts.timeoutMs ?? 12_000;
 
   // Try direct connection first (api.cloudflare.com works directly or via user's own VPN);
   // fall back to bootstrap proxy only if direct connection fails.
@@ -717,10 +685,10 @@ async function sendCfRequestOnce<T = unknown>(
     const res = await fetch(url, {
       method,
       headers,
-      body: payload,
-      signal: AbortSignal.timeout(12_000),
+      body: payload as BodyInit | undefined,
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    const data = await readBoundedCfJson<T>(res);
+    const data = (await readBoundedJson(res)) as CfApiResponse<T>['data'];
     return { status: res.status, ok: res.ok, data };
   } catch (directErr) {
     if (
@@ -729,14 +697,14 @@ async function sendCfRequestOnce<T = unknown>(
     ) {
       throw directErr;
     }
-    return httpsOverHttpProxy<T>(url, method, headers, payload, opts.bootstrapPort);
+    return httpsOverHttpProxy<T>(url, method, headers, payload, opts.bootstrapPort, Math.max(timeoutMs, 25_000));
   }
 }
 
 export async function cfRequest<T = unknown>(
   token: string,
   endpoint: string,
-  opts: { method?: string; body?: unknown; bootstrapPort?: number | null; useExplicitToken?: boolean } = {}
+  opts: CfRequestOptions = {}
 ): Promise<CfApiResponse<T>> {
   let effectiveToken = token;
   let usingOAuth = false;
@@ -753,7 +721,7 @@ export async function cfRequest<T = unknown>(
     return first;
   }
 
-  // OAuth access_token expires after ~1 hour: auto-refresh via wrangler whoami and retry once
+  // OAuth access_token expires after ~1 hour: auto-refresh via refresh_token and retry once
   const freshToken = await refreshOAuthToken(opts.bootstrapPort ?? null);
   return sendCfRequestOnce<T>(freshToken, endpoint, opts);
 }

@@ -361,9 +361,9 @@ test('externalBrowser forwards non-200 CONNECT response cleanly without tunnelin
   }
 });
 
-test('cloudflare isNetworkError does not retry on bare 403 account ID/permission error, but retries on fetch failed / ECONNRESET', async () => {
-  const makeFixture = (directErr) => {
-    const calls = [];
+test('cloudflare cfRequest does not retry through proxy on HTTP 403, but falls back on fetch failed / ECONNRESET', async () => {
+  const makeFixture = (mode) => {
+    let proxyAttempts = 0;
     const fsMock = {
       existsSync: () => true,
       readFileSync: () => 'oauth_token = "tok"',
@@ -379,42 +379,59 @@ test('cloudflare isNetworkError does not retry on bare 403 account ID/permission
         'node:fs': fsMock,
       },
     });
+    const fakeHttp = {
+      request() {
+        proxyAttempts++;
+        const req = new EventEmitter();
+        req.destroyed = false;
+        req.setTimeout = () => {};
+        req.destroy = () => { req.destroyed = true; };
+        req.end = () => process.nextTick(() => req.emit('error', new Error('proxy fallback reached')));
+        return req;
+      },
+    };
     const mod = loadTsModule('src/main/cloudflare.ts', {
+      globals: {
+        fetch: async () => {
+          if (mode === '403') {
+            return {
+              ok: false,
+              status: 403,
+              text: async () => JSON.stringify({ success: false, errors: [{ code: 9109, message: 'forbidden' }] }),
+            };
+          }
+          throw new Error(mode);
+        },
+      },
       mocks: {
         electron: electronMock,
         './store': storeMock,
         './oauthVault': oauthVault,
         'node:fs': fsMock,
-        'node:child_process': {
-          spawn() {
-            const child = new EventEmitter();
-            child.stdout = new EventEmitter();
-            child.stderr = new EventEmitter();
-            child.kill = () => {};
-            calls.push(calls.length);
-            process.nextTick(() => {
-              child.stderr.emit('data', Buffer.from(directErr));
-              child.emit('exit', 1);
-            });
-            return child;
-          },
-        },
+        'node:http': fakeHttp,
       },
     });
-    return { calls, runWranglerCommand: mod.runWranglerCommand };
+    return { getProxyAttempts: () => proxyAttempts, cfRequest: mod.cfRequest };
   };
 
-  const err403 = makeFixture('API error 403: forbidden for account 4030000abcdef');
-  await assert.rejects(err403.runWranglerCommand(['whoami'], 10809, '.'), /403/);
-  assert.equal(err403.calls.length, 1, 'bare 403 should not trigger proxy fallback retry');
+  const err403 = makeFixture('403');
+  const res403 = await err403.cfRequest('tok', '/accounts', { bootstrapPort: 10809, useExplicitToken: true });
+  assert.equal(res403.status, 403);
+  assert.equal(err403.getProxyAttempts(), 0, 'HTTP 403 should not trigger proxy fallback retry');
 
   const errFetch = makeFixture('TypeError: fetch failed');
-  await assert.rejects(errFetch.runWranglerCommand(['whoami'], 10809, '.'), /fetch failed/);
-  assert.equal(errFetch.calls.length, 2, 'fetch failed should trigger proxy fallback retry');
+  await assert.rejects(
+    errFetch.cfRequest('tok', '/accounts', { bootstrapPort: 10809, useExplicitToken: true }),
+    /proxy fallback reached/
+  );
+  assert.equal(errFetch.getProxyAttempts(), 1, 'fetch failed should trigger proxy fallback retry');
 
   const errReset = makeFixture('read ECONNRESET');
-  await assert.rejects(errReset.runWranglerCommand(['whoami'], 10809, '.'), /ECONNRESET/);
-  assert.equal(errReset.calls.length, 2, 'ECONNRESET should trigger proxy fallback retry');
+  await assert.rejects(
+    errReset.cfRequest('tok', '/accounts', { bootstrapPort: 10809, useExplicitToken: true }),
+    /proxy fallback reached/
+  );
+  assert.equal(errReset.getProxyAttempts(), 1, 'ECONNRESET should trigger proxy fallback retry');
 });
 
 test('singbox logs actual bind host 0.0.0.0 when listen is 0.0.0.0 and 127.0.0.1 otherwise', async () => {

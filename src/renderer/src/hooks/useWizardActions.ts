@@ -149,8 +149,23 @@ export function useWizardActions(core: VpnCore) {
         setState(res.state);
         setOauthLoggedIn(true);
         setBanner({ type: 'ok', text: `${tr.msgCfConnected}: ${res.accEmail}` });
-        setStep(2);
-      } else if (res.error && !res.error.includes('код null')) {
+        let multiAccount = false;
+        if (window.vpnApi.listCfAccounts) {
+          try {
+            const accRes = await window.vpnApi.listCfAccounts();
+            if (accRes.ok && Array.isArray(accRes.accounts)) {
+              setCfAccounts(accRes.accounts);
+              setSelectedCfAccountId(accRes.selectedAccountId || res.state.cfAccountId || accRes.accounts[0]?.id || '');
+              multiAccount = accRes.accounts.length > 1;
+            }
+          } catch {
+            // Non-blocking: proceed to Step 2 with default account
+          }
+        }
+        if (!multiAccount) {
+          setStep(2);
+        }
+      } else if (res.error && !res.error.includes('код null') && !res.error.includes('отменён')) {
         setBanner({ type: 'err', text: res.error });
       }
     } catch (error) {
@@ -219,7 +234,22 @@ export function useWizardActions(core: VpnCore) {
       setOauthLoggedIn(true);
       toast.success(`${tr.msgCfConnected} (${res.accEmail || 'API Token'})`);
       setBanner({ type: 'ok', text: `${tr.msgCfTokenConnected}: ${res.accEmail || ''}` });
-      setStep(2);
+      let multiAccount = false;
+      if (window.vpnApi.listCfAccounts) {
+        try {
+          const accRes = await window.vpnApi.listCfAccounts();
+          if (accRes.ok && Array.isArray(accRes.accounts)) {
+            setCfAccounts(accRes.accounts);
+            setSelectedCfAccountId(accRes.selectedAccountId || res.state.cfAccountId || accRes.accounts[0]?.id || '');
+            multiAccount = accRes.accounts.length > 1;
+          }
+        } catch {
+          // Non-blocking: proceed to Step 2 with default account
+        }
+      }
+      if (!multiAccount) {
+        setStep(2);
+      }
     } catch (error) {
       setBanner({ type: 'err', text: String(error) });
     } finally {

@@ -146,21 +146,29 @@ test('deploy commits domains only on success and preserves concurrent node edits
   const store = load('store');
   files.set(path.join('resources', 'raw-worker.js'), 'export{Bo as default};');
   let fail = true;
+  let lastWorkerSource = '';
   const cloudflare = {
     readOAuthToken: () => '',
     unwrapCf: value => value,
-    async cfRequest(_, url) {
+    buildMultipartFormData(parts) {
+      const workerPart = parts.find(p => p.name === '_worker.js');
+      const payload = Buffer.isBuffer(workerPart?.value) ? workerPart.value : Buffer.from(String(workerPart?.value || ''), 'utf8');
+      return { contentType: 'multipart/form-data; boundary=test', payload };
+    },
+    async cfRequest(_, url, opts) {
       if (url === '/accounts') return [{ id: 'test' }];
       if (url === '/user') return { ok: true, data: { success: true, result: { email: 'demo@example.org' } } };
       if (url.includes('/storage/kv/')) return [{ id: 'test', title: (await store.loadState()).projectName + '-kv' }];
+      if (url.endsWith('/deployments')) {
+        lastWorkerSource = Buffer.isBuffer(opts?.rawBody) ? opts.rawBody.toString('utf8') : '';
+        if (fail) throw new Error('publish failed');
+        return { id: 'dep-1', latest_stage: { name: 'deploy', status: 'success' } };
+      }
       if (url.includes('/pages/projects')) {
         await store.updateState({ nodes: [['192.0.2.1', 'edited']] });
         return { subdomain: 'project.example.org' };
       }
       throw new Error(url);
-    },
-    async runWranglerCommand() {
-      if (fail) throw new Error('publish failed');
     },
   };
   const { deployBpbPages } = load('deploy', { './store': store, './cloudflare': cloudflare });
@@ -173,7 +181,7 @@ test('deploy commits domains only on success and preserves concurrent node edits
   const saved = await deploy('second.example.org');
   assert.equal(saved.mainDomain, 'project.example.org');
   assert.equal(saved.gcoreDomain, 'second.example.org');
-  assert.ok(files.get(path.join('deploy-build', 'dist', '_worker.js')).includes('second.example.org'));
+  assert.ok(lastWorkerSource.includes('second.example.org'));
   fail = true;
   await assert.rejects(deploy('third.example.org'), /publish failed/);
   assert.equal((await store.loadState()).gcoreDomain, 'second.example.org');
