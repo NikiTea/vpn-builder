@@ -3,6 +3,7 @@ import { setWizardBrowserProxyUpstream, stopWizardBrowserProxy } from '../extern
 import {
   activateProfile,
   createProfile,
+  deleteInactiveProfile,
   getActiveProfileId,
   listProfiles,
   loadAllReadyProfiles,
@@ -485,7 +486,8 @@ export async function startCombinedInternal(
 export async function changeProfileInternal(
   ctx: MainContext,
   id?: string,
-  fromFailover = false
+  fromFailover = false,
+  removeActiveId?: string
 ): Promise<{ ok: boolean; error?: string }> {
   if (
     ctx.switching ||
@@ -504,6 +506,11 @@ export async function changeProfileInternal(
   ctx.switching = true;
   try {
     try {
+      if (removeActiveId !== undefined) {
+        if (removeActiveId !== getActiveProfileId()) throw new Error('Текущий профиль изменился.');
+        const other = (await listProfiles()).filter(profile => profile.id !== removeActiveId);
+        id = (other.find(profile => profile.ready) ?? other[0])?.id;
+      }
       if (id !== undefined && !(await listProfiles()).some((profile) => profile.id === id)) {
         return { ok: false, error: 'Профиль не найден.' };
       }
@@ -542,6 +549,17 @@ export async function changeProfileInternal(
     ctx.lastError = null;
     if (id === undefined) await createProfile();
     else await activateProfile(id);
+    if (removeActiveId) {
+      try {
+        if (!await deleteInactiveProfile(removeActiveId)) {
+          ctx.emitLog('app', 'Профиль удалён из списка, часть локальных файлов занята.', 'warn');
+        }
+      } catch {
+        await activateProfile(removeActiveId);
+        throw new Error(ctx.cachedLocale === 'en' ? 'Close the setup browser and retry.' : 'Закройте браузер мастера и повторите попытку.');
+      }
+    }
+    ctx.lastCombinedSubUrl = null;
     ctx.appInitialized = false;
     ctx.invalidateLogSecretsCache();
     ctx.emitProxyStatus();

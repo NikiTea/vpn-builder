@@ -35,6 +35,9 @@ function setup() {
   let notifyProxyStatus;
   let notifyPromptMode;
   let publishFailOnce = true;
+  let notifyReconnect;
+  window.deleteCalls = 0;
+  window.guestCreateCalls = 0;
   window.nodeWrites = 0;
   window.publishCalls = 0;
   window.reissueCalls = 0;
@@ -63,7 +66,19 @@ function setup() {
       activeProfileId: 'default',
       profiles: [{ id: 'default', label: 'Очень длинное название тестового VPN профиля для проверки переполнения', ready: true }],
     }),
+    onCfReconnect: callback => { notifyReconnect = callback; return () => {}; },
+    cfReconnect: async accept => {
+      if (!accept) throw new Error('Unexpected cancel');
+      notifyReconnect('waiting');
+      return true;
+    },
+    deleteProfile: async id => {
+      if (id !== 'draft') throw new Error('Unexpected profile');
+      window.deleteCalls++;
+      return { ok: true, profiles: [{ id: 'default', label: 'VPN 1', ready: true }] };
+    },
     listProfilesDetailed: async () => [
+      ...(window.deleteCalls ? [] : [{ id: 'draft', label: 'Test Account', ready: false, active: false, nodesCount: 0 }]),
       { id: 'default', label: 'Очень длинное название тестового VPN профиля для проверки переполнения', gcoreDomain: 'cdn.example.org', nodesCount: state.nodes.length, ready: true, active: true },
     ],
     diagnoseMyVpn: async () => ({ ok: true, latencyMs: 44 }),
@@ -77,6 +92,11 @@ function setup() {
       if (action.type === 'list') return { ok: true, keys: [] };
       if (action.type === 'create') {
         if (action.name !== 'Телефон' || action.minutes !== 1440 || !action.activity) throw new Error('Guest parameters');
+        window.guestCreateCalls++;
+        notifyReconnect('expired');
+        await new Promise(resolve => {
+          window.finishReconnect = () => { notifyReconnect('closed'); resolve(); };
+        });
         const created = {
           id: 'a'.repeat(32), name: action.name, expiresAt: Date.now() + 86400000,
           activity: true, lastSeen: Date.now(), edge: 'AMS',
@@ -96,16 +116,21 @@ function setup() {
       state = { ...state, securePath: 'replacement' + window.reissueCalls };
       return { ok: true, state, combinedUrl: target === 'combined' ? 'https://shared.example.org/new/combined' : undefined };
     },
-    verifyVpnTransfer: async () => {
+    verifyVpnTransfer: async (autoDisconnect = true) => {
       window.transferCalls++;
       if (window.failNextTransfer) {
         window.failNextTransfer = false;
+        if (autoDisconnect) {
+          status = { ...status, myVpnRunning: false, systemProxyEnabled: false, sessionId: (status.sessionId || 1) + 1 };
+          notifyProxyStatus(status);
+        }
         return {
           ok: false,
           failedStage: 'upload',
           bytesDownloaded: 1048576,
           bytesUploaded: 0,
           error: 'Ошибка отправки 1 МБ: Таймаут сетевого запроса.',
+          autoDisconnected: Boolean(autoDisconnect),
           status,
         };
       }
@@ -291,15 +316,18 @@ async function checkRenderer() {
   window.setPhase('ready');
   await waitFor(() => hasText('Связь восстановлена'), 'automatic recovery');
   if (window.transferCalls) throw new Error('Recovery ran a full test');
-  // Full transfer is explicit. Failure must not stop a working session.
+  // Full transfer failure must auto-disconnect VPN and keep the problem card visible.
   window.failNextTransfer = true;
   await click('Проверить передачу (↓ 1 МБ, ↑ 1 МБ)');
-  await waitFor(() => hasText('Проверка 1 МБ не пройдена'), 'manual test failed');
-  if (window.transferCalls !== 1 || document.querySelector('.vpn-orb-btn')?.dataset.state !== 'connected') {
-    throw new Error('Manual test must not disconnect VPN');
+  await waitFor(() => hasText('Проверка 1 МБ не пройдена') && Boolean(document.querySelector('.home-problem-card')), 'manual test failed');
+  if (window.transferCalls !== 1 || document.querySelector('.vpn-orb-btn')?.dataset.state !== 'disconnected') {
+    throw new Error('Failed 1 MB test must auto-disconnect VPN and keep problem card visible');
   }
+  document.querySelector('.vpn-orb-btn').click();
+  await waitFor(() => document.querySelector('.vpn-orb-btn')?.dataset.state === 'connected', 'reconnect after failed check');
+  await waitFor(() => !document.querySelector('.home-problem-card'), 'problem card cleared on new session');
   await click('Проверить передачу (↓ 1 МБ, ↑ 1 МБ)');
-  await waitFor(() => hasText('Связь восстановлена') && !document.querySelector('.home-problem-card'), 'retry');
+  await waitFor(() => (hasText('Связь восстановлена') || hasText('Соединение работает')) && !document.querySelector('.home-problem-card'), 'retry');
   await click('Устройства');
   if (hasText('/test/gcore')) throw new Error('Link must stay private');
   await click('Показать ссылку');
@@ -313,6 +341,15 @@ async function checkRenderer() {
   await click('Перевыпустить ссылку');
   await click('Перевыпустить ссылку', document.querySelector('.confirm-modal[open]'));
   await waitFor(() => hasText('Ошибка перевыпуска'), 'failed reissue');
+  document.querySelector('main > .alert .dismiss-btn').click();
+  await waitFor(() => !hasText('Ошибка перевыпуска'), 'dismiss alert');
+  window.failReissue = true;
+  await click('Перевыпустить ссылку');
+  await click('Перевыпустить ссылку', document.querySelector('.confirm-modal[open]'));
+  await waitFor(() => hasText('Ошибка перевыпуска'), 'second reissue alert');
+  await click('Профили');
+  await waitFor(() => !hasText('Ошибка перевыпуска') && button('Добавить профиль'), 'stale alert on profiles');
+  await click('Устройства');
   await click('Показать ссылку');
   await waitFor(() => hasText('/test/gcore'), 'previous link preserved');
   await click('Перевыпустить ссылку');
@@ -333,6 +370,13 @@ async function checkRenderer() {
   nameInput.dispatchEvent(new Event('input', { bubbles: true }));
   document.querySelector('.guest-form input[type=checkbox]').click();
   await click('Создать гостевой ключ');
+  await waitFor(() => document.querySelector('.cf-reconnect[open]') &&
+    document.activeElement?.textContent === 'Переподключить Cloudflare', 'reconnect focused');
+  checkOverflow('reconnect dialog');
+  await click('Переподключить Cloudflare', document.querySelector('.cf-reconnect[open]'));
+  await waitFor(() => document.querySelector('.cf-reconnect[open] h2')?.textContent === 'Ожидаем входа', 'oauth pending');
+  if (nameInput.value !== 'Телефон' || window.guestCreateCalls !== 1) throw new Error('Lost request while signing in');
+  window.finishReconnect();
   await waitFor(() => hasText('Узел Cloudflare AMS') && button('Копировать гостевую ссылку'), 'guest created');
   await click('Копировать гостевую ссылку');
   await waitFor(() => window.lastCopy === 'https://cdn.example.org/guest/' + 'a'.repeat(32) + '/sub', 'guest copied without owner key');
@@ -346,11 +390,19 @@ async function checkRenderer() {
 
   // 5. Combined VPN selector (no auto-publish, error + retry publish -> Hiddify & QR)
   await click('Главная');
+  await waitFor(() => document.querySelector('.home-combined-count')?.textContent === '1', 'count only ready profiles');
   const profileCombo = document.querySelector('.home-profile-select-wrap [role="combobox"]');
-  profileCombo.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-  await waitFor(() => document.querySelector('[role="listbox"]'), 'profile listbox open');
-  [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes('Общий VPN')).click();
-  await waitFor(() => hasText('Готовых профилей:'), 'combined count');
+  if (!profileCombo.textContent.includes('Очень длинное')) throw new Error('Empty current profile');
+  const combined = document.querySelector('.home-combined-btn');
+  if (combined.getAttribute('aria-pressed') !== 'false') throw new Error('Combined unexpectedly selected');
+  combined.click();
+  await waitFor(() => combined.getAttribute('aria-pressed') === 'true' && hasText('Сейчас работает личный VPN'), 'combined selected');
+  if (!profileCombo.textContent.includes('Выбрать профиль')) throw new Error('Missing profile placeholder');
+  checkOverflow('combined selected');
+  combined.click();
+  await waitFor(() => combined.getAttribute('aria-pressed') === 'false', 'personal selected');
+  combined.click();
+  await waitFor(() => combined.getAttribute('aria-pressed') === 'true', 'combined selected again');
   await click('Устройства');
   await waitFor(() => hasText('Общая подписка'), 'combined view');
   if (document.querySelector('.guest-access')) throw new Error('Guest scope leaked into combined view');
@@ -418,6 +470,17 @@ async function checkRenderer() {
   await waitFor(() => button('Все настройки'), 'more');
   await click('Профили');
   await waitFor(() => button('Добавить профиль') && button('Изменить настройку'), 'profiles screen');
+  const trash = document.querySelector('[aria-label="Удалить профиль Test Account"]');
+  await waitFor(() => trash && !trash.disabled, 'delete incomplete profile');
+  checkOverflow('profiles');
+  trash.click();
+  await waitFor(() => document.querySelector('.profiles-screen dialog[open]'), 'deletion confirm');
+  await click('Отмена', document.querySelector('.profiles-screen dialog[open]'));
+  await waitFor(() => !document.querySelector('.profiles-screen dialog[open]'), 'deletion cancelled');
+  if (window.deleteCalls) throw new Error('Deleted before confirmation');
+  trash.click();
+  await click('Удалить профиль', document.querySelector('.profiles-screen dialog[open]'));
+  await waitFor(() => window.deleteCalls === 1 && !hasText('Test Account'), 'profile deleted');
   await click('Изменить настройку');
   await waitFor(() => document.querySelectorAll('.step').length === 4, 'wizard open');
   if (document.querySelector('.app-footer-bar')) throw new Error('Wizard footer Мои VPN must be removed');
@@ -463,6 +526,10 @@ async function checkRenderer() {
     throw new Error('Failed cookie clear wiped step 3 domain input');
   }
   checkOverflow('wizard step 3');
+  document.querySelectorAll('.step')[3].click();
+  await waitFor(() => !document.querySelector('main > .alert'), 'alert cleared on navigation');
+  await click('Устройства');
+  if (hasText('Закройте окно браузера, открытое мастером, и повторите.')) throw new Error('Stale alert');
 }
 
 const dir = path.resolve('node_modules/.cache/vpn-builder-ui-test');

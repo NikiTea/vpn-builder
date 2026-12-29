@@ -139,6 +139,17 @@ export function useVpnCore() {
     setFinalTab('settings');
   };
 
+  const previousScreen = useRef('');
+  useEffect(() => {
+    if (initializing) return;
+    const screen = [step, finalTab, settingsSection, selectedTarget].join('/');
+    if (previousScreen.current && previousScreen.current !== screen) {
+      setBanner(null);
+      setDeployError(null);
+    }
+    previousScreen.current = screen;
+  }, [initializing, step, finalTab, settingsSection, selectedTarget]);
+
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [step, finalTab]);
@@ -250,8 +261,8 @@ export function useVpnCore() {
       }
       if (!openWizardAfterSwitch && resume === 4 && sessionStorage.getItem('vpn.preserveFinalTab') === 'all') {
         setFinalTab('all');
-        sessionStorage.removeItem('vpn.preserveFinalTab');
       }
+      sessionStorage.removeItem('vpn.preserveFinalTab');
       setInitializing(false);
       if (init.stateEncrypted === false && !init.status.lastError) {
         setBanner({ type: 'warn', text: trRef.current.warnStateUnencrypted });
@@ -446,6 +457,17 @@ export function useVpnCore() {
   };
 
   const noNodes = state?.nodes.length === 0;
+  useEffect(() => {
+    if (initializing || !state || !(state.accEmail || state.accId || state.mainDomain || state.cfApiToken)) return;
+    setProfiles(prev => {
+      const current = prev.find(p => p.id === activeProfileId);
+      const label = state.accEmail || current?.label || state.projectName || `VPN ${prev.length + 1}`;
+      if (current?.label === label && current.ready === vpnReady) return prev;
+      const item = { id: activeProfileId, label, ready: vpnReady, projectName: state.projectName };
+      return current ? prev.map(p => p.id === activeProfileId ? item : p) : [...prev, item];
+    });
+  }, [initializing, state, activeProfileId, vpnReady]);
+
   const activeProfile = profiles.find((profile) => profile.id === activeProfileId);
   const activeProfileLabel = state?.accEmail || activeProfile?.label || state?.projectName;
   const completed = [
@@ -491,6 +513,7 @@ export function useVpnCore() {
       } else {
         sessionStorage.removeItem('vpn.preserveFinalTab');
       }
+      if (vpnReady) sessionStorage.setItem('vpn.previousProfile', activeProfileId);
       const result = await window.vpnApi.changeProfile(id);
       if (!result.ok) throw new Error(result.error || tr.errChangeProfile);
     } catch (error) {
@@ -505,6 +528,7 @@ export function useVpnCore() {
 
   return {
     profiles,
+    setProfiles,
     activeProfileId,
     activeProfileLabel,
     profileDialog,

@@ -85,35 +85,48 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     };
   }, [combinedPublishedUrl]);
 
-  // The main process already checks the active route and its reserves. Only
-  // an explicit user action should transfer a test payload.
   const runTunnelCheck = async () => {
     if (checkingTunnel || !status?.myVpnRunning || status.reconnecting) return;
     const rev = ++tunnelCheckRevRef.current;
     setCheckingTunnel(true);
     try {
-      const result: TransferCheckResult = await window.vpnApi.verifyVpnTransfer()
+      const result: TransferCheckResult = await window.vpnApi.verifyVpnTransfer(true)
         .catch((error) => ({ ok: false, error: String(error) }));
       if (rev !== tunnelCheckRevRef.current || result.canceled) return;
+      if (result.status) setStatus(result.status);
       setTunnelCheck({ ok: result.ok, at: new Date(), latencyMs: result.latencyMs, error: result.error });
       setConnectionProblem(result.ok ? null : diagnoseVpnProblem({
         error: result.error, failedStage: result.failedStage,
         bytesDownloaded: result.bytesDownloaded, bytesUploaded: result.bytesUploaded,
         recentLogs: [...(result.recentLogs ?? []), ...core.logs.slice(-16).map(entry => entry.message)],
-        state, status, locale,
+        state, status: result.status ?? status, locale,
       }));
     } finally {
       if (rev === tunnelCheckRevRef.current) setCheckingTunnel(false);
     }
   };
 
-  const connectionKey = [activeProfileId, status?.sessionId, status?.myVpnRunning,
-    status?.nodeHealth?.active?.tag, state?.selectedNodeTag,
-    status?.recovery?.phase === 'verified' ? status.recovery.startedAt : undefined].join('/');
-  const previousConnection = useRef(connectionKey);
+  const prevSessionRef = useRef({
+    profileId: activeProfileId,
+    sessionId: status?.sessionId,
+    running: Boolean(status?.myVpnRunning),
+    selectedNodeTag: state?.selectedNodeTag,
+  });
   useEffect(() => {
-    if (previousConnection.current === connectionKey) return;
-    previousConnection.current = connectionKey;
+    const prev = prevSessionRef.current;
+    const nowRunning = Boolean(status?.myVpnRunning);
+    const profileChanged = prev.profileId !== activeProfileId;
+    const startedNewSession =
+      (!prev.running && nowRunning) ||
+      (nowRunning && prev.sessionId !== status?.sessionId);
+    const manualNodeChanged = prev.selectedNodeTag !== state?.selectedNodeTag;
+    prevSessionRef.current = {
+      profileId: activeProfileId,
+      sessionId: status?.sessionId,
+      running: nowRunning,
+      selectedNodeTag: state?.selectedNodeTag,
+    };
+    if (!profileChanged && !startedNewSession && !manualNodeChanged) return;
     tunnelCheckRevRef.current++;
     setTunnelCheck(null);
     setCheckingTunnel(false);
@@ -121,7 +134,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     ipCheckRevisionRef.current++;
     setPublicIp(null);
     setCheckingPublicIp(false);
-  }, [connectionKey]);
+  }, [activeProfileId, status?.sessionId, status?.myVpnRunning, state?.selectedNodeTag]);
 
   const handleCheckPublicIp = async () => {
     const rev = ++ipCheckRevisionRef.current;
@@ -161,6 +174,36 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     setPublished(null);
     setCombinedPublishError('');
   }, [activeProfileId]);
+
+  const handleDeleteProfile = async (profile: ProfileOverviewItem) => {
+    if (busy || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setBusy(true);
+    setBanner(null);
+    try {
+      if (profile.active) sessionStorage.setItem('vpn.preserveFinalTab', 'all');
+      const result = await window.vpnApi.deleteProfile(profile.id);
+      if (!result.ok) {
+        sessionStorage.removeItem('vpn.preserveFinalTab');
+        setBanner({ type: 'err', text: result.error || tr.deleteProfileError });
+        return;
+      }
+      if (result.profiles) {
+        core.setProfiles(result.profiles);
+        setPublished(null);
+        setCombinedPublishError('');
+        await refreshDetailedProfiles();
+        if (result.error) setBanner({ type: 'warn', text: result.error });
+        else toast.success(tr.deleteProfileDone);
+      }
+    } catch {
+      sessionStorage.removeItem('vpn.preserveFinalTab');
+      setBanner({ type: 'err', text: tr.deleteProfileError });
+    } finally {
+      actionLockRef.current = false;
+      setBusy(false);
+    }
+  };
 
   const handleReissueLink = async () => {
     if (busy || publishingCombined || actionLockRef.current) return;
@@ -349,6 +392,8 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
       if (status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting) {
         tunnelCheckRevRef.current += 1;
         setCheckingTunnel(false);
+        setTunnelCheck(null);
+        setConnectionProblem(null);
         const s = await window.vpnApi.stopMyVpn();
         setStatus(s);
         setBanner(s.lastError ? { type: 'err', text: s.lastError } : null);
@@ -643,7 +688,8 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
             appliedSteps.push(locale === 'en' ? 'Switched server selection to Auto' : 'Выбор сервера переключён на «Авто»');
             break;
           }
-          case 'tun-permission-denied': {
+          case 'tun-permission-denied':
+          case 'tun-adapter-failed': {
             currentState = await window.vpnApi.updateSecuritySettings({
               connectionMode: 'proxy',
               connectionModeConfirmed: true,
@@ -651,6 +697,16 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
             setState(currentState);
             setTunPermissionDenied(false);
             appliedSteps.push(locale === 'en' ? 'Switched mode to System Proxy' : 'Режим переключён на «Прокси»');
+            break;
+          }
+          case 'kill-switch-firewall-failed': {
+            currentState = await window.vpnApi.updateState({ killSwitch: false });
+            setState(currentState);
+            appliedSteps.push(locale === 'en' ? 'Disabled Kill Switch' : 'Kill Switch временно отключён');
+            break;
+          }
+          case 'port-busy-conflict': {
+            appliedSteps.push(locale === 'en' ? 'Reconnecting on a free local port' : 'Переподключаемся на свободный порт');
             break;
           }
           case 'chain-proxy-failed': {
@@ -754,6 +810,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     },
     handleCheckPublicIp,
     refreshDetailedProfiles,
+    handleDeleteProfile,
     handlePublishCombinedLink,
     runTunnelCheck,
     handleSelectNode,

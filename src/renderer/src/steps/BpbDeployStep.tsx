@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import type { BuilderState } from '../../../shared/types';
 import { ConsoleDrawer, type LogEntry } from '../ConsoleDrawer';
 import type { I18nStrings } from '../lib/i18n';
@@ -9,6 +10,7 @@ export interface BpbDeployStepProps {
   busy: boolean;
   logs: LogEntry[];
   deployError: string | null;
+  onDismissError: () => void;
   onBack: () => void;
   onNext: () => void;
   onOpenCloudflareDashboard: () => void;
@@ -21,6 +23,7 @@ export function BpbDeployStep({
   busy,
   logs,
   deployError,
+  onDismissError,
   onBack,
   onNext,
   onOpenCloudflareDashboard,
@@ -51,6 +54,9 @@ export function BpbDeployStep({
               </button>
             </div>
           </div>
+          <button type="button" className="dismiss-btn" aria-label={tr.close} onClick={onDismissError}>
+            <X size={17} aria-hidden="true" />
+          </button>
         </div>
       )}
       <div className="row-wrap">

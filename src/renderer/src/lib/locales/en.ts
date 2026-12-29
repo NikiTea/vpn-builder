@@ -243,6 +243,16 @@ export const EN_LOCALE = {
   cfLoginProxyBtn: 'Sign in via proxy',
   cfOauthProxyPrefix: 'OAuth via',
   cfOauthProxySuffix: 'with proxy',
+  cfExpired: 'Cloudflare session expired',
+  cfResume: 'Approve access in your browser. The operation will resume automatically.',
+  cfResumeWaiting: 'Click Allow in the browser. The operation will resume automatically.',
+  cfWrongAccount: 'This account cannot access the profile. Sign in with the original Cloudflare account.',
+  cfResumeFailed: 'Sign-in failed. Check your connection and try again.',
+  deleteProfile: 'Delete profile',
+  deleteProfileHint: 'Settings and keys will be removed from this computer. The server and shared links will keep working.',
+  deleteActiveHint: 'The current connection will stop.',
+  deleteProfileError: 'Could not delete the profile.',
+  deleteProfileDone: 'Profile removed from this computer.',
   cfReconnectBtn: 'Reconnect Cloudflare',
 
   // Step 2: BPB Deploy
@@ -689,6 +699,9 @@ export const EN_LOCALE = {
   modeSaveOnly: 'Save',
   modeChooseProxyBtn: 'Choose proxy',
   modeTunDeniedTitle: 'Could not get permission for TUN',
+  choosePersonalProfile: 'Choose a profile',
+  personalStillRunning: 'Personal VPN is running. Combined VPN will start on the next connection.',
+  combinedStillRunning: 'Combined VPN is running. Personal VPN will start on the next connection.',
   combinedVpnOption: 'Combined VPN',
   combinedReadyCount: 'Ready profiles:',
   combinedSubTitle: 'Combined subscription',
@@ -831,4 +844,6 @@ export const EN_LOCALE = {
   problemCatalogTitle: 'Common problems & solutions',
   problemCatalogSub: 'Common VPN, Gcore, DPI, and Windows issues — causes and fixes.',
   homeCheckTransferRunning: 'Verifying connection (1 MB round-trip)…',
+  homeNodeAutoMinPing: 'Auto · lowest ping',
+  homeNodePickerAria: 'Choose country or server',
 } as const;

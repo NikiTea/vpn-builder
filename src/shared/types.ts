@@ -326,5 +326,6 @@ export interface TransferCheckResult {
   failedStage?: 'ping' | 'download' | 'upload';
   error?: string;
   recentLogs?: string[];
+  autoDisconnected?: boolean;
   status?: ProxyStatus;
 }

@@ -1,7 +1,7 @@
 import { app, net as electronNet, session } from 'electron';
 import type { TransferCheckResult, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream } from '../externalBrowser';
-import { probeVpnNode, scanCleanIps, verifyTunnelTransfer } from '../netTests';
+import { probeVpnNode, probeVpnNodePayload, scanCleanIps, verifyTunnelTransfer } from '../netTests';
 import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox/types';
 import { getActiveProfileId, listProfiles, loadState, updateState } from '../store';
 import type { MainContext } from './context';
@@ -11,13 +11,30 @@ const TUNNEL_FAIL_WINDOW_MS = 10_000;
 const TUNNEL_FAIL_THRESHOLD = 6;
 const TUNNEL_EOF_WINDOW_MS = 15_000;
 const TUNNEL_EOF_THRESHOLD = 18;
+const TUNNEL_STALL_WINDOW_MS = 25_000;
+const TUNNEL_STALL_THRESHOLD = 1;
 const TUNNEL_HTTP_FAIL_RE = /unexpected HTTP response status:\s*(?:403|502|503)/i;
 const TUNNEL_EOF_RE = /outbound\/(?:vless|trojan)[^\n]*:\s*EOF/i;
 const TUNNEL_STALL_RE = /wsarecv:.*did not properly respond|connection download closed/i;
+const TUNNEL_UPLOAD_STALL_RE = /connection upload handshake:.*(?:context deadline exceeded|i\/o timeout)/i;
+const TUNNEL_UPLOAD_STALL_THRESHOLD = 3;
+const REMOTE_IPV4_RE = /->(\d{1,3}(?:\.\d{1,3}){3}):\d+/;
+
+function extractRemoteIp(msg: string): string | undefined {
+  const m = REMOTE_IPV4_RE.exec(msg);
+  if (!m) return undefined;
+  const ip = m[1];
+  if (ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.29.')) {
+    return undefined;
+  }
+  return ip;
+}
 const TUNNEL_DNS_TLS_FAIL_RE =
   /dns:\s*exchange failed.*(?:x509:|client connection force closed|context deadline exceeded|i\/o timeout)|cannot validate certificate for/i;
 const BENIGN_IPV6_DIRECT_RE =
   /outbound\/direct\[direct\]:\s*dial\s+(?:tcp|udp)\s+\[[^\]]+\]:\d+:.*(?:unreachable network|network is unreachable)/i;
+const BENIGN_SINKHOLE_DIRECT_RE =
+  /outbound\/direct\[direct\]:\s*dial\s+(?:tcp|udp)\s+(?:0\.0\.0\.0|\[::\]):\d+:.*(?:actively refused|connection refused)/i;
 
 export function stopNodeHealth(ctx: MainContext): void {
   if (ctx.networkTimer) clearInterval(ctx.networkTimer);
@@ -98,8 +115,10 @@ export async function diagnoseConnection(
   return ctx.diagnosePromise;
 }
 
-// A manual bandwidth test is diagnostic only. It never changes the session.
-export async function verifyTransferConnection(ctx: MainContext): Promise<TransferCheckResult> {
+export async function verifyTransferConnection(
+  ctx: MainContext,
+  autoDisconnect = true
+): Promise<TransferCheckResult> {
   const port = ctx.singbox.personal.port;
   if (!port || !ctx.singbox.personal.isRunning || (!ctx.tunActive && !ctx.sysProxy.enabled)) {
     return { ok: false, error: 'Сначала запустите VPN.', status: ctx.getProxyStatus() };
@@ -111,9 +130,35 @@ export async function verifyTransferConnection(ctx: MainContext): Promise<Transf
   ctx.transferCheckAbort = controller;
   ctx.emitLog('myvpn', 'Проверка туннеля: 1 МБ туда и обратно…', 'info');
 
-  const failureResult = (failure: TransferCheckResult): TransferCheckResult => ({
-    ...failure, recentLogs: ctx.logBuffer.slice(-16), status: ctx.getProxyStatus(),
-  });
+  const finalizeFailure = async (failure: TransferCheckResult): Promise<TransferCheckResult> => {
+    const recentLogs = ctx.logBuffer.slice(-16);
+    if (failure.failedStage === 'download' || failure.failedStage === 'upload') {
+      ctx.nodeHealth?.reportStall();
+    }
+    if (
+      autoDisconnect &&
+      !controller.signal.aborted &&
+      epoch === ctx.personalSessionEpoch &&
+      (ctx.singbox.personal.isRunning || ctx.sysProxy.enabled || ctx.tunActive)
+    ) {
+      ctx.emitLog('myvpn', 'Автоотключение VPN: проверка 1 МБ не пройдена', 'warn');
+      try {
+        const stoppedStatus = await ctx.stopMyVpnInternal(epoch, failure.error);
+        const autoDisconnected =
+          !stoppedStatus.myVpnRunning && !stoppedStatus.systemProxyEnabled && !stoppedStatus.reconnecting;
+        return { ...failure, recentLogs, autoDisconnected, status: stoppedStatus };
+      } catch {
+        const cur = ctx.getProxyStatus();
+        return {
+          ...failure,
+          recentLogs,
+          autoDisconnected: !cur.myVpnRunning && !cur.systemProxyEnabled,
+          status: cur,
+        };
+      }
+    }
+    return { ...failure, recentLogs, autoDisconnected: false, status: ctx.getProxyStatus() };
+  };
 
   ctx.transferCheckPromise = (async () => {
     try {
@@ -134,12 +179,12 @@ export async function verifyTransferConnection(ctx: MainContext): Promise<Transf
         `Проверка 1 МБ не пройдена (${res.failedStage || 'transfer'}): ${res.error || 'нет ответа'}`,
         'error'
       );
-      return failureResult(res);
+      return await finalizeFailure(res);
     } catch (err) {
       if (controller.signal.aborted || epoch !== ctx.personalSessionEpoch) return { ok: false, canceled: true, status: ctx.getProxyStatus() };
       const message = err instanceof Error ? err.message : String(err);
       ctx.emitLog('myvpn', `Проверка 1 МБ завершилась ошибкой: ${message}`, 'error');
-      return failureResult({ ok: false, error: message });
+      return await finalizeFailure({ ok: false, error: message });
     } finally {
       if (ctx.transferCheckAbort === controller) ctx.transferCheckAbort = null;
       ctx.transferCheckPromise = null;
@@ -203,6 +248,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
     clashSecret,
     urls: NODE_CHECK_URLS,
     probe: probeVpnNode,
+    payloadProbe: probeVpnNodePayload,
     serviceProbe: probeService,
     current,
     online: () => electronNet?.isOnline?.() ?? true,
@@ -395,21 +441,42 @@ export function handleSingboxLog(
   msg: string,
   level: 'info' | 'warn' | 'error' = 'info'
 ): void {
-  if (BENIGN_IPV6_DIRECT_RE.test(msg)) return;
+  if (BENIGN_IPV6_DIRECT_RE.test(msg) || BENIGN_SINKHOLE_DIRECT_RE.test(msg)) return;
   const src = msg.startsWith('[personal]') || msg.startsWith('[telegram]') ? 'myvpn' : 'bootstrap';
   ctx.emitLog(src, msg, level);
   const isHttpFail = TUNNEL_HTTP_FAIL_RE.test(msg);
   const isDnsTlsFail = !isHttpFail && TUNNEL_DNS_TLS_FAIL_RE.test(msg);
   const isEofFail = !isHttpFail && !isDnsTlsFail && TUNNEL_EOF_RE.test(msg);
   const isStallFail = !isHttpFail && !isDnsTlsFail && !isEofFail && TUNNEL_STALL_RE.test(msg);
+  const isUploadStallFail = !isHttpFail && !isDnsTlsFail && !isEofFail && !isStallFail && TUNNEL_UPLOAD_STALL_RE.test(msg);
   if (
     msg.startsWith('[personal]') &&
     ctx.desiredPersonal &&
     !ctx.cleanupPromise &&
     !ctx.cleanupDone &&
     !ctx.autoStopTriggered &&
-    (isHttpFail || isDnsTlsFail || isEofFail || isStallFail)
+    (isHttpFail || isDnsTlsFail || isEofFail || isStallFail || isUploadStallFail)
   ) {
+    if ((isStallFail || isUploadStallFail) && ctx.nodeHealth) {
+      const now = Date.now();
+      const stallBucket = ctx.personalHandshakeErrors.stall.filter((t) => now - t <= TUNNEL_STALL_WINDOW_MS);
+      stallBucket.push(now);
+      ctx.personalHandshakeErrors.stall = stallBucket;
+      const threshold = isStallFail ? TUNNEL_STALL_THRESHOLD : TUNNEL_UPLOAD_STALL_THRESHOLD;
+      if (stallBucket.length >= threshold) {
+        ctx.personalHandshakeErrors.stall = [];
+        const failedIp = isStallFail ? extractRemoteIp(msg) : undefined;
+        ctx.emitLog(
+          'myvpn',
+          failedIp
+            ? `Обнаружено зависание передачи на ${failedIp} (>16 КБ) — переключаем узел…`
+            : 'Обнаружено зависание передачи (>16 КБ / upload handshake) — переключаем узел…',
+          'warn'
+        );
+        ctx.nodeHealth.reportStall(failedIp);
+      }
+      return;
+    }
     if (ctx.nodeHealth) {
       // A log line may come from a reserve probe. Only a confirmed result can trigger recovery.
       const { phase, checkedAt } = ctx.nodeHealth.status;

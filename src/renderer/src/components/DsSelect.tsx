@@ -12,6 +12,7 @@ export interface DsSelectProps {
   options: DsSelectOption[];
   onValueChange: (value: string) => void;
   ariaLabel?: string;
+  placeholder?: string;
   disabled?: boolean;
   compact?: boolean;
 }
@@ -21,6 +22,7 @@ export function DsSelect({
   options,
   onValueChange,
   ariaLabel,
+  placeholder,
   disabled = false,
   compact = false,
 }: DsSelectProps) {
@@ -30,7 +32,7 @@ export function DsSelect({
         className={`ds-select-trigger ${compact ? 'ds-select-compact' : ''}`}
         aria-label={ariaLabel}
       >
-        <Select.Value />
+        <Select.Value placeholder={placeholder} />
         <Select.Icon className="ds-select-chevron">
           <ChevronDown size={14} />
         </Select.Icon>

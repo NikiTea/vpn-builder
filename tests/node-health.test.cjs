@@ -51,6 +51,7 @@ function fixture(t, options = {}) {
       probes.push([tag, url]);
       return options.probe ? options.probe(tag, url, signal) : tag === nodes[0].tag ? null : 42;
     },
+    payloadProbe: options.payloadProbe,
     serviceProbe: options.serviceProbe,
     online: () => options.online !== false, busy: () => true, current: () => true,
     canFailover: () => options.enabled !== false,
@@ -176,4 +177,32 @@ test('an offline session recovers automatically without restarting or changing a
   assert.equal(f.health.status.active.tag, nodes[0].tag);
   assert.equal(f.health.status.delays[nodes[0].tag], 55);
   assert.deepEqual(f.notifications, []);
+});
+
+test('reportStall puts a 16KB-stalled node on cooldown and fails over to a healthy reserve', async t => {
+  const f = fixture(t, { probe: async tag => (tag === 'node-1' ? 40 : 65) });
+  await f.updated;
+  assert.equal(f.health.status.phase, 'ready');
+  assert.equal(f.health.status.active.tag, nodes[0].tag);
+
+  f.health.reportStall(nodes[0].ip);
+  for (let i = 0; i < 80 && f.health.status.active?.tag !== nodes[1].tag; i++) await delay(50);
+  assert.equal(f.health.status.active.tag, nodes[1].tag);
+  assert.equal(f.health.status.phase, 'ready');
+  assert.deepEqual(f.notifications, [nodes[1].tag]);
+  // Must stay on the healthy reserve and never auto-return to the 16KB-stalled node.
+  f.health.refresh();
+  await delay(60);
+  assert.equal(f.health.status.active.tag, nodes[1].tag);
+});
+
+test('payloadProbe skips a fast 204 node that stalls >16KB and switches to a payload-verified reserve', async t => {
+  const f = fixture(t, {
+    probe: async tag => (tag === nodes[0].tag ? 35 : 120),
+    payloadProbe: async (_port, tag) => tag !== nodes[0].tag,
+  });
+  for (let i = 0; i < 80 && f.health.status.active?.tag !== nodes[1].tag; i++) await delay(50);
+  assert.equal(f.health.status.active.tag, nodes[1].tag);
+  assert.equal(f.health.status.phase, 'ready');
+  assert.deepEqual(f.notifications, [nodes[1].tag]);
 });

@@ -16,11 +16,13 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
   if (!grant || !Number.isSafeInteger(grant.expiresAt) || Date.now() >= grant.expiresAt ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(grant.uuid)) return deny();
   if (route === "sub") {
+    const primary = Array.isArray(nodes) && nodes.length > 0 ? nodes[0] : null;
+    if (!primary) return deny(503);
+    const [addr, name] = primary;
     const path = encodeURIComponent("/guest/" + id + "/ws");
-    const links = nodes.map(([addr, name]) =>
-      "vless://" + grant.uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host +
-      "&fp=" + fp + "&alpn=http%2F1.1&type=ws&host=" + host + "&path=" + path + "#" + encodeURIComponent(name));
-    return new Response(btoa(links.join("\n")), { headers: {
+    const link = "vless://" + grant.uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host +
+      "&fp=" + fp + "&alpn=http%2F1.1&type=ws&host=" + host + "&path=" + path + "#" + encodeURIComponent(name || host);
+    return new Response(btoa(link), { headers: {
       "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store",
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
       "subscription-userinfo": "expire=" + Math.floor(grant.expiresAt / 1000)

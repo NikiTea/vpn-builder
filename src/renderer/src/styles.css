@@ -17,7 +17,11 @@
 }
 
 .app-shell {
+  position: relative;
+  height: 100vh;
+  overflow-y: auto;
   overflow-x: clip;
+  scrollbar-gutter: stable;
 }
 
 main.home-main {
@@ -113,10 +117,28 @@ main.home-main {
   min-width: 0;
 }
 
+.home-profile-select-wrap .ds-select-trigger {
+  min-height: 40px;
+}
+
 .home-profile-select-wrap .ds-select-trigger > span:first-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.home-combined-btn {
+  flex: none;
+  min-height: 40px;
+  white-space: nowrap;
+}
+
+.home-combined-count {
+  min-width: 22px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 12px;
 }
 
 .home-combined-meta {
@@ -135,6 +157,10 @@ main.home-main {
 .home-compat-note {
   font-size: 12.5px;
   text-align: center;
+}
+
+.home-node-picker-wrap {
+  width: min(100%, 300px);
 }
 
 .home-mode-wrap {
@@ -570,7 +596,23 @@ main.home-main {
 }
 
 .profile-row-actions {
-  flex-shrink: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.profile-confirm-name {
+  overflow-wrap: anywhere;
+}
+
+.profile-row-actions .profile-delete {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 6px;
+}
+
+.profile-row-actions .profile-delete:hover {
+  color: var(--red);
+  border-color: currentColor;
 }
 
 /* Wizard Cookie Button & Inline Proxy */
@@ -713,8 +755,9 @@ main.home-main {
   .home-profile-bar {
     flex-wrap: wrap;
   }
-  .home-profile-select-wrap {
-    flex: 1 1 180px;
+  .home-profile-select-wrap,
+  .home-combined-btn {
+    flex: 1 1 100%;
   }
   .home-diag-strip {
     grid-template-columns: 1fr;

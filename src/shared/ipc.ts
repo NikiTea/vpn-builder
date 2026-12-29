@@ -76,6 +76,7 @@ export interface CfLoginResult {
 }
 
 export interface IpcChannels {
+  'profiles:delete': { args: [id: string]; result: { ok: boolean; error?: string; profiles?: ProfileSummary[] } };
   'profiles:change': { args: [id?: string]; result: { ok: boolean; error?: string } };
   'profiles:listDetailed': { args: []; result: ProfileOverviewItem[] };
   'profiles:buildCombinedSub': { args: []; result: CombinedSubResult };
@@ -107,8 +108,9 @@ export interface IpcChannels {
   'cf:loginWithToken': { args: [apiToken: string]; result: CfLoginResult };
   'cf:tokenUrl': { args: []; result: string };
   'cf:reopenOAuth': { args: [useCleanBrowser?: boolean]; result: { ok: boolean; error?: string } };
+  'cf:reconnect': { args: [accept: boolean]; result: boolean };
   'cf:cancelLogin': { args: []; result: boolean };
-  'cf:deployBpb': { args: [gcoreDomain?: string]; result: { ok: boolean; error?: string; state: BuilderState } };
+  'cf:deployBpb': { args: [gcoreDomain?: string]; result: { ok: boolean; error?: string; cancelled?: boolean; state: BuilderState } };
   'cf:listAccounts': {
     args: [];
     result: { ok: boolean; accounts?: CloudflareAccountInfo[]; selectedAccountId?: string; error?: string };
@@ -141,7 +143,7 @@ export interface IpcChannels {
   'myvpn:diagnosePath': { args: []; result: DiagnosticStep[] };
   'myvpn:serviceNode': { args: [goal: ServiceGoal]; result: { ok: boolean; results?: ServiceNodeResult[]; error?: string } };
   'myvpn:diagnose': { args: []; result: { ok: boolean; latencyMs?: number; error?: string } };
-  'myvpn:verifyTransfer': { args: []; result: TransferCheckResult };
+  'myvpn:verifyTransfer': { args: [autoDisconnect?: boolean]; result: TransferCheckResult };
   'myvpn:selectNode': {
     args: [tag: string];
     result: { ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string };
@@ -190,6 +192,7 @@ export interface IpcEvents {
   'updates:available': UpdateInfo;
   'app:log': AppLogEvent;
   'proxy:status': ProxyStatus;
+  'cf:reconnectState': 'expired' | 'waiting' | 'wrongAccount' | 'failed' | 'closed';
   'cf:oauthUrl': string;
   'ui:promptConnectionMode': { source: 'tray' | 'hotkey' };
 }

@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import net from 'node:net';
-import { listProfilesDetailed, loadAllReadyProfiles } from '../store';
+import { deleteInactiveProfile, getActiveProfileId, listProfiles, listProfilesDetailed, loadAllReadyProfiles } from '../store';
 import type { MainContext, TypedIpcHandle } from '../services/context';
 
 export function registerProfilesIpc(handle: TypedIpcHandle, ctx: MainContext): void {
@@ -11,6 +11,35 @@ export function registerProfilesIpc(handle: TypedIpcHandle, ctx: MainContext): v
       return { ok: false, error: 'Недопустимый отправитель IPC.' };
     }
     return ctx.changeProfileInternal(id);
+  });
+
+  ipcMain.handle('profiles:delete', async (event, id: unknown) => {
+    try {
+      ctx.assertValidIpcSender(event);
+      if (typeof id !== 'string' || !id) throw new Error('Проверьте профиль.');
+      if (ctx.switching || ctx.pendingCalls || ctx.deploying || ctx.loginInProgress || ctx.gcoreSetupInProgress ||
+          ctx.cleanupPromise || ctx.cleanupDone || ctx.failoverInProgress || ctx.combinedActive) {
+        return { ok: false, error: ctx.cachedLocale === 'en'
+          ? 'Disconnect combined VPN and wait for pending operations.'
+          : 'Отключите общий VPN и дождитесь завершения текущих операций.' };
+      }
+      if (id === getActiveProfileId()) return await ctx.changeProfileInternal(undefined, false, id);
+      ctx.switching = true;
+      try {
+        const erased = await deleteInactiveProfile(id);
+        ctx.cachedProfiles = await listProfiles();
+        ctx.lastCombinedSubUrl = null;
+        ctx.syncTray();
+        return { ok: true, profiles: ctx.cachedProfiles, error: erased ? undefined :
+          (ctx.cachedLocale === 'en' ? 'Profile removed. Some local files are still in use.' : 'Профиль убран из списка. Часть локальных файлов занята.') };
+      } finally {
+        ctx.switching = false;
+      }
+    } catch {
+      return { ok: false, error: ctx.cachedLocale === 'en'
+        ? 'Could not delete the profile. Close the setup browser and retry.'
+        : 'Не удалось удалить профиль. Закройте браузер мастера и повторите попытку.' };
+    }
   });
 
   handle('profiles:listDetailed', async () => listProfilesDetailed());

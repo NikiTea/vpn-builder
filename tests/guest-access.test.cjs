@@ -109,7 +109,7 @@ function worker() {
     const headers = new Headers(suffix === 'ws' ? { upgrade: 'websocket' } : {});
     return route({ method: 'GET', headers, cf: { colo: 'AMS' } },
       { kv: { get: async key => key === 'vb-guest-key-' + id ? live : null, put: async (...args) => marks.push(args) } },
-      { waitUntil: () => {} }, url, url.hostname, [['192.0.2.1', 'NL']], 'chrome');
+      { waitUntil: () => {} }, url, url.hostname, [['192.0.2.1', 'DE 2'], ['192.0.2.2', 'NL'], ['192.0.2.3', 'UK']], 'chrome');
   };
   return {
     owner, guest, marks, request, tick: () => timer(), revoke: () => { live = null; },
@@ -126,6 +126,8 @@ test('guest subscriptions omit owner credentials and expired keys cannot downloa
   const f = worker();
   const sub = await f.request('sub');
   const links = Buffer.from(sub.body, 'base64').toString();
+  const lines = links.trim().split('\n');
+  assert.equal(lines.length, 1, 'guest subscription must contain strictly one profile');
   assert.ok(links.includes(f.guest.uuid) && !links.includes(f.owner) && !links.includes('warp://'));
   assert.ok(new URL(links).searchParams.get('path').endsWith('/ws'));
   f.guest.expiresAt = Date.now() - 1;

@@ -472,3 +472,149 @@ test('deploy.ts ensureAccountInfo honors state.cfAccountId via resolveCloudflare
     fx.cleanup();
   }
 });
+
+test('OAuth invalid_grant prompts only interactive requests, retries once and preserves the payload', async () => {
+  const calls = [];
+  const fx = createVaultFixture({ fetchImpl: async (url, init) => {
+    if (url.endsWith('/oauth2/token')) return {
+      status: 400, json: async () => ({ error: 'invalid_grant', error_description: 'sensitive detail' }),
+    };
+    calls.push({ method: init.method, token: init.headers.Authorization, body: init.body });
+    const ok = init.headers.Authorization === 'Bearer renewed';
+    return { status: ok ? 200 : 401, ok, json: async () => ({ success: ok, result: [] }) };
+  } });
+  try {
+    fx.oauthVault.saveOAuthTokens({ accessToken: 'expired', refreshToken: 'revoked' });
+    let requests = 0;
+    const reconnect = async () => { requests++; return 'renewed'; };
+    const explicit = await fx.cloudflare.cfRequest('api', '/test', { reconnect, useExplicitToken: true });
+    assert.equal(explicit.status, 401);
+    await assert.rejects(fx.cloudflare.listCloudflareAccounts(), err => !err.message.includes('sensitive detail'));
+    assert.equal(requests, 0);
+    calls.length = 0;
+    const res = await fx.cloudflare.cfRequest('', '/test', { reconnect, method: 'PUT', body: { id: 1 } });
+    assert.equal(res.status, 200);
+    assert.equal(requests, 1);
+    assert.deepEqual(calls.map(c => c.token), ['Bearer expired', 'Bearer renewed']);
+    assert.equal(calls[0].body, calls[1].body);
+    assert.equal(calls[1].method, 'PUT');
+    await assert.rejects(fx.cloudflare.cfRequest('', '/test', { reconnect: async () => { throw new Error('cancel'); } }), /cancel/);
+    assert.equal(calls.length, 3);
+  } finally { fx.cleanup(); }
+});
+
+test('interactive reconnect rejects a different account and can be cancelled or retried in place', async () => {
+  const handlers = {};
+  const stages = [];
+  let loginCount = 0;
+  let deployments = 0;
+  const ipc = loadTsModule('src/main/ipc/cloudflare.ts', { mocks: {
+    electron: {}, '../guestAccess': {}, '../bpbUpdate': {}, '../externalBrowser': {},
+    '../services/helpers': { redactLogMessage: s => s },
+    '../store': { getActiveProfileId: () => 'default', loadState: async () => ({ accId: 'original' }) },
+    '../deploy': { deployBpbPages: async (_port, _log, _domain, _options, reconnect) => {
+      deployments++;
+      assert.equal(await reconnect(), 'fresh');
+      return { mainDomain: 'example.org' };
+    } },
+    '../cloudflare': {
+      startWranglerOAuthLogin: async (_port, _open, _log, validate) => {
+        loginCount++;
+        await validate('fresh');
+        return 'fresh';
+      },
+      listCloudflareAccounts: async opts => {
+        assert.equal(opts.useExplicitToken, true);
+        return [{ id: loginCount === 1 ? 'other' : 'original' }];
+      },
+    },
+  } });
+  let cancel = false;
+  const ctx = {
+    mainWindow: { isDestroyed: () => false, webContents: { send(name, stage) {
+      assert.equal(name, 'cf:reconnectState');
+      stages.push(stage);
+      if (stage === 'expired' || stage === 'wrongAccount') handlers['cf:reconnect']({}, !cancel);
+    } } },
+    singbox: { bootstrap: { port: null }, personal: { isRunning: false } },
+    emitLog() {}, syncLogSecrets() {}, getDynamicSecretValues: () => [],
+  };
+  ipc.registerCloudflareIpc((name, fn) => { handlers[name] = fn; }, ctx);
+  assert.equal((await handlers['cf:deployBpb']({})).ok, true);
+  assert.deepEqual(stages, ['expired', 'waiting', 'wrongAccount', 'waiting', 'closed']);
+  assert.equal(deployments, 1);
+  assert.equal(ctx.loginInProgress, false);
+  assert.equal(ctx.deploying, false);
+  cancel = true;
+  assert.equal((await handlers['cf:deployBpb']({})).ok, false);
+  assert.deepEqual(stages.slice(-2), ['expired', 'closed']);
+  assert.equal(ctx.loginInProgress, false);
+  assert.equal(loginCount, 2);
+});
+
+test('profile drafts are reused, unfinished accounts remain visible and deletion isolates the selected files', async () => {
+  const dir = makeTempDir();
+  const store = loadTsModule('src/main/store.ts', { mocks: {
+    electron: { app: { getPath: () => dir }, safeStorage: createFakeSafeStorage() },
+    './cryptoBackup': loadTsModule('src/main/cryptoBackup.ts'),
+  } });
+  try {
+    await store.updateState({ accEmail: 'owner@example.org', mainDomain: 'a.pages.dev', gcoreDomain: 'a.gcorecdn.com' });
+    const draft = await store.createProfile();
+    assert.equal((await store.listProfiles()).length, 1);
+    assert.equal((await store.listProfilesDetailed()).length, 1);
+    await store.activateProfile('default');
+    assert.equal(await store.createProfile(), draft);
+    await store.updateState({ accId: 'incomplete', accEmail: 'guest@example.org' });
+    assert.equal((await store.listProfilesDetailed()).length, 2);
+    const another = await store.createProfile();
+    assert.notEqual(another, draft);
+    await store.updateState({ accId: 'another' });
+    await assert.rejects(store.deleteInactiveProfile('../escape'));
+    await assert.rejects(store.deleteInactiveProfile(another));
+    fs.writeFileSync(path.join(dir, 'shared.txt'), 'preserve');
+    fs.mkdirSync(path.join(dir, 'cf-auth'));
+    fs.writeFileSync(path.join(dir, 'cf-auth', 'oauth-vault.json'), 'test');
+    assert.equal(await store.deleteInactiveProfile('default'), true);
+    assert.equal(fs.existsSync(path.join(dir, 'cf-auth')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'state.json')), false);
+    assert.equal(fs.readFileSync(path.join(dir, 'shared.txt'), 'utf8'), 'preserve');
+    assert.equal((await store.listProfiles()).length, 2);
+    assert.equal(await store.deleteInactiveProfile(draft), true);
+    assert.equal(fs.existsSync(store.getUserDataDir(draft)), false);
+    assert.equal((await store.listProfiles()).length, 1);
+    assert.equal((await store.loadState()).accId, 'another');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('deleting the active VPN switches to a ready profile, then opens a clean wizard after the last removal', async () => {
+  const dir = makeTempDir();
+  const store = loadTsModule('src/main/store.ts', { mocks: {
+    electron: { app: { getPath: () => dir }, safeStorage: createFakeSafeStorage() },
+    './cryptoBackup': loadTsModule('src/main/cryptoBackup.ts'),
+  } });
+  const lifecycle = loadTsModule('src/main/services/vpnLifecycle.ts', { mocks: {
+    '../store': store, './helpers': {}, '../externalBrowser': { stopWizardBrowserProxy() {} },
+  } });
+  let stops = 0;
+  const ctx = {
+    failoverProfileTriedIds: new Set(), resetHandshakeErrors() {}, cancelReconnect() {}, stopNodeHealth() {},
+    trafficMonitor: { stop() {} }, clearBootstrapAutoStop() {}, sysProxy: { disable: async () => {} },
+    singbox: { stopAll: async () => { stops++; } }, killSwitch: { disable: async () => {} },
+    invalidateLogSecretsCache() {}, emitProxyStatus() {}, personalSessionEpoch: 0, bootstrapEpoch: 0,
+  };
+  try {
+    await store.updateState({ accId: 'original', mainDomain: 'app.pages.dev', gcoreDomain: 'app.gcorecdn.com' });
+    const extra = await store.createProfile();
+    await store.updateState({ accId: 'account' });
+    assert.equal((await lifecycle.changeProfileInternal(ctx, undefined, false, 'default')).ok, false);
+    assert.equal(stops, 0);
+    assert.equal((await lifecycle.changeProfileInternal(ctx, undefined, false, extra)).ok, true);
+    assert.equal(store.getActiveProfileId(), 'default');
+    assert.equal((await store.loadState()).accId, 'original');
+    assert.equal((await lifecycle.changeProfileInternal(ctx, undefined, false, 'default')).ok, true);
+    assert.equal((await store.listProfiles()).length, 0);
+    assert.equal((await store.loadState()).accId, undefined);
+    assert.equal(stops, 2);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

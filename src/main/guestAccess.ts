@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { GuestAction, GuestKey, GuestResult } from '../shared/guests';
-import { cfRequest, unwrapCf } from './cloudflare';
+import { cfRequest, type ReconnectCloudflare, unwrapCf } from './cloudflare';
 import { ensureAccountInfo } from './deploy';
 import { getActiveProfileId, loadState } from './store';
 import type { MainContext } from './services/context';
@@ -21,7 +21,7 @@ function valid(action: GuestAction): boolean {
     [10, 60, 1440, 10080, 43200].includes(action.minutes) && typeof action.activity === 'boolean';
 }
 
-export async function guestAccess(ctx: MainContext, profileId: string, action: GuestAction): Promise<GuestResult> {
+export async function guestAccess(ctx: MainContext, profileId: string, action: GuestAction, reconnect?: ReconnectCloudflare): Promise<GuestResult> {
   const en = ctx.cachedLocale === 'en';
   if (!valid(action) || profileId !== getActiveProfileId()) {
     return { ok: false, error: en ? 'Check the profile and guest details.' : 'Проверьте профиль и данные гостя.' };
@@ -37,10 +37,10 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
       return { ok: false, error: en ? 'Update the profile Worker first.' : 'Сначала обновите Worker профиля.' };
     }
     const bootstrapPort = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
-    const { token, accId } = await ensureAccountInfo(bootstrapPort, () => {}, undefined, state.accId);
+    const { token, accId } = await ensureAccountInfo(bootstrapPort, () => {}, undefined, state.accId, reconnect);
     if (accId !== state.accId || getActiveProfileId() !== profileId) throw new Error('Profile changed');
     const base = '/accounts/' + encodeURIComponent(accId) + '/storage/kv/namespaces/' + encodeURIComponent(state.kvNamespaceId);
-    const opts = { bootstrapPort, useExplicitToken: Boolean(state.cfApiToken?.trim()) };
+    const opts = { bootstrapPort, reconnect, useExplicitToken: Boolean(state.cfApiToken?.trim()) };
     const entries = new Map<string, Entry>();
     let cursor = '';
     do {
@@ -91,7 +91,8 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
     if (result?.successful_key_count !== 1 || result.unsuccessful_keys?.length) throw new Error('Write failed');
     const created = { id, ...metadata };
     return { ok: true, keys: [created, ...keys], created };
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'CloudflareLoginCancelled') return { ok: false, error: error.message };
     // KV error details can contain a bearer URL or key.
     return { ok: false, error: en
       ? 'Could not confirm the change. Check Cloudflare KV access and refresh the list.'

@@ -293,6 +293,64 @@ const PROBLEMS_RU: Record<string, VpnProblemDefinition> = {
     action: 'security',
     actionLabel: 'Открыть «Защита»',
   },
+  'gcore-websocket-disabled': {
+    id: 'gcore-websocket-disabled',
+    severity: 'err',
+    title: 'WebSockets отключены в Gcore или неверный путь воркера',
+    summary: 'Узел Gcore ответил обычной HTTP-страницей вместо WebSocket-туннеля (bad handshake / HTTP 400/404).',
+    description:
+      'Если в настройках ресурса Gcore CDN выключена опция WebSockets или неверно указан заголовок Host / Origin, сервер отклоняет апгрейд WebSocket для VLESS.',
+    fixes: [
+      'Откройте панель Gcore CDN → ваш ресурс → WebSockets и убедитесь, что переключатель включён (ON).',
+      'Проверьте Origin pull protocol = HTTPS и Change Host header = <ваш-проект>.pages.dev.',
+      'Если меняли секретный путь — повторно задеплойте воркер на Шаге 2 мастера.',
+    ],
+    action: 'profile-setup',
+    actionLabel: 'Проверить профиль',
+  },
+  'antivirus-singbox-blocked': {
+    id: 'antivirus-singbox-blocked',
+    severity: 'err',
+    title: 'Антивирус или Windows Defender заблокировал sing-box.exe',
+    summary: 'Система не позволила запустить встроенный движок VPN (файл удалён или заблокирован).',
+    description:
+      'Windows Defender и некоторые антивирусы иногда ложно срабатывают на sing-box.exe (инструмент маршрутизации трафика) и помещают его в карантин.',
+    fixes: [
+      'Откройте «Безопасность Windows → Защита от вирусов и угроз → Журнал защиты» и восстановите sing-box.exe из карантина.',
+      'Добавьте папку приложения в исключения антивируса.',
+      'Если файл уже удалён — переустановите приложение поверх текущей папки (настройки сохранятся).',
+    ],
+    action: 'open-logs',
+    actionLabel: 'Открыть логи',
+  },
+  'kill-switch-firewall-failed': {
+    id: 'kill-switch-firewall-failed',
+    severity: 'err',
+    title: 'Не удалось применить правила Kill Switch в фаерволе',
+    summary: 'Windows Firewall (netsh advfirewall) отклонил добавление правил блокировки утечек.',
+    description:
+      'Для системного Kill Switch требуются права администратора и работающая служба Брандмауэра Windows (или отсутствие стороннего фаервола, блокирующего netsh).',
+    fixes: [
+      'Нажмите «Исправить автоматически», чтобы временно отключить Kill Switch и подключить VPN.',
+      'Либо проверьте, что служба «Брандмауэр Защитника Windows» запущена и подтвердите запрос UAC.',
+    ],
+    action: 'security',
+    actionLabel: 'Настройки защиты',
+  },
+  'tun-adapter-failed': {
+    id: 'tun-adapter-failed',
+    severity: 'err',
+    title: 'Сбой виртуального адаптера TUN (wintun / vpnb-tun)',
+    summary: 'Не удалось создать или удержать сетевой интерфейс TUN в Windows.',
+    description:
+      'Драйвер Wintun может конфликтовать с другим VPN-клиентом, антивирусом или виртуальным коммутатором Windows.',
+    fixes: [
+      'Нажмите «Исправить автоматически», чтобы переключиться на надёжный режим «Системный прокси» (не требует драйвера TUN).',
+      'Если нужен именно TUN — закройте другие VPN-клиенты и проверьте, нет ли зависшего адаптера vpnb-tun в «Сетевых подключениях».',
+    ],
+    action: 'proxy-mode',
+    actionLabel: 'Выбрать прокси',
+  },
   'unknown-transfer-failed': {
     id: 'unknown-transfer-failed',
     severity: 'err',
@@ -540,6 +598,64 @@ const PROBLEMS_EN: Record<string, VpnProblemDefinition> = {
     action: 'security',
     actionLabel: 'Open Protection',
   },
+  'gcore-websocket-disabled': {
+    id: 'gcore-websocket-disabled',
+    severity: 'err',
+    title: 'WebSockets disabled in Gcore or invalid worker path',
+    summary: 'Gcore returned a plain HTTP response instead of upgrading to WebSocket (bad handshake / HTTP 400/404).',
+    description:
+      'When WebSockets is OFF in Gcore CDN or the Host header / Origin is misconfigured, the VLESS WebSocket upgrade is rejected.',
+    fixes: [
+      'In Gcore CDN → your resource → WebSockets, make sure WebSockets is turned ON.',
+      'Verify Origin pull protocol = HTTPS and Change Host header = <project>.pages.dev.',
+      'If you changed the secure path, redeploy the worker on Step 2.',
+    ],
+    action: 'profile-setup',
+    actionLabel: 'Check profile setup',
+  },
+  'antivirus-singbox-blocked': {
+    id: 'antivirus-singbox-blocked',
+    severity: 'err',
+    title: 'Antivirus or Windows Defender blocked sing-box.exe',
+    summary: 'The OS blocked or quarantined the built-in VPN core binary.',
+    description:
+      'Windows Defender or third-party antivirus software sometimes falsely flags sing-box.exe and blocks execution.',
+    fixes: [
+      'Restore sing-box.exe from Windows Security → Protection history.',
+      'Add the app folder to antivirus exclusions.',
+      'If the file was deleted, reinstall the app (your profiles are preserved).',
+    ],
+    action: 'open-logs',
+    actionLabel: 'Open logs',
+  },
+  'kill-switch-firewall-failed': {
+    id: 'kill-switch-firewall-failed',
+    severity: 'err',
+    title: 'Failed to apply Kill Switch firewall rules',
+    summary: 'Windows Firewall (netsh advfirewall) rejected Kill Switch rules.',
+    description:
+      'System Kill Switch requires administrator rights and an active Windows Defender Firewall service.',
+    fixes: [
+      'Click "Fix automatically" to disable Kill Switch and reconnect.',
+      'Or ensure Windows Defender Firewall service is running and approve UAC.',
+    ],
+    action: 'security',
+    actionLabel: 'Open Protection',
+  },
+  'tun-adapter-failed': {
+    id: 'tun-adapter-failed',
+    severity: 'err',
+    title: 'TUN virtual adapter failed (wintun / vpnb-tun)',
+    summary: 'Windows could not create or keep the TUN network interface active.',
+    description:
+      'The Wintun driver can conflict with other VPN clients, antivirus filters, or virtual network switches.',
+    fixes: [
+      'Click "Fix automatically" to switch to System Proxy mode (no TUN driver required).',
+      'Close other VPN clients if you specifically need TUN mode.',
+    ],
+    action: 'proxy-mode',
+    actionLabel: 'Choose proxy',
+  },
   'unknown-transfer-failed': {
     id: 'unknown-transfer-failed',
     severity: 'err',
@@ -570,6 +686,9 @@ export const AUTO_FIXABLE_PROBLEM_IDS = new Set<string>([
   'pinned-node-dead',
   'no-nodes-configured',
   'tun-permission-denied',
+  'tun-adapter-failed',
+  'kill-switch-firewall-failed',
+  'port-busy-conflict',
   'chain-proxy-failed',
   'unknown-transfer-failed',
 ]);
@@ -602,10 +721,19 @@ export function diagnoseVpnProblem(input: DiagnoseProblemInput): VpnProblemDefin
   }
 
   // Exact signature matching in priority order (most specific first)
+  if (/kill switch|advfirewall|netsh.*firewall|настройки фаервола/.test(clean)) {
+    return pick('kill-switch-firewall-failed');
+  }
   if (
     /администратор|administrator|elevation|uac|canceled by the user|отменена пользователем|1223|eperm/.test(clean)
   ) {
     return pick('tun-permission-denied');
+  }
+  if (/wintun|vpnb-tun|create tun|tun-процесс|tun-режим неожиданно|elevated helper/.test(clean)) {
+    return pick('tun-adapter-failed');
+  }
+  if (/contains a virus|antivirus|антивирус|defender|spawn.*(?:enoent|eacces)|sing-box.*(?:enoent|not found|не найден)/.test(clean)) {
+    return pick('antivirus-singbox-blocked');
   }
   if (/eaddrinuse|address already in use|only one usage of each socket address/.test(clean)) {
     return pick('port-busy-conflict');
@@ -625,7 +753,10 @@ export function diagnoseVpnProblem(input: DiagnoseProblemInput): VpnProblemDefin
   if (/unexpected http response status:\s*403|\b403\b|forbidden/.test(clean)) {
     return pick('gcore-waap-403');
   }
-  if (/unexpected http response status:\s*(?:502|503)|default vhost|\b(?:502|503)\b/.test(clean)) {
+  if (/websocket:\s*bad handshake|unexpected http response status:\s*(?:200|400|404|405)/.test(clean)) {
+    return pick('gcore-websocket-disabled');
+  }
+  if (/unexpected http response status:\s*(?:502|503|521|522|523|525|526)|default vhost|\b(?:502|503|521|522|523|525|526)\b/.test(clean)) {
     return pick('gcore-vhost-502-503');
   }
   if (/invalid user|unauthorized|\b401\b/.test(clean)) {

@@ -1,4 +1,5 @@
 import { app, shell } from 'electron';
+import type { IpcEvents } from '../../shared/ipc';
 import { guestAccess } from '../guestAccess';
 import { upgradeBpbWorker } from '../bpbUpdate';
 import {
@@ -21,7 +22,110 @@ import type { MainContext, TypedIpcHandle } from '../services/context';
 import { redactLogMessage } from '../services/helpers';
 
 export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext): void {
-  handle('guests:manage', (_event, profileId, action) => guestAccess(ctx, profileId, action));
+  function openOAuth(port: number | null, useSystemDefault: boolean, validate?: (token: string) => Promise<void>) {
+    ctx.lastOAuthUrl = null;
+    ctx.emitLog('cf', 'Запуск Cloudflare OAuth — откроется браузер, нажмите «Allow»...', 'info');
+    return startWranglerOAuthLogin(
+      port,
+      (oauthUrl) => {
+        ctx.lastOAuthUrl = oauthUrl;
+        if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
+          ctx.mainWindow.webContents.send('cf:oauthUrl', oauthUrl);
+        }
+        if (useSystemDefault) {
+          ctx.emitLog('cf', 'Открываем OAuth в вашем основном браузере...', 'info');
+          void shell.openExternal(oauthUrl).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            ctx.emitLog('browser', `Не удалось открыть OAuth-ссылку: ${msg}`, 'error');
+            if (validate && ctx.lastOAuthUrl === oauthUrl) cancelWranglerLogin();
+          });
+        } else {
+          ctx.emitLog('cf', 'Открываем OAuth в изолированном браузере...', 'info');
+          void openInWizardBrowser(oauthUrl, port, (msg, lvl = 'info') => ctx.emitLog('browser', msg, lvl))
+            .then(result => {
+              if (!result.ok && validate && ctx.lastOAuthUrl === oauthUrl) cancelWranglerLogin();
+            }).catch(() => {
+              if (ctx.lastOAuthUrl === oauthUrl) cancelWranglerLogin();
+            });
+        }
+      },
+      (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl),
+      validate
+    );
+  }
+
+  // Only an interactive operation can request sign-in. Background account checks stay silent.
+  let answer: ((accept: boolean) => void) | undefined;
+  let cancelled = false;
+  let reconnecting = false;
+  handle('cf:reconnect', (_event, accept) => {
+    if (typeof accept !== 'boolean') return false;
+    if (answer) answer(accept);
+    else if (!accept && reconnecting) {
+      cancelled = true;
+      cancelWranglerLogin();
+    } else return false;
+    return true;
+  });
+
+  async function reconnect(): Promise<string> {
+    const win = ctx.mainWindow;
+    if (!win || win.isDestroyed() || ctx.loginInProgress || ctx.switching || ctx.cleanupPromise || ctx.cleanupDone) {
+      throw new Error('Вход в Cloudflare недоступен.');
+    }
+    const profileId = getActiveProfileId();
+    const send = (stage: IpcEvents['cf:reconnectState']) => {
+      if (!win.isDestroyed()) win.webContents.send('cf:reconnectState', stage);
+    };
+    ctx.loginInProgress = true;
+    cancelled = false;
+    reconnecting = true;
+    try {
+      const current = await loadState();
+      const expected = current.accId || current.cfAccountId;
+      const port = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning && !ctx.tunActive ? ctx.singbox.personal.port : null);
+      let stage: IpcEvents['cf:reconnectState'] = 'expired';
+      while (!cancelled && !win.isDestroyed() && !ctx.cleanupPromise && profileId === getActiveProfileId()) {
+        const accepted = await new Promise<boolean>(resolve => {
+          const timer = setTimeout(() => answer?.(false), 180_000);
+          answer = value => {
+            clearTimeout(timer);
+            answer = undefined;
+            resolve(value);
+          };
+          send(stage);
+        });
+        if (!accepted || win.isDestroyed() || ctx.cleanupPromise || profileId !== getActiveProfileId()) break;
+        send('waiting');
+        stage = 'failed';
+        try {
+          return await openOAuth(port, profileId === 'default', async token => {
+            const accounts = await listCloudflareAccounts({ token, useExplicitToken: true, bootstrapPort: port });
+            if (expected && !accounts.some(account => account.id === expected)) {
+              stage = 'wrongAccount';
+              throw new Error('Другой аккаунт Cloudflare.');
+            }
+            if (!accounts.length || cancelled || win.isDestroyed() || ctx.cleanupPromise || profileId !== getActiveProfileId()) {
+              throw new Error('Вход в Cloudflare прерван.');
+            }
+          });
+        } catch {
+          ctx.lastOAuthUrl = null;
+        }
+      }
+      const error = new Error(ctx.cachedLocale === 'en' ? 'Cloudflare sign-in cancelled.' : 'Вход в Cloudflare отменён.');
+      error.name = 'CloudflareLoginCancelled';
+      throw error;
+    } finally {
+      answer = undefined;
+      reconnecting = false;
+      ctx.lastOAuthUrl = null;
+      ctx.loginInProgress = false;
+      send('closed');
+    }
+  }
+
+  handle('guests:manage', (_event, profileId, action) => guestAccess(ctx, profileId, action, reconnect));
 
   handle('subscription:reissue', async (_event, target, profileId) => {
     if ((target !== 'personal' && target !== 'combined') || profileId !== getActiveProfileId()) {
@@ -35,11 +139,12 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
       const port = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
       const combinedProfiles = target === 'combined' ? (await loadAllReadyProfiles()).map(p => p.state) : undefined;
       const state = await deployBpbPages(port, (message, level) => ctx.emitLog('cf', message, level),
-        undefined, { combinedProfiles });
+        undefined, { combinedProfiles }, reconnect);
       ctx.syncLogSecrets(state);
       ctx.lastCombinedSubUrl = combinedProfiles ? `https://${state.gcoreDomain}/${state.securePath}/combined` : null;
       return { ok: true, state, combinedUrl: ctx.lastCombinedSubUrl ?? undefined };
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.name === 'CloudflareLoginCancelled') return { ok: false, error: error.message };
       // Provider errors can contain the new path, which is not yet in the redactor.
       return { ok: false, error: ctx.cachedLocale === 'en'
         ? 'Could not confirm the new link. Check Cloudflare access and retry before sharing a link.'
@@ -60,11 +165,11 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
         validateGeneratedSubscription(profile.state);
       }
       const port = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
-      await deployBpbPages(port, (message, level) => ctx.emitLog('cf', message, level));
+      await deployBpbPages(port, (message, level) => ctx.emitLog('cf', message, level), undefined, undefined, reconnect);
       const url = await publishCombinedSubscription(
         profiles.map((profile) => profile.state),
         port,
-        (message, level) => ctx.emitLog('cf', message, level)
+        (message, level) => ctx.emitLog('cf', message, level), reconnect
       );
       ctx.lastCombinedSubUrl = url;
       return { ok: true, url };
@@ -154,28 +259,7 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
           port = null;
         }
       }
-      ctx.lastOAuthUrl = null;
-      ctx.emitLog('cf', 'Запуск Cloudflare OAuth — откроется браузер, нажмите «Allow»...', 'info');
-      await startWranglerOAuthLogin(
-        port,
-        (oauthUrl) => {
-          ctx.lastOAuthUrl = oauthUrl;
-          if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
-            ctx.mainWindow.webContents.send('cf:oauthUrl', oauthUrl);
-          }
-          if (useSystemDefault) {
-            ctx.emitLog('cf', 'Открываем OAuth в вашем основном браузере...', 'info');
-            void shell.openExternal(oauthUrl).catch((err) => {
-              const msg = err instanceof Error ? err.message : String(err);
-              ctx.emitLog('browser', `Не удалось открыть OAuth-ссылку: ${msg}`, 'error');
-            });
-          } else {
-            ctx.emitLog('cf', 'Открываем OAuth в изолированном браузере...', 'info');
-            void openInWizardBrowser(oauthUrl, port, (msg, lvl = 'info') => ctx.emitLog('browser', msg, lvl));
-          }
-        },
-        (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl)
-      );
+      await openOAuth(port, useSystemDefault);
       ctx.lastOAuthUrl = null;
       const info = await ensureAccountInfo(port, (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl));
       ctx.emitLog('cf', `Успешный вход Cloudflare: ${info.accEmail}`, 'info');
@@ -207,13 +291,16 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
       const state = await deployBpbPages(
         ctx.singbox.bootstrap.port,
         (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl),
-        gcoreDomain
+        gcoreDomain, undefined, reconnect
       );
       ctx.syncLogSecrets(state);
       return { ok: true, state };
     } catch (err) {
       const rawError = err instanceof Error ? err.message : String(err);
       const error = redactLogMessage(rawError, ctx.getDynamicSecretValues());
+      if (err instanceof Error && err.name === 'CloudflareLoginCancelled') {
+        return { ok: false, cancelled: true, error, state: await loadState() };
+      }
       ctx.emitLog('cf', `Ошибка деплоя BPB: ${error}`, 'error');
       return { ok: false, error, state: await loadState() };
     } finally {
@@ -245,6 +332,7 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
 
   handle('cf:selectAccount', async (_e, rawAccountId: unknown) => {
     if (ctx.cleanupPromise || ctx.cleanupDone) return { ok: false, error: 'Приложение завершает работу.' };
+    if (ctx.deploying || ctx.loginInProgress) return { ok: false, error: 'Дождитесь завершения операции.' };
     if (typeof rawAccountId !== 'string' || !rawAccountId.trim()) {
       return { ok: false, error: 'Некорректный идентификатор аккаунта Cloudflare.' };
     }
@@ -257,6 +345,7 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
           : null;
       const accounts = await listCloudflareAccounts({
         token: state.cfApiToken,
+        reconnect,
         bootstrapPort: port,
         useExplicitToken: Boolean(state.cfApiToken),
       });
@@ -284,7 +373,7 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
         userDataDir: app.getPath('userData'),
         deployFn: async () => {
           const updated = await deployBpbPages(ctx.singbox.bootstrap.port, (msg, lvl = 'info') =>
-            ctx.emitLog('cf', msg, lvl)
+            ctx.emitLog('cf', msg, lvl), undefined, undefined, reconnect
           );
           ctx.syncLogSecrets(updated);
         },

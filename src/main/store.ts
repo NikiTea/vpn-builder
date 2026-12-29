@@ -111,6 +111,17 @@ export function getUserDataDir(id = getActiveProfileId()): string {
 }
 export function getCfAuthDir(): string { return path.join(getUserDataDir(), 'cf-auth'); }
 export function getStatePath(id = getActiveProfileId()): string { return path.join(getUserDataDir(id), 'state.json'); }
+// The wizard needs an isolated workspace before sign-in. Generated secrets and
+// default nodes alone do not turn that workspace into a saved VPN.
+function isEmptyDraft(id: string, state: Partial<BuilderState> | null): boolean {
+  if (!state) return !fs.existsSync(getStatePath(id));
+  const auth = path.join(getUserDataDir(id), 'cf-auth');
+  return !state.customDomain && !state.zoneId && !state.accEmail && !state.accId && !state.cfAccountId && !state.cfApiToken &&
+    !state.mainDomain && !state.gcoreDomain && !state.pendingGcoreDomain && !state.kvNamespaceId &&
+    !fs.existsSync(path.join(auth, 'oauth-vault.json')) &&
+    !fs.existsSync(path.join(auth, '.wrangler', 'config', 'default.toml'));
+}
+
 export async function listProfiles(): Promise<ProfileSummary[]> {
   const index = readProfileIndex();
   const out: ProfileSummary[] = [];
@@ -119,9 +130,10 @@ export async function listProfiles(): Promise<ProfileSummary[]> {
     try {
       const decoded = await decodeState(readDiskState(getStatePath(id)));
       const state = decoded.data as Partial<BuilderState> | null;
+      if (isEmptyDraft(id, state)) continue;
       out.push({
         id,
-        label: state?.accEmail || `VPN ${i + 1}`,
+        label: state?.accEmail || `VPN ${out.length + 1}`,
         projectName: state?.projectName,
         ready: Boolean(state?.mainDomain && state?.gcoreDomain && !state?.pendingGcoreDomain),
       });
@@ -140,6 +152,7 @@ export async function listProfilesDetailed(): Promise<ProfileOverviewItem[]> {
     try {
       const decoded = await decodeState(readDiskState(getStatePath(id)));
       const raw = decoded.data as Partial<BuilderState> | null;
+      if (isEmptyDraft(id, raw)) continue;
       const gcoreDomain = typeof raw?.gcoreDomain === 'string' ? raw.gcoreDomain.trim() : '';
       const securePath = typeof raw?.securePath === 'string' ? raw.securePath.trim() : '';
       const mainDomain = typeof raw?.mainDomain === 'string' ? raw.mainDomain.trim() : '';
@@ -147,7 +160,7 @@ export async function listProfilesDetailed(): Promise<ProfileOverviewItem[]> {
       const ready = Boolean(mainDomain && gcoreDomain && securePath && !raw?.pendingGcoreDomain && nodesCount > 0);
       out.push({
         id,
-        label: raw?.accEmail || `VPN ${i + 1}`,
+        label: raw?.accEmail || `VPN ${out.length + 1}`,
         accEmail: raw?.accEmail,
         projectName: raw?.projectName,
         gcoreDomain: gcoreDomain || undefined,
@@ -211,10 +224,61 @@ export async function activateProfile(id: string): Promise<void> {
 export async function createProfile(): Promise<string> {
   const index = readProfileIndex();
   await loadState(); // Preserve / migrate the original profile before switching.
+  for (const draftId of index.ids) {
+    if (draftId === index.activeId || draftId === LEGACY_PROFILE || !fs.existsSync(getStatePath(draftId))) continue;
+    try {
+      const { data } = await decodeState(readDiskState(getStatePath(draftId)));
+      if (!data || !isEmptyDraft(draftId, data as Partial<BuilderState>)) continue;
+      await activateProfile(draftId);
+      return draftId;
+    } catch {
+      // Never reuse an unreadable workspace.
+    }
+  }
   const id = crypto.randomUUID();
   await saveState(createInitialState(), id);
   writeProfileIndex({ activeId: id, ids: [...index.ids, id] });
   return id;
+}
+
+export async function deleteInactiveProfile(id: string): Promise<boolean> {
+  if (!validProfileId(id)) throw new Error('Недопустимый профиль.');
+  return serializeStore(id, async () => {
+    const index = readProfileIndex();
+    if (index.activeId === id || !index.ids.includes(id)) throw new Error('Проверьте выбранный профиль.');
+    const root = app.getPath('userData');
+    const dir = getUserDataDir(id);
+    // The original profile shares its directory with Electron and all other profiles.
+    const sources = id === LEGACY_PROFILE
+      ? ['state.json', 'cf-auth', 'clean-browser-profile'].map(name => path.join(root, name))
+      : [dir];
+    if (id !== LEGACY_PROFILE && fs.lstatSync(path.dirname(dir)).isSymbolicLink()) {
+      throw new Error('Недопустимый каталог профилей.');
+    }
+    const staging = fs.mkdtempSync(path.join(root, '.delete-profile-'));
+    const moved: Array<[string, string]> = [];
+    try {
+      for (const source of sources) {
+        if (!fs.existsSync(source)) continue;
+        const destination = path.join(staging, path.basename(source));
+        fs.renameSync(source, destination);
+        moved.push([source, destination]);
+      }
+      // Keep the legacy slot reserved so older app versions can read the index.
+      if (id !== LEGACY_PROFILE) writeProfileIndex({ ...index, ids: index.ids.filter(key => key !== id) });
+    } catch (error) {
+      for (const [source, destination] of moved.reverse()) fs.renameSync(destination, source);
+      fs.rmdirSync(staging);
+      throw error;
+    }
+    // The index is committed. Never switch back to a partially erased profile.
+    try {
+      await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 });
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function createInitialState(): BuilderState {

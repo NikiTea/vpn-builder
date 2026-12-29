@@ -350,6 +350,26 @@ export async function probeVpnNode(
   return result.status === 204 ? result.elapsedMs : null;
 }
 
+const NODE_PAYLOAD_CHECK_BYTES = 32 * 1024; // 32 KB: catches 16 KB ISP DPI stalls
+
+export async function probeVpnNodePayload(
+  port: number, tag: string, password: string, signal: AbortSignal
+): Promise<boolean> {
+  try {
+    const result = await requestHttps({
+      url: `https://speed.cloudflare.com/__down?bytes=${NODE_PAYLOAD_CHECK_BYTES}`,
+      proxyPort: port,
+      signal,
+      timeoutMs: 3500,
+      maxBodyBytes: 0,
+      proxyAuthorization: 'Basic ' + Buffer.from(tag + ':' + password).toString('base64'),
+    });
+    return result.status >= 200 && result.status < 300 && result.bytesRead >= NODE_PAYLOAD_CHECK_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 export async function runLeakTest(options: {
   proxyPort: number | null;
   state: BuilderState;

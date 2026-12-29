@@ -10,6 +10,7 @@ import {
   resolveCloudflareAccount,
   unwrapCf,
   type CfLogFn,
+  type ReconnectCloudflare,
 } from './cloudflare';
 import { guestWorkerSource } from './guestWorker';
 import { loadState, updateState } from './store';
@@ -46,14 +47,14 @@ export function validateGeneratedSubscription(state: BuilderState): string[] {
 }
 
 export async function publishCombinedSubscription(
-  profiles: BuilderState[], bootstrapPort: number | null, onLog: CfLogFn,
+  profiles: BuilderState[], bootstrapPort: number | null, onLog: CfLogFn, reconnect?: ReconnectCloudflare,
 ): Promise<string> {
-  const { accId, token } = await ensureAccountInfo(bootstrapPort, onLog);
-  return writeCombinedSubscription(await loadState(), profiles, accId, token, bootstrapPort);
+  const { accId, token } = await ensureAccountInfo(bootstrapPort, onLog, undefined, undefined, reconnect);
+  return writeCombinedSubscription(await loadState(), profiles, accId, token, bootstrapPort, reconnect);
 }
 
 async function writeCombinedSubscription(
-  state: BuilderState, profiles: BuilderState[], accId: string, token: string, bootstrapPort: number | null,
+  state: BuilderState, profiles: BuilderState[], accId: string, token: string, bootstrapPort: number | null, reconnect?: ReconnectCloudflare,
 ): Promise<string> {
   const links = profiles.flatMap(validateGeneratedSubscription);
   if (!links.length || links.length > 1000) throw new Error('Общая подписка должна содержать от 1 до 1000 узлов.');
@@ -61,7 +62,7 @@ async function writeCombinedSubscription(
   const response = await cfRequest(token, '/accounts/' + encodeURIComponent(accId) + '/storage/kv/namespaces/' +
     encodeURIComponent(state.kvNamespaceId) + '/values/' + encodeURIComponent('builder-combined-' + state.securePath), {
     method: 'PUT', body: { links, title: state.subscriptionTitle || state.projectName },
-    bootstrapPort, useExplicitToken: Boolean(state.cfApiToken?.trim()),
+    bootstrapPort, reconnect, useExplicitToken: Boolean(state.cfApiToken?.trim()),
   });
   unwrapCf(response, 'Публикация общей подписки');
   return 'https://' + normalizeGcoreDomain(state.gcoreDomain) + '/' + state.securePath + '/combined';
@@ -144,12 +145,23 @@ export async function ensureAccountInfo(
   bootstrapPort: number | null,
   onLog: CfLogFn,
   explicitApiToken?: string,
-  expectedAccountId?: string
+  expectedAccountId?: string,
+  reconnect?: ReconnectCloudflare
 ): Promise<{ accId: string; accEmail: string; token: string }> {
   const state = await loadState();
   const apiToken = (explicitApiToken ?? state.cfApiToken)?.trim() || '';
   const useExplicitToken = Boolean(apiToken);
-  const token = useExplicitToken ? apiToken : readOAuthToken();
+  let token = apiToken;
+  if (!useExplicitToken) {
+    try {
+      token = readOAuthToken();
+    } catch (error) {
+      // A restored profile may have its account metadata but no local OAuth session.
+      if (!reconnect || !(state.accId || state.cfAccountId) ||
+          !/ещё не авторизовались|токен cloudflare не найден/i.test(String(error))) throw error;
+      token = await reconnect();
+    }
+  }
 
   const preferredAccountId = state.cfAccountId?.trim() || '';
   let accounts: Array<{ id: string; name: string }>;
@@ -161,15 +173,17 @@ export async function ensureAccountInfo(
         token,
         preferredAccountId: preferredAccountId || undefined,
         bootstrapPort,
+        reconnect,
         useExplicitToken,
       });
       accounts = resolved.accounts;
       selectedAccount = resolved.account;
     } catch (err) {
-      if (!preferredAccountId) throw err;
+      if (!preferredAccountId || (err as Error | null)?.name !== 'CloudflareAccountMissing') throw err;
       const fallback = await resolveCloudflareAccount({
         token,
         bootstrapPort,
+        reconnect,
         useExplicitToken,
       });
       accounts = fallback.accounts;
@@ -183,7 +197,7 @@ export async function ensureAccountInfo(
     const accountsResp = await cfRequest<Array<{ id: string; name: string }>>(
       token,
       '/accounts',
-      { bootstrapPort, useExplicitToken }
+      { bootstrapPort, reconnect, useExplicitToken }
     );
     accounts = unwrapCf(accountsResp, 'GET /accounts');
     if (!Array.isArray(accounts) || accounts.length === 0) {
@@ -215,7 +229,7 @@ export async function ensureAccountInfo(
   }
 
   let accEmail = state.accEmail || '';
-  const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort, useExplicitToken });
+  const userResp = await cfRequest<{ email?: string }>(token, '/user', { bootstrapPort, reconnect, useExplicitToken });
   if (userResp.ok && userResp.data?.success && userResp.data.result?.email) {
     accEmail = String(userResp.data.result.email).toLowerCase();
   } else {
@@ -234,7 +248,8 @@ export async function deployBpbPages(
   bootstrapPort: number | null,
   onLog: CfLogFn,
   gcoreDomain?: string,
-  reissue?: { combinedProfiles?: BuilderState[] }
+  reissue?: { combinedProfiles?: BuilderState[] },
+  reconnect?: ReconnectCloudflare
 ): Promise<BuilderState> {
   const rawWorkerPath = getRawWorkerPath();
   if (!fs.existsSync(rawWorkerPath)) {
@@ -250,7 +265,7 @@ export async function deployBpbPages(
   }
   validateGeneratedSubscription({ ...draft, gcoreDomain: gcoreDomain || draft.gcoreDomain });
   const { accId, accEmail, token } = await ensureAccountInfo(
-    bootstrapPort, onLog, undefined, reissue ? draft.accId || draft.cfAccountId : undefined
+    bootstrapPort, onLog, undefined, reissue ? draft.accId || draft.cfAccountId : undefined, reconnect
   );
   const persisted = await loadState();
   // Only rotate the subscription path. Existing VPN and Telegram credentials stay intact.
@@ -272,7 +287,7 @@ export async function deployBpbPages(
     const kvListResp = await cfRequest<Array<{ id: string; title: string }>>(
       token,
       `/accounts/${encodedAccId}/storage/kv/namespaces?per_page=${KV_PAGE_SIZE}&page=${page}`,
-      { bootstrapPort, useExplicitToken }
+      { bootstrapPort, reconnect, useExplicitToken }
     );
     const pageItems = unwrapCf(kvListResp, 'List KV namespaces');
     if (!Array.isArray(pageItems)) {
@@ -302,6 +317,7 @@ export async function deployBpbPages(
       {
         method: 'POST',
         bootstrapPort,
+        reconnect,
         useExplicitToken,
         body: { title: kvTitle },
       }
@@ -331,7 +347,7 @@ export async function deployBpbPages(
   const getProjResp = await cfRequest<{ subdomain?: string }>(
     token,
     `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}`,
-    { bootstrapPort, useExplicitToken }
+    { bootstrapPort, reconnect, useExplicitToken }
   );
   let project: { subdomain?: string };
   if (reissue) {
@@ -347,6 +363,7 @@ export async function deployBpbPages(
       {
         method: 'POST',
         bootstrapPort,
+        reconnect,
         useExplicitToken,
         body: {
           name: state.projectName,
@@ -364,6 +381,7 @@ export async function deployBpbPages(
       {
         method: 'PATCH',
         bootstrapPort,
+        reconnect,
         useExplicitToken,
         body: { deployment_configs: deploymentConfigs },
       }
@@ -405,6 +423,10 @@ export async function deployBpbPages(
     })
     .filter(([addr]) => addr.length > 0);
   const nodesJson = safeJsonForScript(normalizedNodes);
+  const selectedMatch = /^node-(\d+)$/.exec(state.selectedNodeTag || '');
+  const preferredIdx = selectedMatch ? Number(selectedMatch[1]) - 1 : 0;
+  const guestNode = normalizedNodes[preferredIdx] ?? normalizedNodes[0];
+  const guestNodesJson = safeJsonForScript(guestNode ? [guestNode] : []);
 
   const gcoreWrapper = `
 ${guestWorkerSource}
@@ -416,7 +438,7 @@ const __gcoreSubWrapper = {
     const uuid = EMBEDED_SETTINGS.vlUUID;
     const nodes = ${nodesJson};
     if (url.pathname.startsWith("/guest/")) {
-      return __guestRequest(request, env, ctx, url, host, nodes, "${utlsFingerprint}");
+      return __guestRequest(request, env, ctx, url, host, ${guestNodesJson}, "${utlsFingerprint}");
     }
     if (url.pathname === base + "/combined") {
       let saved;
@@ -529,7 +551,7 @@ export { __gcoreSubWrapper as default };
 
   if (reissue?.combinedProfiles) {
     // Stage the new KV record before switching the public route.
-    await writeCombinedSubscription({ ...state, kvNamespaceId: kvNs.id }, reissue.combinedProfiles, accId, token, bootstrapPort);
+    await writeCombinedSubscription({ ...state, kvNamespaceId: kvNs.id }, reissue.combinedProfiles, accId, token, bootstrapPort, reconnect);
   }
 
   const deployResp = await cfRequest<{
@@ -545,6 +567,7 @@ export { __gcoreSubWrapper as default };
       contentType,
       timeoutMs: 60_000,
       bootstrapPort,
+      reconnect,
       useExplicitToken,
     }
   );
@@ -561,7 +584,7 @@ export { __gcoreSubWrapper as default };
       }>(
         token,
         `/accounts/${encodedAccId}/pages/projects/${encodedProjectName}/deployments/${encodedDeploymentId}`,
-        { bootstrapPort, useExplicitToken }
+        { bootstrapPort, reconnect, useExplicitToken }
       );
       if (!statusResp.ok || !statusResp.data?.success) continue;
       const stage = statusResp.data.result?.latest_stage;

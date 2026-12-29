@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
 import type { ProfileOverviewItem } from '../../shared/types';
 import { useI18n } from './lib/i18nContext';
 import { MOTION_TAB } from './lib/motionTokens';
@@ -12,6 +13,7 @@ export interface AllVpnTabProps {
   onSelectProfile: (id: string) => void;
   onEditProfile: (id: string, isActive: boolean) => void;
   onAddProfile: () => void;
+  onDeleteProfile: (profile: ProfileOverviewItem) => Promise<void>;
 }
 
 export function AllVpnTab({
@@ -22,8 +24,11 @@ export function AllVpnTab({
   onSelectProfile,
   onEditProfile,
   onAddProfile,
+  onDeleteProfile,
 }: AllVpnTabProps) {
   const { tr } = useI18n();
+  const confirm = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState<ProfileOverviewItem>();
 
   return (
     <motion.div
@@ -76,14 +81,14 @@ export function AllVpnTab({
               </div>
 
               <div className="row-wrap profile-row-actions">
-                <button
+                {p.ready && <button
                   type="button"
                   className="ds-btn ds-btn-ghost sm"
                   disabled={busy}
                   onClick={() => onEditProfile(p.id, p.active)}
                 >
                   {tr.profilesEditSetupBtn}
-                </button>
+                </button>}
                 {p.ready ? (
                   <button
                     type="button"
@@ -103,11 +108,35 @@ export function AllVpnTab({
                     {tr.profilesContinueSetupBtn}
                   </button>
                 )}
+                <button type="button" className="ds-btn ds-btn-ghost sm profile-delete"
+                  aria-label={`${tr.deleteProfile} ${p.label}`} title={tr.deleteProfile}
+                  disabled={busy || loading}
+                  onClick={() => {
+                    setSelected(p);
+                    confirm.current?.showModal();
+                  }}>
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
               </div>
             </div>
           ))}
         </div>
       </section>
+      <dialog ref={confirm} className="confirm-modal" aria-labelledby="delete-profile-title"
+        aria-describedby="delete-profile-desc" onClose={() => setSelected(undefined)}>
+        <div className="card modal-card">
+          <h2 id="delete-profile-title">{tr.deleteProfile}?</h2>
+          <strong className="profile-confirm-name">{selected?.label}</strong>
+          <p id="delete-profile-desc">{selected?.active && `${tr.deleteActiveHint} `}{tr.deleteProfileHint}</p>
+          <div className="row-wrap modal-actions">
+            <button type="button" onClick={() => confirm.current?.close()}>{tr.secCancelBtn}</button>
+            <button type="button" className="danger" disabled={busy || !selected} onClick={() => {
+              confirm.current?.close();
+              if (selected) void onDeleteProfile(selected);
+            }}>{tr.deleteProfile}</button>
+          </div>
+        </div>
+      </dialog>
     </motion.div>
   );
 }

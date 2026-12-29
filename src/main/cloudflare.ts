@@ -162,6 +162,10 @@ function constantTimeEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export type ReconnectCloudflare = () => Promise<string>;
+
+class OAuthExpired extends Error {}
+
 interface OAuthTokenResponse {
   access_token?: string;
   refresh_token?: string;
@@ -209,6 +213,10 @@ async function postOAuthTokenForm(
   }
 
   if (!parsed || status < 200 || status >= 300 || !parsed.access_token) {
+    if (params.get('grant_type') === 'refresh_token' && (status === 401 || parsed?.error === 'invalid_grant' ||
+      parsed?.error === 'invalid_token' || (status === 400 && /refresh token/i.test(parsed?.error_description ?? '')))) {
+      throw new OAuthExpired('Сессия Cloudflare истекла (invalid_grant).');
+    }
     const detail = parsed?.error_description || parsed?.error || `HTTP ${status}`;
     throw new Error(`Ошибка Cloudflare OAuth token endpoint: ${detail}`);
   }
@@ -227,7 +235,12 @@ export async function refreshOAuthToken(
   refreshInFlight = (async () => {
     try {
       const currentToml = readOAuthToml();
-      const refreshToken = extractRefreshTokenFromToml(currentToml);
+      let refreshToken: string;
+      try {
+        refreshToken = extractRefreshTokenFromToml(currentToml);
+      } catch {
+        throw new OAuthExpired('Сессия Cloudflare истекла.');
+      }
       onLog?.('Обновляем истёкший токен Cloudflare OAuth...', 'info');
       const tokenData = await postOAuthTokenForm(
         new URLSearchParams({
@@ -244,14 +257,10 @@ export async function refreshOAuthToken(
       });
       return tokenData.access_token!;
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Токен Cloudflare истёк и не удалось обновить автоматически. Вернитесь на Шаг 1 и нажмите «Переподключить Cloudflare (OAuth)». (${detail})`
-      );
-    } finally {
-      refreshInFlight = null;
+      if (err instanceof OAuthExpired) throw err;
+      throw new Error('Не удалось обновить сессию Cloudflare. Проверьте соединение и повторите попытку.');
     }
-  })();
+  })().finally(() => { refreshInFlight = null; });
   return refreshInFlight;
 }
 
@@ -286,7 +295,8 @@ export const cancelCloudflareLogin = cancelWranglerLogin;
 export function startWranglerOAuthLogin(
   bootstrapPort: number | null,
   onAuthUrl: (url: string) => void,
-  onLog: CfLogFn
+  onLog: CfLogFn,
+  validate?: (token: string) => Promise<void>
 ): Promise<string> {
   cancelWranglerLogin();
   return new Promise((resolve, reject) => {
@@ -401,7 +411,10 @@ export function startWranglerOAuthLogin(
         }),
         bootstrapPort
       )
-        .then((tokenData) => {
+        .then(async (tokenData) => {
+          if (settled) return;
+          if (validate) await validate(tokenData.access_token!);
+          if (settled) return;
           saveOAuthTokens({
             accessToken: tokenData.access_token!,
             refreshToken: tokenData.refresh_token,
@@ -651,6 +664,7 @@ interface CfRequestOptions {
   timeoutMs?: number;
   bootstrapPort?: number | null;
   useExplicitToken?: boolean;
+  reconnect?: ReconnectCloudflare;
 }
 
 async function sendCfRequestOnce<T = unknown>(
@@ -723,7 +737,13 @@ export async function cfRequest<T = unknown>(
   }
 
   // OAuth access_token expires after ~1 hour: auto-refresh via refresh_token and retry once
-  const freshToken = await refreshOAuthToken(opts.bootstrapPort ?? null);
+  let freshToken: string;
+  try {
+    freshToken = await refreshOAuthToken(opts.bootstrapPort ?? null);
+  } catch (error) {
+    if (!(error instanceof OAuthExpired) || !opts.reconnect) throw error;
+    freshToken = await opts.reconnect();
+  }
   return sendCfRequestOnce<T>(freshToken, endpoint, opts);
 }
 
@@ -745,7 +765,7 @@ const MAX_CF_ACCOUNT_PAGES = 20;
  * handling pagination across /accounts.
  */
 export async function listCloudflareAccounts(
-  opts: { token?: string; bootstrapPort?: number | null; useExplicitToken?: boolean } = {}
+  opts: Pick<CfRequestOptions, 'bootstrapPort' | 'useExplicitToken' | 'reconnect'> & { token?: string } = {}
 ): Promise<CloudflareAccountInfo[]> {
   const explicitToken = opts.token?.trim() || '';
   const useExplicitToken = opts.useExplicitToken ?? Boolean(explicitToken);
@@ -758,6 +778,7 @@ export async function listCloudflareAccounts(
       `/accounts?page=${page}&per_page=50`,
       {
         bootstrapPort: opts.bootstrapPort ?? null,
+        reconnect: opts.reconnect,
         useExplicitToken,
       }
     );
@@ -796,9 +817,9 @@ export function selectCloudflareAccount(
   if (preferred) {
     const match = accounts.find((a) => a.id === preferred);
     if (!match) {
-      throw new Error(
-        `Выбранный аккаунт Cloudflare (${preferred}) не найден среди доступных аккаунтов.`
-      );
+      const error = new Error(`Выбранный аккаунт Cloudflare (${preferred}) не найден среди доступных аккаунтов.`);
+      error.name = 'CloudflareAccountMissing';
+      throw error;
     }
     return match;
   }
@@ -811,6 +832,7 @@ export async function resolveCloudflareAccount(
     preferredAccountId?: string | null;
     bootstrapPort?: number | null;
     useExplicitToken?: boolean;
+    reconnect?: ReconnectCloudflare;
   } = {}
 ): Promise<{ account: CloudflareAccountInfo; accounts: CloudflareAccountInfo[]; multiple: boolean }> {
   const accounts = await listCloudflareAccounts(opts);

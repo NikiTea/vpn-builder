@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, RefreshCw, Wand2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Layers, RefreshCw, Wand2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { ConnectionMode, ProxyStatus, PublicIpInfo, TrafficStats } from '../../../shared/types';
 import { DsSelect } from '../components/DsSelect';
@@ -45,6 +45,7 @@ interface ConnectionProps {
   isCombined?: boolean;
   readyProfilesCount?: number;
   onSelectTarget?: (value: string) => void;
+  onToggleCombined?: () => void;
   onOpenModeDialog?: () => void;
   tunPermissionDenied?: boolean;
   onFallbackToProxy?: () => void;
@@ -77,12 +78,14 @@ export function VpnConnection({
   connectionMode = 'proxy',
   nodes = [],
   selectedNodeTag = 'auto',
+  onSelectNode,
   onToggle,
   profileOptions,
   selectedTarget,
   isCombined = false,
   readyProfilesCount = 0,
   onSelectTarget,
+  onToggleCombined,
   onOpenModeDialog,
   tunPermissionDenied = false,
   onFallbackToProxy,
@@ -162,20 +165,22 @@ export function VpnConnection({
     (nodeHealth?.checkedAt ?? Date.now()) - report.startedAt - report.elapsedMs < 10_000;
   const stripText = checkingTunnel ? tr.homeCheckTransferRunning
     : reconnecting ? tr.statusReconnectingShort
+    : tunnelCheck && !tunnelCheck.ok ? tr.problemCheckFailedBadge
     : !running ? tr.statusOffShort
     : phase === 'offline' ? tr.activeNodeOffline
     : recovering ? tr.homeRetrying
     : phase === 'unknown' ? tr.activeNodeUnknown
-    : tunnelCheck && !tunnelCheck.ok ? tr.problemCheckFailedBadge
     : report?.phase === 'checking' ? tr.homeCheckRunning
     : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? tr.homeCheckFail
     : restored ? tr.homeRestored
     : phase === 'ready' || tunnelCheck?.ok ? tr.homeHealthy
     : !nodeHealth ? tr.homeCheckNotRun
     : tr.homeCheckRunning;
-  const stripTone = checkingTunnel || !running || report?.phase === 'checking' ? 'muted'
+  const stripTone = checkingTunnel || report?.phase === 'checking' ? 'muted'
+    : tunnelCheck?.ok === false ? 'warn'
+    : !running ? 'muted'
     : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? 'warn'
-    : recovering || phase === 'offline' || phase === 'unknown' || tunnelCheck?.ok === false ? 'warn'
+    : recovering || phase === 'offline' || phase === 'unknown' ? 'warn'
     : phase === 'ready' || tunnelCheck?.ok ? 'ok' : 'muted';
 
   // Render only diagnostics already available for this session.
@@ -210,7 +215,7 @@ export function VpnConnection({
 
   const tunnelRow = checkingTunnel
     ? { tone: 'muted', text: tr.homeCheckRunning }
-    : myVpnRunning && !reconnecting && tunnelCheck
+    : tunnelCheck && (!tunnelCheck.ok || (myVpnRunning && !reconnecting))
       ? tunnelCheck.ok
         ? {
             tone: 'ok',
@@ -244,6 +249,34 @@ export function VpnConnection({
   const subFailed = Boolean(directChecks && !directChecks.subscription.ok);
   const handleToggleDiag = () => setDiagOpen(open => !open);
 
+  const livePoolNodes = running && nodeHealth?.nodes?.length ? nodeHealth.nodes : null;
+  const homeNodeOptions: Array<{ value: string; label: string }> =
+    livePoolNodes && livePoolNodes.length > 0
+      ? [
+          { value: 'auto', label: tr.homeNodeAutoMinPing },
+          { value: 'priority', label: tr.nodeModePriority },
+          ...livePoolNodes.map((node) => {
+            const d = nodeHealth?.delays[node.tag];
+            const base = node.name || node.ip;
+            return {
+              value: node.tag,
+              label: d != null ? `${base} · ${d} ${tr.msUnit}` : base,
+            };
+          }),
+        ]
+      : nodes.length > 0
+        ? [
+            { value: 'auto', label: tr.homeNodeAutoMinPing },
+            { value: 'priority', label: tr.nodeModePriority },
+            ...nodes.map(([ip, name], idx) => ({
+              value: `node-${idx + 1}`,
+              label: name || ip,
+            })),
+          ]
+        : [];
+  const rawNodeValue = running && nodeHealth?.mode ? nodeHealth.mode : selectedNodeTag || 'auto';
+  const homeNodeValue = homeNodeOptions.some((o) => o.value === rawNodeValue) ? rawNodeValue : 'auto';
+
   return (
     <section className="card vpn-connection home-connection-card" aria-labelledby="vpn-connection-title">
       <h2 id="vpn-connection-title" className="sr-only">
@@ -254,19 +287,32 @@ export function VpnConnection({
         <div className="home-profile-bar">
           <div className="home-profile-select-wrap">
             <DsSelect
-              value={selectedTarget || profileOptions[0].value}
+              value={isCombined ? '' : selectedTarget || profileOptions[0].value}
+              placeholder={tr.choosePersonalProfile}
               onValueChange={onSelectTarget}
               disabled={busy}
               ariaLabel={tr.myVpnsBtn}
               options={profileOptions}
             />
           </div>
+          {onToggleCombined && (
+            <button type="button" className={`ds-btn home-combined-btn${isCombined ? ' ds-btn-primary' : ''}`}
+              aria-label={`${tr.combinedVpnOption}. ${tr.combinedReadyCount} ${readyProfilesCount}`}
+              aria-pressed={isCombined} disabled={busy} onClick={onToggleCombined}
+              title={`${tr.combinedReadyCount} ${readyProfilesCount}`}>
+              <Layers size={16} aria-hidden="true" />
+              {tr.combinedVpnOption}
+              <span className="home-combined-count" aria-hidden="true">
+                {readyProfilesCount}
+              </span>
+            </button>
+          )}
         </div>
       )}
 
-      {isCombined && (
+      {canStop && isCombined !== Boolean(status?.combinedActive) && (
         <p className="muted home-combined-meta" role="status">
-          {tr.combinedReadyCount} <strong>{readyProfilesCount}</strong>
+          {isCombined ? tr.personalStillRunning : tr.combinedStillRunning}
         </p>
       )}
 
@@ -279,7 +325,7 @@ export function VpnConnection({
           statusTitle={powerStatusTitle}
           statusSubtitle={powerStatusSubtitle}
           busy={toggling}
-          disabled={toggling || !status || (!canStop && (busy || (!needsCombinedSetup && (!ready || noNodes))))}
+          disabled={toggling || !status || (!canStop && (busy || (!isCombined && (!ready || noNodes))))}
           onClick={onToggle}
         />
 
@@ -294,6 +340,17 @@ export function VpnConnection({
           <div className="home-node-summary">
             <span>{active.name || active.ip}</span>
             {pingMs != null && <span className="muted"> · {pingMs} {tr.msUnit}</span>}
+          </div>
+        )}
+        {onSelectNode && homeNodeOptions.length > 0 && (
+          <div className="home-node-picker-wrap">
+            <DsSelect
+              value={homeNodeValue}
+              onValueChange={onSelectNode}
+              disabled={busy}
+              ariaLabel={tr.homeNodePickerAria}
+              options={homeNodeOptions}
+            />
           </div>
         )}
         {onOpenModeDialog && (

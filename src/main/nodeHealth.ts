@@ -6,6 +6,8 @@ const IDLE_INTERVAL = 60_000;
 const FRESH_FOR = 90_000;
 const SWITCH_BUDGET = 300;
 const RECOVERY_DELAY = 60_000;
+const STALL_COOLDOWN_MS = 15 * 60_000;
+const PAYLOAD_FRESH_FOR = 5 * 60_000;
 
 interface HealthOptions {
   pool: ActivePool;
@@ -13,6 +15,7 @@ interface HealthOptions {
   clashSecret: string;
   urls: readonly string[];
   probe: (port: number, tag: string, password: string, url: string, signal: AbortSignal) => Promise<number | null>;
+  payloadProbe?: (port: number, tag: string, password: string, signal: AbortSignal) => Promise<boolean>;
   serviceProbe?: (port: number, tag: string, password: string, goal: ServiceGoal, signal: AbortSignal) => Promise<number | null>;
   online: () => boolean;
   busy: () => boolean;
@@ -39,6 +42,8 @@ export class NodeHealth {
   private serviceTesting = false;
   private choiceRevision = 0;
   private readonly samples = new Map<string, Sample>();
+  private readonly stalledUntil = new Map<string, number>();
+  private readonly payloadVerifiedAt = new Map<string, number>();
   private readonly lifetime = new AbortController();
   private cycle?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
@@ -104,6 +109,8 @@ export class NodeHealth {
       this.choiceRevision++;
       this.cycle?.abort();
       this.samples.clear();
+      this.stalledUntil.clear();
+      this.payloadVerifiedAt.clear();
       this.checkedAt = undefined;
       this.recoveryCount = 0;
       this.lastSwitch = 0;
@@ -169,6 +176,8 @@ export class NodeHealth {
       const selected = await this.change(name, signal);
       if (!this.options.current()) throw new Error('Session changed');
       this.serviceGoal = undefined;
+      this.stalledUntil.clear();
+      this.payloadVerifiedAt.clear();
       this.mode = mode;
       this.initialSync = false;
       this.recoveryTarget = undefined;
@@ -186,7 +195,33 @@ export class NodeHealth {
     }
   }
 
+  reportStall(failedIp?: string): void {
+    if (this.lifetime.signal.aborted || this.selecting) return;
+    const now = Date.now();
+    const targets = failedIp
+      ? this.pool.nodes.filter((node) => node.ip === failedIp)
+      : this.selection?.active
+        ? [this.selection.active]
+        : [];
+    if (targets.length === 0) return;
+    let activeAffected = false;
+    for (const node of targets) {
+      this.stalledUntil.set(node.tag, now + STALL_COOLDOWN_MS);
+      this.payloadVerifiedAt.delete(node.tag);
+      this.samples.set(node.tag, { delay: null, at: now });
+      if (this.recoveryTarget?.tag === node.tag) this.recoveryTarget = undefined;
+      if (this.selection?.active.tag === node.tag) activeAffected = true;
+    }
+    if (!activeAffected) return;
+    this.failed = true;
+    this.phase = 'degraded';
+    this.options.publish();
+    if (!this.cycle) this.schedule(0);
+  }
+
   private async probe(node: VpnNode, signal: AbortSignal, generic = false): Promise<number | null> {
+    const stalledUntil = this.stalledUntil.get(node.tag);
+    if (stalledUntil !== undefined && Date.now() < stalledUntil) return null;
     const { port, password } = this.pool.probe;
     for (const [index, url] of this.options.urls.entries()) {
       if (signal.aborted) break;
@@ -195,6 +230,17 @@ export class NodeHealth {
           ? AbortSignal.any([signal, AbortSignal.timeout(1100)]) : signal;
         const delay = await this.options.probe(port, node.tag, password, url, deadline);
         if (!deadline.aborted && delay !== null && delay > 0) {
+          if (this.options.payloadProbe && Date.now() - (this.payloadVerifiedAt.get(node.tag) ?? 0) > PAYLOAD_FRESH_FOR) {
+            const payloadSignal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(3500)]);
+            const ok = await this.options.payloadProbe(port, node.tag, password, payloadSignal).catch(() => false);
+            if (signal.aborted) return null;
+            if (!ok) {
+              this.stalledUntil.set(node.tag, Date.now() + STALL_COOLDOWN_MS);
+              this.payloadVerifiedAt.delete(node.tag);
+              return null;
+            }
+            this.payloadVerifiedAt.set(node.tag, Date.now());
+          }
           if (generic || !this.serviceGoal) return delay;
           return await this.options.serviceProbe?.(port, node.tag, password, this.serviceGoal, signal) ?? null;
         }
@@ -237,6 +283,8 @@ export class NodeHealth {
         this.mode = 'auto';
         this.serviceGoal = goal;
         this.samples.clear();
+      this.stalledUntil.clear();
+      this.payloadVerifiedAt.clear();
         this.options.publish();
       });
       return results;
@@ -270,11 +318,16 @@ export class NodeHealth {
       if (!this.options.online()) {
         this.phase = 'offline';
         this.samples.clear();
+      this.stalledUntil.clear();
+      this.payloadVerifiedAt.clear();
         this.checkedAt = undefined;
         this.recoveryCount = 0;
         return;
       }
-      const signal = AbortSignal.any([cycle.signal, AbortSignal.timeout(this.serviceGoal ? 6000 : 1700)]);
+      const signal = AbortSignal.any([
+        cycle.signal,
+        AbortSignal.timeout(this.serviceGoal ? 6000 : this.options.payloadProbe ? 5500 : 1700),
+      ]);
       let selection = await this.readSelection(signal);
       if (!valid()) return;
       // The core may restore a temporary failover from its selector cache.
@@ -299,6 +352,8 @@ export class NodeHealth {
       if (!this.options.online()) {
         this.phase = 'offline';
         this.samples.clear();
+      this.stalledUntil.clear();
+      this.payloadVerifiedAt.clear();
         this.checkedAt = undefined;
         return;
       }
@@ -332,7 +387,8 @@ export class NodeHealth {
         const confirmed = await this.change(target, limit);
         if (!valid()) return;
         this.selection = confirmed;
-        this.recoveryTarget = failover ? this.recoveryTarget ?? active : undefined;
+        const activeWasStalled = (this.stalledUntil.get(active.tag) ?? 0) > Date.now();
+        this.recoveryTarget = failover && !activeWasStalled ? this.recoveryTarget ?? active : undefined;
         if (this.recoveryTarget === confirmed.active) this.recoveryTarget = undefined;
         this.phase = this.samples.get(confirmed.active.tag)?.delay ? 'ready' : 'checking';
         this.lastSwitch = Date.now();

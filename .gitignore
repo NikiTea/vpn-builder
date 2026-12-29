@@ -21,3 +21,22 @@ AGENTS.md
 worker-bot/.env.local
 worker-bot/local-db.json
 worker-bot/.tmp-build/
+
+# Local experiments, private features and review artifacts
+/scratch/
+/refactor-lab/
+/.edithere/
+/Screenshot*.edithere
+/BUGFIX_REPORT.md
+/POST_FIX_AUDIT.md
+/PROBLEM_REPORT.md
+/RELEASE_REPORT_*.md
+/SHA256SUMS.txt
+/docs/vpn-recovery-plan.md
+/worker-bot/
+/src/main/friends.ts
+/src/renderer/src/FriendsTab.*
+/src/shared/friends.ts
+/src/shared/trialPanel.ts
+/vite.config.ts
+/wrangler.jsonc

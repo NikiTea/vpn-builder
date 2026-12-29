@@ -157,7 +157,7 @@ export function createMainContext(): MainContext {
     reconnecting: false,
     appInitialized: false,
     recovery: undefined,
-    personalHandshakeErrors: { http: [], dnsTls: [], eof: [] },
+    personalHandshakeErrors: { http: [], dnsTls: [], eof: [], stall: [] },
     autoStopTriggered: false,
     cleanupPromise: null,
     cleanupDone: false,
@@ -364,7 +364,7 @@ export function createMainContext(): MainContext {
     },
 
     resetHandshakeErrors(): void {
-      ctx.personalHandshakeErrors = { http: [], dnsTls: [], eof: [] };
+      ctx.personalHandshakeErrors = { http: [], dnsTls: [], eof: [], stall: [] };
     },
 
     clearBootstrapAutoStop(): void {
@@ -393,14 +393,14 @@ export function createMainContext(): MainContext {
     recordRecovery: (scenario, phase, mode, attempt) => recordRecovery(ctx, scenario, phase, mode, attempt),
     verifyRecovery: (scenario, attempt) => verifyRecovery(ctx, scenario, attempt),
     diagnoseConnection: () => diagnoseConnection(ctx),
-    verifyTransfer: () => verifyTransferConnection(ctx),
+    verifyTransfer: (autoDisconnect?: boolean) => verifyTransferConnection(ctx, autoDisconnect),
     attemptTunnelFailover: (codeHint, sessionEpoch) => attemptTunnelFailover(ctx, codeHint, sessionEpoch),
     scheduleReconnect: (combined) => scheduleReconnect(ctx, combined),
     startBootstrapInternal: () => startBootstrapInternal(ctx),
     startMyVpnInternal: (failoverEpoch) => startMyVpnInternal(ctx, failoverEpoch),
     stopMyVpnInternal: (expectedSession, reason) => stopMyVpnInternal(ctx, expectedSession, reason),
     startCombinedInternal: (failoverEpoch) => startCombinedInternal(ctx, failoverEpoch),
-    changeProfileInternal: (id, fromFailover) => changeProfileInternal(ctx, id, fromFailover),
+    changeProfileInternal: (id, fromFailover, removeActiveId) => changeProfileInternal(ctx, id, fromFailover, removeActiveId),
 
     async runUpdateCheck(force = false): Promise<UpdateInfo> {
       if (ctx.updateCheckInFlight) return ctx.updateCheckInFlight;

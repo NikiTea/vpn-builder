@@ -90,7 +90,7 @@ export interface MainContext {
   reconnecting: boolean;
   appInitialized: boolean;
   recovery: VpnRecovery | undefined;
-  personalHandshakeErrors: { http: number[]; dnsTls: number[]; eof: number[] };
+  personalHandshakeErrors: { http: number[]; dnsTls: number[]; eof: number[]; stall: number[] };
   autoStopTriggered: boolean;
   cleanupPromise: Promise<void> | null;
   cleanupDone: boolean;
@@ -123,7 +123,7 @@ export interface MainContext {
   ): VpnRecovery;
   verifyRecovery(scenario: VpnRecovery['scenario'], attempt?: number): Promise<void>;
   diagnoseConnection(): Promise<{ ok: boolean; latencyMs?: number; error?: string }>;
-  verifyTransfer(): Promise<TransferCheckResult>;
+  verifyTransfer(autoDisconnect?: boolean): Promise<TransferCheckResult>;
   attemptTunnelFailover(codeHint: string, sessionEpoch: number): Promise<void>;
   scheduleReconnect(combined: boolean): void;
   startBootstrapInternal(): Promise<{ ok: boolean; error?: string; status: ProxyStatus }>;
@@ -132,7 +132,7 @@ export interface MainContext {
   startCombinedInternal(
     failoverEpoch?: number
   ): Promise<{ ok: boolean; error?: string; status: ProxyStatus; profilesUsed?: number }>;
-  changeProfileInternal(id?: string, fromFailover?: boolean): Promise<{ ok: boolean; error?: string }>;
+  changeProfileInternal(id?: string, fromFailover?: boolean, removeActiveId?: string): Promise<{ ok: boolean; error?: string }>;
   runUpdateCheck(force?: boolean): Promise<UpdateInfo>;
   cleanupAll(): Promise<void>;
 }

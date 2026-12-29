@@ -231,6 +231,7 @@ export function buildPoolConfig(
     });
     const checkHosts = [
       ...NODE_CHECK_URLS.map((url) => new URL(url).hostname),
+      'speed.cloudflare.com',
       'i.ytimg.com',
       'discord.com',
       'api.openai.com',

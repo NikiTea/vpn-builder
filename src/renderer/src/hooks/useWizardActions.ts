@@ -273,6 +273,10 @@ export function useWizardActions(core: VpnCore) {
     setBanner({ type: 'info', text: tr.msgDeployingBpb });
     try {
       const res = await deploy();
+      if (res.cancelled) {
+        setBanner(null);
+        return;
+      }
       if (res.ok) {
         setDeployError(null);
         setBanner({ type: 'ok', text: `${tr.msgBpbDeployed}${res.state?.mainDomain || state?.mainDomain || ''}` });
@@ -317,6 +321,10 @@ export function useWizardActions(core: VpnCore) {
         text: `${tr.msgGcoreUpdatingWorkerPrefix}${setup.gcoreDomain}${tr.msgGcoreUpdatingWorkerSuffix}`,
       });
       const res = await deploy(setup.gcoreDomain);
+      if (res.cancelled) {
+        setBanner(null);
+        return;
+      }
       if (res.ok) {
         setBanner({ type: 'ok', text: `${tr.msgGcoreAutoDone}${setup.gcoreDomain}` });
         setStep(4);
@@ -347,6 +355,10 @@ export function useWizardActions(core: VpnCore) {
     setBanner({ type: 'info', text: tr.msgGcoreSaving });
     try {
       const res = await deploy(clean);
+      if (res.cancelled) {
+        setBanner(null);
+        return;
+      }
       if (res.ok) {
         setBanner({ type: 'ok', text: `${tr.msgGcoreSaved}${clean}` });
         setStep(4);

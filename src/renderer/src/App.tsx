@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from 'react';
 import { MotionConfig, motion } from 'motion/react';
-import { Settings } from 'lucide-react';
+import { Settings, X } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { BUILD_ID } from '../../shared/buildId';
 import type { WizardStep } from '../../shared/types';
@@ -17,6 +17,7 @@ import { GuestAccess } from './myvpn/GuestAccess';
 import { VpnConnection, VpnSubscription } from './MyVpn';
 import { ClearCookiesDialog, ModeChoiceDialog, ProxyDialog, UpdateBanner } from './steps/AppDialogs';
 import { BpbDeployStep } from './steps/BpbDeployStep';
+import { CloudflareReconnectDialog } from './steps/CloudflareReconnectDialog';
 import { CloudflareStep } from './steps/CloudflareStep';
 import { DashboardNav } from './steps/DashboardHeader';
 import { GcoreStep } from './steps/GcoreStep';
@@ -53,8 +54,8 @@ export default function App() {
             label: p.id === core.activeProfileId ? core.activeProfileLabel || p.label : p.label,
           }))
         : [{ value: core.activeProfileId, label: core.activeProfileLabel || 'VPN 1' }];
-    return [...base, { value: COMBINED_TARGET_ID, label: tr.combinedVpnOption }];
-  }, [core.profiles, core.activeProfileId, core.activeProfileLabel, tr.combinedVpnOption]);
+    return base;
+  }, [core.profiles, core.activeProfileId, core.activeProfileLabel]);
 
   const handleSelectTarget = (value: string) => {
     if (value === COMBINED_TARGET_ID) {
@@ -66,6 +67,13 @@ export default function App() {
     if (value !== core.activeProfileId) {
       void core.changeProfile(value);
     }
+  };
+
+  const returnToMyVpn = () => {
+    const previous = core.profiles.find(p => p.ready && p.id === sessionStorage.getItem('vpn.previousProfile'));
+    const target = previous ?? core.profiles.find(p => p.ready);
+    if (!core.vpnReady && target) void core.changeProfile(target.id);
+    else core.navigate(4);
   };
 
   const handleEditProfile = (id: string, isActive: boolean) => {
@@ -171,6 +179,7 @@ export default function App() {
             </div>
           )}
 
+          <CloudflareReconnectDialog isolated={core.activeProfileId !== 'default'} />
           <ProxyDialog
             dialogRef={core.proxyDialog}
             tr={tr}
@@ -222,7 +231,7 @@ export default function App() {
                           className={`step ${item.id === core.step ? 'active' : core.completed[item.id] ? 'done' : ''}`}
                           aria-current={core.step === item.id ? 'step' : undefined}
                           disabled={core.pending}
-                          onClick={() => core.navigate(item.id)}
+                          onClick={() => item.id === 4 ? returnToMyVpn() : core.navigate(item.id)}
                         >
                           {item.id === core.step && (
                             <motion.i
@@ -260,7 +269,7 @@ export default function App() {
                     />
                   )}
 
-                {core.banner && (() => {
+                {core.banner && !(core.step === 2 && core.deployError === core.banner.text) && (() => {
                   const cleanBanner = stripAnsi(core.banner.text);
                   const hint =
                     core.banner.type === 'err' || core.banner.type === 'warn' ? explainError(cleanBanner) : null;
@@ -278,6 +287,9 @@ export default function App() {
                         <div>{cleanBanner}</div>
                         {hint && <div className="alert-hint">{hint}</div>}
                       </div>
+                      <button type="button" className="dismiss-btn" aria-label={tr.close} onClick={() => core.setBanner(null)}>
+                        <X size={17} aria-hidden="true" />
+                      </button>
                     </motion.div>
                   );
                 })()}
@@ -324,7 +336,7 @@ export default function App() {
                         selectedCfAccountId={wizard.selectedCfAccountId}
                         loadingCfAccounts={wizard.loadingCfAccounts}
                         hasReadyProfile={hasReadyProfile}
-                        onReturnToMyVpn={() => core.navigate(4)}
+                        onReturnToMyVpn={returnToMyVpn}
                         onSelectCfAccount={(id) => void wizard.handleSelectCfAccount(id)}
                         onSetCfTokenInput={core.setCfTokenInput}
                         onOpenProxyDialog={() => core.proxyDialog.current?.showModal()}
@@ -350,6 +362,7 @@ export default function App() {
                       busy={core.busy}
                       logs={core.logs}
                       deployError={core.deployError}
+                      onDismissError={() => { core.setDeployError(null); core.setBanner(null); }}
                       onBack={() => core.navigate(1)}
                       onNext={() => core.navigate(3)}
                       onOpenCloudflareDashboard={() => void core.openPage('https://dash.cloudflare.com/', false)}
@@ -416,9 +429,11 @@ export default function App() {
                             elevated={core.isElevated}
                             nodes={core.state?.nodes || []}
                             selectedNodeTag={core.state?.selectedNodeTag || 'auto'}
+                            onSelectNode={(tag) => void dash.handleSelectNode(tag)}
                             profileOptions={profileSelectorOptions}
                             selectedTarget={core.selectedTarget}
                             isCombined={isCombinedSelected}
+                            onToggleCombined={() => handleSelectTarget(isCombinedSelected ? core.activeProfileId : COMBINED_TARGET_ID)}
                             readyProfilesCount={readyProfilesCount}
                             onSelectTarget={handleSelectTarget}
                             onOpenModeDialog={() =>
@@ -546,6 +561,7 @@ export default function App() {
                           onSelectProfile={handleOpenProfileFromList}
                           onEditProfile={handleEditProfile}
                           onAddProfile={() => void core.changeProfile()}
+                          onDeleteProfile={dash.handleDeleteProfile}
                         />
                       ) : (
                         <motion.div

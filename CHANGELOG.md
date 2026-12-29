@@ -4,10 +4,12 @@ Dates below are publication dates (UTC) from GitHub Releases. Each numbered rele
 
 ## [1.4.7](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.7) — 2026-12-29
 
-- **Home** shows the profile, session timer, active node, latency and live transfer rates. Subscription links, QR codes and Telegram proxy controls moved to Devices.
-- **Recovery** retries after network loss and uses a verified reserve when automatic switching is enabled. The 1 MB upload and download test runs on demand under Details. A failed transfer test leaves the VPN running.
-- **Guest access** issues a separate link and QR code for 10 minutes, one hour, one day, seven days or 30 days. The Worker enforces expiry and supports early revocation.
-- **Reissuing a link** changes both subscription URLs for the profile and the BPB panel address. Previously imported VPN credentials remain valid. Republish the combined subscription if you reissue only the personal link.
+- **Home & country picker:** added a direct country / "Auto · lowest ping" selector on the home screen (works before connect and live for both personal and combined VPN). Subscription links, QR codes, and Telegram proxy controls moved to Devices.
+- **16 KB DPI-stall protection & 1 MB check:** `NodeHealth` verifies nodes with a lightweight 32 KB payload check, places DPI-stalled IPs (`wsarecv` / upload handshake timeouts) on a 15-minute cooldown without disconnecting VPN or bouncing back, and skips benign `0.0.0.0` ad-sinkhole direct-refused logs. Manual 1 MB verification auto-disconnects a stalled tunnel and preserves the problem card with one-click auto-fix.
+- **Expanded 21-problem diagnostic catalog (16 auto-fixable):** added auto-fixes and log hints for TUN/Wintun adapter failures, Kill Switch firewall errors, port conflicts, disabled Gcore WebSockets, Cloudflare `521–526` origin errors, and antivirus/Defender blocks.
+- **Timed guest access (single profile):** issues a separate single-server subscription link and QR code for 10 minutes, 1 hour, 1 day, 7 days, or 30 days using the owner's selected server. The Worker enforces expiry and supports early revocation.
+- **Link reissue & Cloudflare reconnect:** reissues personal/combined subscription URLs and BPB panel path while keeping existing VPN credentials valid, plus an in-app Cloudflare OAuth reconnect dialog.
+- **UI polish:** seamless transparent viewport scrollbar track over the gradient wave backdrop (removes the solid black right-edge scrollbar strip).
 
 ## [1.4.6](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.6) — 2026-12-28
 

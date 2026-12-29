@@ -243,6 +243,16 @@ export const RU_LOCALE = {
   cfLoginProxyBtn: 'Войти через прокси',
   cfOauthProxyPrefix: 'OAuth через',
   cfOauthProxySuffix: 'с прокси',
+  cfExpired: 'Сессия Cloudflare истекла',
+  cfResume: 'Подтвердите доступ в браузере. После входа операция продолжится автоматически.',
+  cfResumeWaiting: 'Нажмите Allow в открывшемся браузере. Здесь всё продолжится автоматически.',
+  cfWrongAccount: 'У этого аккаунта нет доступа к профилю. Войдите в исходный аккаунт Cloudflare.',
+  cfResumeFailed: 'Не удалось завершить вход. Проверьте соединение и попробуйте ещё раз.',
+  deleteProfile: 'Удалить профиль',
+  deleteProfileHint: 'Настройки и ключи будут удалены с этого компьютера. Сервер и выданные ссылки продолжат работать.',
+  deleteActiveHint: 'Текущее подключение остановится.',
+  deleteProfileError: 'Не удалось удалить профиль.',
+  deleteProfileDone: 'Профиль удалён с компьютера.',
   cfReconnectBtn: 'Переподключить Cloudflare',
 
   // Step 2: BPB Deploy
@@ -689,6 +699,9 @@ export const RU_LOCALE = {
   modeSaveOnly: 'Сохранить',
   modeChooseProxyBtn: 'Выбрать прокси',
   modeTunDeniedTitle: 'Не удалось получить права для TUN',
+  choosePersonalProfile: 'Выбрать профиль',
+  personalStillRunning: 'Сейчас работает личный VPN. Общий включится при следующем подключении.',
+  combinedStillRunning: 'Сейчас работает общий VPN. Личный включится при следующем подключении.',
   combinedVpnOption: 'Общий VPN',
   combinedReadyCount: 'Готовых профилей:',
   combinedSubTitle: 'Общая подписка',
@@ -831,4 +844,6 @@ export const RU_LOCALE = {
   problemCatalogTitle: 'Справочник частых проблем и решений',
   problemCatalogSub: 'Типичные ошибки VPN, Gcore, DPI и Windows — почему возникают и как их исправить.',
   homeCheckTransferRunning: 'Проверяем связь (1 МБ туда и обратно)…',
+  homeNodeAutoMinPing: 'Авто · минимальный пинг',
+  homeNodePickerAria: 'Выбор страны или сервера',
 } as const;
