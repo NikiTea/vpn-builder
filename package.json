@@ -1,6 +1,6 @@
 {
   "name": "vpn-builder-site",
-  "version": "1.4.3",
+  "version": "1.4.6",
   "private": true,
   "scripts": {
     "dev": "next dev",
