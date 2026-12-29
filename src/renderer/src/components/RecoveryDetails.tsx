@@ -7,6 +7,7 @@ export function RecoveryDetails({ report }: { report: VpnRecovery }) {
   const [copy, setCopy] = useState('');
   const en = report.language === 'en' || locale === 'en';
   const reason = {
+    network: en ? 'Network connection restored' : 'Связь восстановлена',
     'backup-route': en ? 'Started a backup connection' : 'Запущено резервное подключение',
     'process-exit': en ? 'VPN process stopped unexpectedly' : 'VPN-процесс неожиданно остановился',
     'backup-node': en ? 'Switched to a backup node' : 'Выбран резервный узел',

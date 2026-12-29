@@ -13,10 +13,12 @@ import { useWizardActions } from './hooks/useWizardActions';
 import { explainError, stripAnsi } from './lib/errorHints';
 import { I18nContext } from './lib/i18nContext';
 import { MOTION_ENTER, MOTION_SPRING_NAV, MOTION_TAB } from './lib/motionTokens';
+import { GuestAccess } from './myvpn/GuestAccess';
 import { VpnConnection, VpnSubscription } from './MyVpn';
 import { ClearCookiesDialog, ModeChoiceDialog, ProxyDialog, UpdateBanner } from './steps/AppDialogs';
 import { BpbDeployStep } from './steps/BpbDeployStep';
 import { CloudflareStep } from './steps/CloudflareStep';
+import { DashboardNav } from './steps/DashboardHeader';
 import { GcoreStep } from './steps/GcoreStep';
 import { HomeGuideRow, type HomeGuideItem } from './steps/HomeGuideRow';
 import { TelegramProxyCard } from './steps/TelegramProxyCard';
@@ -91,7 +93,7 @@ export default function App() {
   );
 
   // Dynamic mini-guide items (only active/relevant items; completed ones disappear)
-  const guideItems = useMemo<HomeGuideItem[]>(() => {
+  const getGuideItems = (): HomeGuideItem[] => {
     const items: HomeGuideItem[] = [];
     if (core.updateInfo?.updateAvailable && core.hiddenUpdate !== core.updateInfo.latestVersion) {
       items.push({
@@ -128,34 +130,9 @@ export default function App() {
         onAction: () => void dash.retryRules(),
       });
     }
-    if (
-      core.status?.myVpnRunning &&
-      !core.status.reconnecting &&
-      !dash.checkingTunnel &&
-      (!dash.tunnelCheck || !dash.tunnelCheck.ok)
-    ) {
-      items.push({
-        id: 'verify',
-        label: tr.guideItemUnverified,
-        actionLabel: tr.guideCheckAction,
-        onAction: () => void dash.runTunnelCheck(),
-      });
-    }
     return items;
-  }, [
-    core.updateInfo,
-    core.hiddenUpdate,
-    core.vpnReady,
-    core.state?.mainDomain,
-    core.oauthLoggedIn,
-    core.noNodes,
-    core.status?.rules,
-    core.status?.myVpnRunning,
-    core.status?.reconnecting,
-    dash.checkingTunnel,
-    dash.tunnelCheck,
-    tr,
-  ]);
+  };
+  const guideItems = core.finalTab === 'tools' ? getGuideItems() : [];
 
   return (
     <I18nContext.Provider value={{ locale, tr }}>
@@ -420,12 +397,12 @@ export default function App() {
                             </div>
                             <button
                               type="button"
-                              className="ds-btn home-settings-btn"
+                              className="ds-btn home-settings-btn" title={tr.allSettingsBtn}
                               disabled={core.busy}
                               onClick={() => core.openSettings('connection')}
                             >
                               <Settings size={15} aria-hidden="true" />
-                              <span>{tr.allSettingsBtn}</span>
+                              <span className="sr-only">{tr.allSettingsBtn}</span>
                             </button>
                           </header>
 
@@ -444,7 +421,6 @@ export default function App() {
                             isCombined={isCombinedSelected}
                             readyProfilesCount={readyProfilesCount}
                             onSelectTarget={handleSelectTarget}
-                            onOpenProfiles={() => core.setFinalTab('all')}
                             onOpenModeDialog={() =>
                               core.setModeDialog({
                                 open: true,
@@ -459,14 +435,9 @@ export default function App() {
                             checkingTunnel={dash.checkingTunnel}
                             directChecks={core.directChecks}
                             checkingDiagnostics={core.busy && core.action === 'diagnose'}
-                            onRunDiagnostics={() => {
-                              if (core.status?.myVpnRunning && !core.status.reconnecting && !dash.checkingTunnel) {
-                                void dash.runTunnelCheck(false);
-                              }
-                              void dash.handleRunDiagnostics(true);
-                            }}
+                            onRunDiagnostics={() => void dash.runTunnelCheck()}
                             onOpenCountrySettings={() => core.openSettings('connection')}
-                            onSwitchToAutoNode={() => void dash.handleSwitchToAutoNodeAndRecheck()}
+                            onSwitchToAutoNode={() => void dash.handleSelectNode('auto')}
                             onOpenProfileSetup={() => core.openSettings('access')}
                             onRetryRules={() => void dash.retryRules()}
                             onExportDiagnostics={() => void dash.handleExportDiagnostics()}
@@ -474,27 +445,32 @@ export default function App() {
                             onToggle={() => void dash.handlePowerClick()}
                             logs={core.logs}
                             connectionProblem={dash.connectionProblem}
-                            connectionProblemAutoDisconnected={dash.connectionProblemAutoDisconnected}
                             fixingProblem={dash.fixingProblem}
                             onAutoFixProblem={(problem) => void dash.handleAutoFixProblem(problem)}
                             onDismissProblem={dash.dismissConnectionProblem}
                             onProblemAction={(act) => {
                               if (act === 'countries') core.openSettings('connection');
-                              else if (act === 'auto-node') void dash.handleSwitchToAutoNodeAndRecheck();
+                              else if (act === 'auto-node') void dash.handleSelectNode('auto');
                               else if (act === 'security') core.openSettings('security');
                               else if (act === 'proxy-mode') void dash.handleFallbackToProxy();
                               else if (act === 'profile-setup') core.openSettings('access');
                               else if (act === 'retry-rules') void dash.retryRules();
-                              else if (act === 'retry-check') void dash.runTunnelCheck(false);
+                              else if (act === 'retry-check') void dash.runTunnelCheck();
                             }}
                           />
-
+                        </>
+                      ) : core.finalTab === 'devices' ? (
+                        <>
+                          <header className="home-header">
+                            <h1>{tr.navDevices}</h1>
+                            <span className="muted">{isCombinedSelected ? tr.combinedVpnOption : core.activeProfileLabel}</span>
+                          </header>
                           <VpnSubscription
-                            key={isCombinedSelected ? 'combined' : core.subUrl}
-                            profileKey={isCombinedSelected ? 'combined' : core.activeProfileId}
+                            onReissue={() => void dash.handleReissueLink()}
+                            reissuing={dash.reissuing}
+                            key={core.activeProfileId + (isCombinedSelected ? dash.combinedPublishedUrl : core.subUrl)}
                             url={core.subUrl}
                             qr={core.subscriptionQr?.url === core.subUrl ? core.subscriptionQr.data : null}
-                            title={core.state?.subscriptionTitle || core.state?.projectName}
                             busy={core.busy}
                             copied={isCombinedSelected ? core.copiedKey === 'combined-url' : core.copiedKey === 'sub'}
                             onCopy={() => void core.copy('sub', core.subUrl)}
@@ -512,30 +488,45 @@ export default function App() {
                             }
                           />
 
-                          {core.state?.showTelegramOnHome && (
-                            <TelegramProxyCard
-                              tr={tr}
-                              state={core.state}
-                              status={core.status}
-                              vpnReady={core.vpnReady}
-                              noNodes={core.noNodes}
-                              busy={core.busy}
-                              action={core.action}
-                              tgDetailsOpen={core.tgDetailsOpen}
-                              tgLan={core.tgLan}
-                              tgHost={core.tgHost}
-                              tgPort={core.tgPort}
-                              tgSocksLink={core.tgSocksLink}
-                              tgQrDataUrl={core.tgQrDataUrl}
-                              copiedKey={core.copiedKey}
-                              onSetTgDetailsOpen={core.setTgDetailsOpen}
-                              onSetTgLan={core.setTgLan}
-                              onToggleTgProxy={() => void dash.handleToggleTgProxy()}
-                              onOpenTgExternal={() => void dash.handleOpenTgExternal()}
-                              onCopy={(key, val) => void core.copy(key, val)}
-                            />
+                          {!isCombinedSelected && core.vpnReady && core.state?.gcoreDomain && (
+                            <GuestAccess key={core.activeProfileId} profileId={core.activeProfileId}
+                              host={core.state.gcoreDomain} enabled={core.state.guestWorkerVersion === '1'}
+                              busy={core.busy} setBusy={core.setBusy} enable={() => void wizard.handleDeployBpb()}
+                              copy={core.copy} copiedKey={core.copiedKey} />
                           )}
 
+                          <TelegramProxyCard
+                            tr={tr}
+                            state={core.state}
+                            status={core.status}
+                            vpnReady={core.vpnReady}
+                            noNodes={core.noNodes}
+                            busy={core.busy}
+                            action={core.action}
+                            tgDetailsOpen={core.tgDetailsOpen}
+                            tgLan={core.tgLan}
+                            tgHost={core.tgHost}
+                            tgPort={core.tgPort}
+                            tgSocksLink={core.tgSocksLink}
+                            tgQrDataUrl={core.tgQrDataUrl}
+                            copiedKey={core.copiedKey}
+                            onSetTgDetailsOpen={core.setTgDetailsOpen}
+                            onSetTgLan={core.setTgLan}
+                            onToggleTgProxy={() => void dash.handleToggleTgProxy()}
+                            onOpenTgExternal={() => void dash.handleOpenTgExternal()}
+                            onCopy={(key, val) => void core.copy(key, val)}
+                          />
+                        </>
+                      ) : core.finalTab === 'tools' ? (
+                        <>
+                          <h1>{tr.navMore}</h1>
+                          <section className="card">
+                            <div className="row-wrap">
+                              <button onClick={() => core.openSettings('connection')}>{tr.allSettingsBtn}</button>
+                              <button onClick={() => core.openSettings('diagnostics')}>{tr.navTools}</button>
+                              <button onClick={() => core.openSettings('updates')}>{tr.navSecUpdates}</button>
+                            </div>
+                          </section>
                           {!core.guideDismissed && guideItems.length > 0 && (
                             <HomeGuideRow
                               title={tr.guideTitle}
@@ -579,7 +570,7 @@ export default function App() {
                             }
                             onOpenTips={() => {
                               core.setGuideDismissed(false);
-                              core.setFinalTab('main');
+                              core.setFinalTab('tools');
                             }}
                             siteToEdit={core.siteToEdit}
                             onEditRuleFromConnections={(host) => {
@@ -675,6 +666,10 @@ export default function App() {
                             onRemoveIp={(index) => void dash.handleRemoveIp(index)}
                           />
                         </motion.div>
+                      )}
+                      {core.finalTab !== 'settings' && (
+                        <DashboardNav tab={core.finalTab} busy={core.busy || dash.publishingCombined}
+                          onSelect={core.setFinalTab} />
                       )}
                     </div>
                   )}

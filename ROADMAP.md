@@ -1,6 +1,9 @@
 # Roadmap
 
-## Implemented (up to v1.4.6)
+## Implemented (up to v1.4.7)
+
+- [x] Compact home screen, automatic retry after network interruptions and on-demand transfer testing
+- [x] Timed, revocable guest keys with optional edge activity and profile subscription link reissue
 
 - [x] Resume wizard and pending Gcore deployment
 - [x] Local state encryption with async Electron `safeStorage` where available

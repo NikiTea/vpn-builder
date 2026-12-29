@@ -5,7 +5,7 @@ export type VpnOrbState = 'disconnected' | 'connecting' | 'reconnecting' | 'conn
 
 export interface VpnPowerButtonProps {
   state: VpnOrbState;
-  sessionId?: number | string | null;
+  sessionStartedAt?: number;
   ariaLabel: string;
   statusTitle: string;
   statusSubtitle: string;
@@ -58,7 +58,7 @@ function formatElapsed(seconds: number): string {
 
 export function VpnPowerButton({
   state,
-  sessionId,
+  sessionStartedAt,
   ariaLabel,
   statusTitle,
   statusSubtitle,
@@ -74,13 +74,13 @@ export function VpnPowerButton({
       setElapsedSec(0);
       return;
     }
-    const startedAt = Date.now();
-    setElapsedSec(0);
+    const startedAt = sessionStartedAt ?? Date.now();
+    setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
     const id = window.setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [state, sessionId]);
+  }, [state, sessionStartedAt]);
 
   const captionKey = state === 'connected' ? 'connected' : state;
   const primaryText = state === 'connected' ? formatElapsed(elapsedSec) : statusTitle;

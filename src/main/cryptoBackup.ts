@@ -211,6 +211,7 @@ function isValidBuilderState(value: unknown): value is BuilderState {
 const OPTIONAL_STRING_KEYS = [
   'subscriptionTitle',
   'kvNamespaceId',
+  'guestWorkerVersion',
   'mainDomain',
   'customDomain',
   'zoneId',

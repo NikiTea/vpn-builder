@@ -2,6 +2,13 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.4.7](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.7) — 2026-12-29
+
+- **Home** shows the profile, session timer, active node, latency and live transfer rates. Subscription links, QR codes and Telegram proxy controls moved to Devices.
+- **Recovery** retries after network loss and uses a verified reserve when automatic switching is enabled. The 1 MB upload and download test runs on demand under Details. A failed transfer test leaves the VPN running.
+- **Guest access** issues a separate link and QR code for 10 minutes, one hour, one day, seven days or 30 days. The Worker enforces expiry and supports early revocation.
+- **Reissuing a link** changes both subscription URLs for the profile and the BPB panel address. Previously imported VPN credentials remain valid. Republish the combined subscription if you reissue only the personal link.
+
 ## [1.4.6](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.6) — 2026-12-28
 
 - Replaced bundled `wrangler` CLI (`workerd` + 54 packages) with native Cloudflare OAuth2 PKCE (`refresh_token` in `safeStorage`) and direct in-memory Cloudflare Pages `multipart/form-data` worker deployment — dramatically smaller builds and zero worker secrets written to disk.

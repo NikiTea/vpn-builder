@@ -1,3 +1,4 @@
+import type { GuestAction, GuestResult } from './guests';
 import type {
   AppLogEvent,
   AppsSplitMode,
@@ -94,6 +95,11 @@ export interface IpcChannels {
   'browser:openExternal': { args: [url: string]; result: { ok: boolean; error?: string } };
   'browser:clearCookies': { args: []; result: { ok: boolean; error?: string } };
 
+  'guests:manage': { args: [profileId: string, action: GuestAction]; result: GuestResult };
+  'subscription:reissue': {
+    args: [target: 'personal' | 'combined', profileId: string];
+    result: { ok: true; state: BuilderState; combinedUrl?: string } | { ok: false; error: string };
+  };
   'subscription:publishCombined': { args: []; result: { ok: boolean; url?: string; error?: string } };
   'subscription:openHiddify': { args: [target?: 'personal' | 'combined']; result: { ok: boolean; error?: string } };
 
@@ -135,7 +141,7 @@ export interface IpcChannels {
   'myvpn:diagnosePath': { args: []; result: DiagnosticStep[] };
   'myvpn:serviceNode': { args: [goal: ServiceGoal]; result: { ok: boolean; results?: ServiceNodeResult[]; error?: string } };
   'myvpn:diagnose': { args: []; result: { ok: boolean; latencyMs?: number; error?: string } };
-  'myvpn:verifyTransfer': { args: [autoDisconnect?: boolean]; result: TransferCheckResult };
+  'myvpn:verifyTransfer': { args: []; result: TransferCheckResult };
   'myvpn:selectNode': {
     args: [tag: string];
     result: { ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string };

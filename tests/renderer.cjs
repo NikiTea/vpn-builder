@@ -24,6 +24,7 @@ function setup() {
     mainDomain: 'pages.example.org',
     gcoreDomain: 'cdn.example.org',
     securePath: 'test',
+    guestWorkerVersion: '1',
     connectionMode: 'proxy',
     connectionModeConfirmed: false,
     showTelegramOnHome: false,
@@ -36,8 +37,18 @@ function setup() {
   let publishFailOnce = true;
   window.nodeWrites = 0;
   window.publishCalls = 0;
+  window.reissueCalls = 0;
+  window.transferCalls = 0;
+  window.directCalls = 0;
   window.clearCookiesCalls = 0;
   window.emitProxyStatus = next => notifyProxyStatus(status = next);
+  window.setPhase = phase => window.emitProxyStatus({
+    ...status,
+    nodeHealth: { ...status.nodeHealth, phase, checkedAt: Date.now() },
+    recovery: phase === 'ready' ? {
+      session: 1, phase: 'verified', scenario: 'network', mode: 'proxy', startedAt: Date.now(), elapsedMs: 0,
+    } : undefined,
+  });
   window.emitPromptMode = payload => notifyPromptMode?.(payload);
   window.vpnApi = {
     onLog: callback => { window.emitUpdateLog = message => callback({ source: 'app', message }); return () => {}; },
@@ -56,20 +67,45 @@ function setup() {
       { id: 'default', label: 'Очень длинное название тестового VPN профиля для проверки переполнения', gcoreDomain: 'cdn.example.org', nodesCount: state.nodes.length, ready: true, active: true },
     ],
     diagnoseMyVpn: async () => ({ ok: true, latencyMs: 44 }),
-    verifyVpnTransfer: async (autoDisconnect = false) => {
+    checkPublicIp: async () => { window.directCalls++; return { ok: true }; },
+    onTraffic: callback => {
+      callback({ downBps: 1048576, upBps: 2048, totalDown: 0, totalUp: 0 });
+      return () => {};
+    },
+    manageGuests: async (id, action) => {
+      if (id !== 'default') throw new Error('Wrong profile');
+      if (action.type === 'list') return { ok: true, keys: [] };
+      if (action.type === 'create') {
+        if (action.name !== 'Телефон' || action.minutes !== 1440 || !action.activity) throw new Error('Guest parameters');
+        const created = {
+          id: 'a'.repeat(32), name: action.name, expiresAt: Date.now() + 86400000,
+          activity: true, lastSeen: Date.now(), edge: 'AMS',
+        };
+        return { ok: true, created, keys: [created] };
+      }
+      if (action.type === 'revoke' && action.id === 'a'.repeat(32)) return { ok: true, keys: [] };
+      throw new Error('Unexpected guest request');
+    },
+    reissueSubscription: async (target, id) => {
+      if (id !== 'default') throw new Error('Invalid profile');
+      if (window.failReissue) {
+        window.failReissue = false;
+        return { ok: false, error: 'Ошибка перевыпуска' };
+      }
+      window.reissueCalls++;
+      state = { ...state, securePath: 'replacement' + window.reissueCalls };
+      return { ok: true, state, combinedUrl: target === 'combined' ? 'https://shared.example.org/new/combined' : undefined };
+    },
+    verifyVpnTransfer: async () => {
+      window.transferCalls++;
       if (window.failNextTransfer) {
         window.failNextTransfer = false;
-        if (autoDisconnect) {
-          status = { ...status, myVpnRunning: false, systemProxyEnabled: false, combinedActive: false };
-          notifyProxyStatus?.(status);
-        }
         return {
           ok: false,
           failedStage: 'upload',
           bytesDownloaded: 1048576,
           bytesUploaded: 0,
           error: 'Ошибка отправки 1 МБ: Таймаут сетевого запроса.',
-          autoDisconnected: Boolean(autoDisconnect),
           status,
         };
       }
@@ -94,6 +130,10 @@ function setup() {
         myVpnPort: 1080,
         systemProxyEnabled: true,
         sessionId: 1,
+        nodeHealth: {
+          active: { tag: 'node-1', ip: '192.0.2.1', name: 'Польша' },
+          phase: 'ready', delays: { 'node-1': 44 }, reserves: 1, nodes: [],
+        },
         rules: { ads: 'unavailable', geoIp: 'off' },
       };
       return { ok: true, status, state };
@@ -167,13 +207,13 @@ function setup() {
       state = { ...state, ...patch };
       return state;
     },
-    testSub: async () => ({ ok: true, latencyMs: 42, lineCount: 1 }),
+    testSub: async () => { window.directCalls++; return { ok: true, latencyMs: 42, lineCount: 1 }; },
     probeNodes: async () => state.nodes.map(([ip]) => ({ ip, ok: true, latencyMs: 43 })),
     clearBrowserCookies: async () => {
       window.clearCookiesCalls++;
       return { ok: false, error: 'Закройте окно браузера, открытое мастером, и повторите.' };
     },
-    copyText: async () => true,
+    copyText: async value => { window.lastCopy = value; return true; },
     cfDeployBpb: async () => ({ ok: false, error: 'Тестовый сбой деплоя', state }),
   };
 }
@@ -211,7 +251,8 @@ async function checkRenderer() {
   if (document.querySelector('.dashboard-menu')) throw new Error('Old 6-tab sidebar still visible');
   if (document.querySelector('.theme-switch')) throw new Error('ThemeSwitch must be removed');
   if (!button('Все настройки')) throw new Error('Missing Все настройки button');
-  if (!button('Мои VPN')) throw new Error('Missing Мои VPN button');
+  if (!button('Профили') || !button('Устройства') || !button('Ещё')) throw new Error('Missing navigation');
+  if (button('Показать QR') || hasText('/test/gcore')) throw new Error('Subscription leaked on home');
   if (hasText('Telegram прокси')) throw new Error('Telegram card must be hidden by default');
   if (window.publishCalls !== 0) throw new Error('Must not auto-publish on home load');
   checkOverflow('home initial');
@@ -232,62 +273,104 @@ async function checkRenderer() {
     const caption = document.querySelector('.vpn-orb-caption')?.textContent || '';
     return document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'connected' && caption.includes('VPN включён') && /\d{2}:\d{2}:\d{2}/.test(caption);
   }, 'VPN running via proxy');
-  await waitFor(() => hasText('Запрос через VPN прошёл · 44 мс'), 'tunnel check ping success');
-  const diagSummaryText = document.querySelector('.home-diag-summary')?.textContent || '';
-  if (/\d{2}:\d{2}/.test(diagSummaryText)) {
-    throw new Error('Diagnostic summary must show ping instead of clock timestamp: ' + diagSummaryText);
-  }
+  await waitFor(() => hasText('Соединение работает') && hasText('Польша · 44 мс') &&
+    document.querySelector('.home-rates')?.textContent.includes('1.00'), 'node and traffic');
   checkOverflow('home connected');
-
-  // 3. Inline diagnostics ("Подробнее") + 3 rows + embedded live logs + rules retry
   await click('Подробнее');
-  await waitFor(() => hasText('Подписка') && hasText('Узел') && hasText('Запрос через VPN'), '3 diag rows');
   await waitFor(() => Boolean(document.querySelector('.home-diag-logs .console-drawer')), 'embedded log drawer');
+  if (window.transferCalls || window.directCalls) throw new Error('Passive details must not run a test');
+  document.querySelector('.home-diag-logs .console-drawer-toggle').click();
   window.emitUpdateLog?.('Тестовая запись лога');
   await waitFor(() => document.querySelector('.home-diag-logs')?.textContent?.includes('Тестовая запись лога'), 'live log inside details');
   await waitFor(() => hasText('Повторить загрузку правил'), 'rules retry button');
   await click('Повторить загрузку правил');
   await waitFor(() => !hasText('Повторить загрузку правил'), 'rules recovered');
 
-  // 3b. Auto-disconnect on 1 MB upload failure must turn orb OFF and clear checking state
-  await clickPower('Выключить VPN', 'connected');
-  await waitFor(() => document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'disconnected', 'VPN stopped before fail test');
+  window.setPhase('offline');
+  await waitFor(() => hasText('Нет сети'), 'offline status');
+  window.setPhase('ready');
+  await waitFor(() => hasText('Связь восстановлена'), 'automatic recovery');
+  if (window.transferCalls) throw new Error('Recovery ran a full test');
+  // Full transfer is explicit. Failure must not stop a working session.
   window.failNextTransfer = true;
-  await clickPower('Включить VPN', 'disconnected');
-  await waitFor(() => hasText('VPN отключён автоматически · проверка 1 МБ не пройдена'), 'auto-disconnect problem badge');
-  if (document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') !== 'disconnected') {
-    throw new Error('Orb must be disconnected after 1 MB auto-disconnect, got: ' + document.querySelector('.vpn-orb-btn')?.getAttribute('data-state'));
+  await click('Проверить передачу (↓ 1 МБ, ↑ 1 МБ)');
+  await waitFor(() => hasText('Проверка 1 МБ не пройдена'), 'manual test failed');
+  if (window.transferCalls !== 1 || document.querySelector('.vpn-orb-btn')?.dataset.state !== 'connected') {
+    throw new Error('Manual test must not disconnect VPN');
   }
-  if (hasText('Проверяем связь (1 МБ туда и обратно)')) {
-    throw new Error('Bottom strip must not stay stuck on checking after auto-disconnect');
-  }
-  // Click "Исправить автоматически" -> auto-fixes TLS/node and reconnects cleanly
-  await click('Исправить автоматически');
-  await waitFor(() => document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'connected', 'VPN reconnected after auto-fix');
-  await waitFor(() => hasText('Запрос через VPN прошёл · 44 мс'), 'tunnel check restored after auto-fix');
-
-  // 4. Subscription QR toggle (personal)
+  await click('Проверить передачу (↓ 1 МБ, ↑ 1 МБ)');
+  await waitFor(() => hasText('Связь восстановлена') && !document.querySelector('.home-problem-card'), 'retry');
+  await click('Устройства');
+  if (hasText('/test/gcore')) throw new Error('Link must stay private');
+  await click('Показать ссылку');
+  await waitFor(() => hasText('/test/gcore'), 'link revealed');
+  await click('Перевыпустить ссылку');
+  await waitFor(() => document.querySelector('.confirm-modal[open]'), 'reissue confirm');
+  if (document.activeElement?.textContent.trim() !== 'Отмена') throw new Error('Expected focus on cancel');
+  await click('Отмена', document.querySelector('.confirm-modal[open]'));
+  if (window.reissueCalls) throw new Error('Reissued without confirmation');
+  window.failReissue = true;
+  await click('Перевыпустить ссылку');
+  await click('Перевыпустить ссылку', document.querySelector('.confirm-modal[open]'));
+  await waitFor(() => hasText('Ошибка перевыпуска'), 'failed reissue');
+  await click('Показать ссылку');
+  await waitFor(() => hasText('/test/gcore'), 'previous link preserved');
+  await click('Перевыпустить ссылку');
+  await click('Перевыпустить ссылку', document.querySelector('.confirm-modal[open]'));
+  await waitFor(() => window.reissueCalls === 1 && button('Показать ссылку'), 'link reissued');
+  await click('Показать ссылку');
+  await waitFor(() => hasText('/replacement1/gcore') && !hasText('/test/gcore'), 'new link');
+  checkOverflow('personal devices');
   await click('Показать QR');
   await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'), 'personal QR visible');
   await click('Скрыть QR');
   await waitFor(() => Boolean(button('Показать QR')) && button('Показать QR').getAttribute('aria-expanded') === 'false', 'personal QR toggled closed');
 
+  document.querySelector('.guest-access summary').click();
+  await waitFor(() => hasText('Активных гостевых ключей пока нет.'), 'empty guest list');
+  const nameInput = document.querySelector('.guest-form input');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(nameInput, 'Телефон');
+  nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  document.querySelector('.guest-form input[type=checkbox]').click();
+  await click('Создать гостевой ключ');
+  await waitFor(() => hasText('Узел Cloudflare AMS') && button('Копировать гостевую ссылку'), 'guest created');
+  await click('Копировать гостевую ссылку');
+  await waitFor(() => window.lastCopy === 'https://cdn.example.org/guest/' + 'a'.repeat(32) + '/sub', 'guest copied without owner key');
+  await click('QR-код гостя');
+  await waitFor(() => document.querySelector('img[alt="QR-код гостя"]'), 'guest QR');
+  checkOverflow('guest details');
+  await click('Отозвать доступ');
+  await waitFor(() => document.querySelector('.confirm-modal[open]'), 'revoke guest confirm');
+  await click('Отозвать доступ', document.querySelector('.confirm-modal[open]'));
+  await waitFor(() => !document.querySelector('.guest-key') && hasText('Ключ удалён.'), 'guest revoked');
+
   // 5. Combined VPN selector (no auto-publish, error + retry publish -> Hiddify & QR)
+  await click('Главная');
   const profileCombo = document.querySelector('.home-profile-select-wrap [role="combobox"]');
   profileCombo.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   await waitFor(() => document.querySelector('[role="listbox"]'), 'profile listbox open');
   [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes('Общий VPN')).click();
-  await waitFor(() => hasText('Общая подписка') && hasText('Готовых профилей:'), 'combined view');
+  await waitFor(() => hasText('Готовых профилей:'), 'combined count');
+  await click('Устройства');
+  await waitFor(() => hasText('Общая подписка'), 'combined view');
+  if (document.querySelector('.guest-access')) throw new Error('Guest scope leaked into combined view');
   if (window.publishCalls !== 0) throw new Error('Selecting Combined VPN must not auto-publish');
   await click('Опубликовать общую ссылку');
   await waitFor(() => hasText('Ошибка публикации теста') && button('Повторить публикацию'), 'publish failure retry');
   await click('Повторить публикацию');
+  await click('Показать ссылку');
   await waitFor(() => hasText('https://shared.example.org/combined') && button('Показать QR'), 'combined published');
   await click('Показать QR');
   await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'), 'combined QR visible');
   checkOverflow('home combined');
 
-  // 6. Stop VPN & verify Settings (7 sections, Country grouping, no manual scanner, Telegram toggle)
+  await click('Перевыпустить ссылку');
+  await click('Перевыпустить ссылку', document.querySelector('.confirm-modal[open]'));
+  await waitFor(() => window.reissueCalls === 2 && button('Показать ссылку'), 'combined reissued');
+  await click('Показать ссылку');
+  await waitFor(() => hasText('https://shared.example.org/new/combined'), 'combined new link');
+  await click('Главная');
+  // 6. Stop VPN and verify settings, country grouping and Telegram.
   await clickPower('Выключить VPN', 'connected');
   await waitFor(() => hasText('VPN выключен') && document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'disconnected', 'VPN off');
   await click('Все настройки');
@@ -313,7 +396,7 @@ async function checkRenderer() {
   document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await waitFor(() => !document.querySelector('[role="listbox"]'), 'country listbox closed');
 
-  // Open App section -> start Telegram while hidden -> enable "Показывать на главной"
+  // Start Telegram in settings and verify it appears under Devices.
   const openSection = async name => {
     if (innerWidth <= 820) {
       const mobileCombo = document.querySelector('.settings-mobile-nav [role="combobox"]');
@@ -327,14 +410,13 @@ async function checkRenderer() {
   await openSection('Приложение');
   await click('Запустить Telegram SOCKS5');
   await waitFor(() => button('Остановить Telegram SOCKS5'), 'telegram started while hidden');
-  const showTgCheckbox = [...document.querySelectorAll('label')].find(l => l.textContent.includes('Показывать на главной')).querySelector('input');
-  showTgCheckbox.click();
   await click('К подключению');
-  await waitFor(() => hasText('Telegram прокси'), 'telegram card visible on home');
-  checkOverflow('home with telegram');
-
-  // 7. Profiles screen -> Edit setup -> Wizard steps 1/2/3 cookie confirmation + install log + no footer
-  await click('Мои VPN');
+  await click('Устройства');
+  await waitFor(() => hasText('Telegram прокси'), 'telegram visible on devices');
+  checkOverflow('devices with telegram');
+  await click('Ещё');
+  await waitFor(() => button('Все настройки'), 'more');
+  await click('Профили');
   await waitFor(() => button('Добавить профиль') && button('Изменить настройку'), 'profiles screen');
   await click('Изменить настройку');
   await waitFor(() => document.querySelectorAll('.step').length === 4, 'wizard open');

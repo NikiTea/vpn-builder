@@ -94,7 +94,7 @@ export function registerVpnIpc(handle: TypedIpcHandle, ctx: MainContext): void {
   });
 
   handle('myvpn:diagnose', () => ctx.diagnoseConnection());
-  handle('myvpn:verifyTransfer', (_event, autoDisconnect) => ctx.verifyTransfer(Boolean(autoDisconnect)));
+  handle('myvpn:verifyTransfer', () => ctx.verifyTransfer());
 
   handle('myvpn:previewRoute', async (_event, domain: unknown, application: unknown, draft: unknown) => {
     if (

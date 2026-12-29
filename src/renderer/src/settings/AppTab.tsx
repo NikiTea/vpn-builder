@@ -175,21 +175,6 @@ export function AppTab({
           </span>
         </div>
 
-        <div className="ds-toggle-list">
-          <label className="ds-toggle-row">
-            <input
-              type="checkbox"
-              checked={Boolean(state?.showTelegramOnHome)}
-              disabled={busy}
-              onChange={(e) => onUpdateStateField({ showTelegramOnHome: e.target.checked })}
-            />
-            <div>
-              <div className="ds-toggle-title">{tr.tgShowOnHomeTitle}</div>
-              <div className="ds-toggle-desc">{tr.tgShowOnHomeDesc}</div>
-            </div>
-          </label>
-        </div>
-
         <div className="ds-actions">
           <button
             type="button"

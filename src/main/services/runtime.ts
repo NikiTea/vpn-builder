@@ -201,6 +201,7 @@ export function createMainContext(): MainContext {
         combinedActive: ctx.combinedActive && personalRunning,
         rules: personalRunning ? ctx.singbox.ruleStatus : undefined,
         recovery: ctx.recovery?.session === ctx.personalSessionEpoch ? ctx.recovery : undefined,
+        sessionStartedAt: personalRunning ? ctx.sessionStartedAt : undefined,
         sessionId: personalRunning ? ctx.personalSessionEpoch : undefined,
         nodeHealth: personalRunning && !ctx.reconnecting ? ctx.nodeHealth?.status : undefined,
       };
@@ -392,7 +393,7 @@ export function createMainContext(): MainContext {
     recordRecovery: (scenario, phase, mode, attempt) => recordRecovery(ctx, scenario, phase, mode, attempt),
     verifyRecovery: (scenario, attempt) => verifyRecovery(ctx, scenario, attempt),
     diagnoseConnection: () => diagnoseConnection(ctx),
-    verifyTransfer: (autoDisconnect) => verifyTransferConnection(ctx, autoDisconnect),
+    verifyTransfer: () => verifyTransferConnection(ctx),
     attemptTunnelFailover: (codeHint, sessionEpoch) => attemptTunnelFailover(ctx, codeHint, sessionEpoch),
     scheduleReconnect: (combined) => scheduleReconnect(ctx, combined),
     startBootstrapInternal: () => startBootstrapInternal(ctx),

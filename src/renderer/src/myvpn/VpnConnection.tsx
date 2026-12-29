@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, RefreshCw, Wand2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { ConnectionMode, ProxyStatus, PublicIpInfo, TrafficStats } from '../../../shared/types';
@@ -7,7 +7,7 @@ import { RecoveryDetails } from '../components/RecoveryDetails';
 import { VpnPowerButton } from '../components/VpnPowerButton';
 import { ConsoleDrawer, type LogEntry } from '../ConsoleDrawer';
 import { useI18n } from '../lib/i18nContext';
-import { MOTION_DISCLOSURE, MOTION_ENTER } from '../lib/motionTokens';
+import { MOTION_DISCLOSURE } from '../lib/motionTokens';
 import { isProblemAutoFixable, type VpnProblemAction, type VpnProblemDefinition } from '../lib/vpnProblems';
 import { ServicePicker } from '../ServicePicker';
 import type { DirectVpnChecks } from '../vpnDiagnostics';
@@ -45,7 +45,6 @@ interface ConnectionProps {
   isCombined?: boolean;
   readyProfilesCount?: number;
   onSelectTarget?: (value: string) => void;
-  onOpenProfiles?: () => void;
   onOpenModeDialog?: () => void;
   tunPermissionDenied?: boolean;
   onFallbackToProxy?: () => void;
@@ -62,7 +61,6 @@ interface ConnectionProps {
   onOpenAdvancedDiagnostics?: () => void;
   logs?: LogEntry[];
   connectionProblem?: VpnProblemDefinition | null;
-  connectionProblemAutoDisconnected?: boolean;
   fixingProblem?: boolean;
   onAutoFixProblem?: (problem: VpnProblemDefinition) => void;
   onDismissProblem?: () => void;
@@ -75,6 +73,7 @@ export function VpnConnection({
   status,
   busy,
   toggling,
+  traffic,
   connectionMode = 'proxy',
   nodes = [],
   selectedNodeTag = 'auto',
@@ -84,7 +83,6 @@ export function VpnConnection({
   isCombined = false,
   readyProfilesCount = 0,
   onSelectTarget,
-  onOpenProfiles,
   onOpenModeDialog,
   tunPermissionDenied = false,
   onFallbackToProxy,
@@ -101,7 +99,6 @@ export function VpnConnection({
   onOpenAdvancedDiagnostics,
   logs = [],
   connectionProblem = null,
-  connectionProblemAutoDisconnected = false,
   fixingProblem = false,
   onAutoFixProblem,
   onDismissProblem,
@@ -109,6 +106,11 @@ export function VpnConnection({
 }: ConnectionProps) {
   const { tr, locale } = useI18n();
   const [diagOpen, setDiagOpen] = useState(false);
+  const [openLogs, setOpenLogs] = useState(false);
+  const showLogs = () => {
+    setOpenLogs(true);
+    setDiagOpen(true);
+  };
 
   const { myVpnRunning, reconnecting, proxyProtectionActive, systemProxyEnabled, myVpnPort, tunActive } = status ?? {};
   const canStop = Boolean(myVpnRunning || reconnecting || systemProxyEnabled || proxyProtectionActive);
@@ -146,37 +148,37 @@ export function VpnConnection({
       : powerVisualState === 'connecting' || powerVisualState === 'reconnecting'
         ? tr.powerPleaseWait
         : tr.powerTapToConnect;
-  const modeChipLabel = connectionMode === 'tun' ? tr.modeChipTun : tr.modeChipProxy;
+  const modeChipLabel = (myVpnRunning ? tunActive : connectionMode === 'tun') ? tr.modeChipTun : tr.modeChipProxy;
 
   // Compute home diagnostic strip status (answers one question: did request pass through VPN?)
   const nodeHealth = status?.nodeHealth;
-  const pingMs =
-    tunnelCheck?.latencyMs ?? (nodeHealth?.active ? nodeHealth.delays[nodeHealth.active.tag] : undefined);
-  const stripChecking = Boolean(checkingTunnel && myVpnRunning && !reconnecting);
-  const stripText = stripChecking
-    ? tr.homeCheckTransferRunning
-    : myVpnRunning && !reconnecting && tunnelCheck
-      ? tunnelCheck.ok
-        ? pingMs != null
-          ? `${tr.homeCheckOk} · ${pingMs} ${tr.msUnit}`
-          : tr.homeCheckOk
-        : tr.homeCheckFail
-      : myVpnRunning && !reconnecting
-        ? tr.homeCheckNotRun
-        : connectionProblem
-          ? tr.homeCheckFail
-          : tr.statusOffShort;
-  const stripTone = stripChecking
-    ? 'muted'
-    : myVpnRunning && !reconnecting && tunnelCheck
-      ? tunnelCheck.ok
-        ? 'ok'
-        : 'err'
-      : connectionProblem
-        ? 'err'
-        : 'muted';
+  const active = nodeHealth?.active;
+  const pingMs = active ? nodeHealth?.delays[active.tag] : undefined;
+  const running = Boolean(myVpnRunning && !reconnecting);
+  const phase = nodeHealth?.phase;
+  const recovering = phase === 'degraded' || phase === 'unavailable';
+  const report = status?.recovery;
+  const restored = report?.phase === 'verified' && phase === 'ready' &&
+    (nodeHealth?.checkedAt ?? Date.now()) - report.startedAt - report.elapsedMs < 10_000;
+  const stripText = checkingTunnel ? tr.homeCheckTransferRunning
+    : reconnecting ? tr.statusReconnectingShort
+    : !running ? tr.statusOffShort
+    : phase === 'offline' ? tr.activeNodeOffline
+    : recovering ? tr.homeRetrying
+    : phase === 'unknown' ? tr.activeNodeUnknown
+    : tunnelCheck && !tunnelCheck.ok ? tr.problemCheckFailedBadge
+    : report?.phase === 'checking' ? tr.homeCheckRunning
+    : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? tr.homeCheckFail
+    : restored ? tr.homeRestored
+    : phase === 'ready' || tunnelCheck?.ok ? tr.homeHealthy
+    : !nodeHealth ? tr.homeCheckNotRun
+    : tr.homeCheckRunning;
+  const stripTone = checkingTunnel || !running || report?.phase === 'checking' ? 'muted'
+    : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? 'warn'
+    : recovering || phase === 'offline' || phase === 'unknown' || tunnelCheck?.ok === false ? 'warn'
+    : phase === 'ready' || tunnelCheck?.ok ? 'ok' : 'muted';
 
-  // Compute 3 independent rows inside "Подробнее"
+  // Render only diagnostics already available for this session.
   const subRow = directChecks
     ? directChecks.subscription.ok
       ? {
@@ -240,17 +242,7 @@ export function VpnConnection({
         nodeHealth?.phase === 'unavailable')
   );
   const subFailed = Boolean(directChecks && !directChecks.subscription.ok);
-  const tunnelFailedUnknown = Boolean(
-    myVpnRunning && !reconnecting && tunnelCheck && !tunnelCheck.ok && !noNodes && !pinnedNodeFailed && !subFailed && rulesFailedNames.length === 0
-  );
-
-  const handleToggleDiag = () => {
-    const next = !diagOpen;
-    setDiagOpen(next);
-    if (next && !directChecks && !checkingDiagnostics && onRunDiagnostics) {
-      onRunDiagnostics();
-    }
-  };
+  const handleToggleDiag = () => setDiagOpen(open => !open);
 
   return (
     <section className="card vpn-connection home-connection-card" aria-labelledby="vpn-connection-title">
@@ -269,16 +261,6 @@ export function VpnConnection({
               options={profileOptions}
             />
           </div>
-          {onOpenProfiles && (
-            <button
-              type="button"
-              className="ds-btn ds-btn-ghost home-profiles-btn"
-              disabled={busy}
-              onClick={onOpenProfiles}
-            >
-              {tr.myVpnsBtn}
-            </button>
-          )}
         </div>
       )}
 
@@ -291,7 +273,8 @@ export function VpnConnection({
       <div className="home-power-area">
         <VpnPowerButton
           state={powerVisualState}
-          sessionId={status?.sessionId}
+          key={status?.sessionId}
+          sessionStartedAt={status?.sessionStartedAt}
           ariaLabel={powerLabel}
           statusTitle={powerStatusTitle}
           statusSubtitle={powerStatusSubtitle}
@@ -307,21 +290,29 @@ export function VpnConnection({
           </p>
         )}
 
+        {running && active && (
+          <div className="home-node-summary">
+            <span>{active.name || active.ip}</span>
+            {pingMs != null && <span className="muted"> · {pingMs} {tr.msUnit}</span>}
+          </div>
+        )}
         {onOpenModeDialog && (
           <div className="home-mode-wrap">
             <button
               type="button"
               className="ds-btn ds-btn-ghost sm home-mode-chip"
               disabled={busy}
+              title={canStop ? tr.modeStopToChange : undefined}
               onClick={onOpenModeDialog}
             >
               <span>{modeChipLabel}</span>
               <ChevronDown size={14} aria-hidden="true" />
             </button>
-            {canStop && <span className="muted home-mode-lock-note">{tr.modeStopToChange}</span>}
           </div>
         )}
       </div>
+
+      <TrafficStrip active={running} externalTraffic={traffic} compact />
 
       {tunPermissionDenied && onFallbackToProxy && (
         <div className="alert err home-inline-alert" role="alert">
@@ -339,7 +330,7 @@ export function VpnConnection({
       {!isCombined && !ready && <p className="warn">{tr.connFinishWizardWarn}</p>}
       {!isCombined && ready && noNodes && <p className="warn">{tr.diagFixNoNodesTitle}</p>}
 
-      {status?.recovery && (
+      {status?.recovery && (diagOpen || status.recovery.phase === 'stopped') && (
         <RecoveryDetails key={status.recovery.session + status.recovery.phase} report={status.recovery} />
       )}
 
@@ -348,9 +339,7 @@ export function VpnConnection({
           <div className="home-problem-head">
             <div className="home-problem-title-wrap">
               <span className="home-problem-badge">
-                {!canStop && connectionProblemAutoDisconnected
-                  ? tr.problemAutoDisconnectedBadge
-                  : tr.problemCheckFailedBadge}
+                {tunnelCheck?.ok === false ? tr.problemCheckFailedBadge : tr.errStartVpn}
               </span>
               <strong className="home-problem-title">
                 <AlertTriangle size={15} aria-hidden="true" />
@@ -396,7 +385,7 @@ export function VpnConnection({
                 disabled={busy || fixingProblem}
                 onClick={() => {
                   if (connectionProblem.action === 'open-logs') {
-                    setDiagOpen(true);
+                    showLogs();
                   } else {
                     onProblemAction(connectionProblem.action!);
                   }
@@ -408,7 +397,7 @@ export function VpnConnection({
             <button
               type="button"
               className="ds-btn sm"
-              onClick={() => setDiagOpen(true)}
+              onClick={showLogs}
             >
               {tr.problemOpenLogsBtn}
             </button>
@@ -443,22 +432,22 @@ export function VpnConnection({
             style={{ overflow: 'hidden' }}
           >
             <dl className="home-diag-rows">
-              <div>
+              {(directChecks || checkingDiagnostics) && <div>
                 <dt>{tr.diagRowSub}</dt>
                 <dd className={checkingDiagnostics ? 'muted' : subRow.tone}>
                   {checkingDiagnostics ? tr.checking : subRow.text}
                 </dd>
-              </div>
+              </div>}
               <div>
                 <dt>{tr.diagRowNode}</dt>
                 <dd className={checkingDiagnostics ? 'muted' : nodeRow.tone}>
                   {checkingDiagnostics ? tr.checking : nodeRow.text}
                 </dd>
               </div>
-              <div>
+              {(checkingTunnel || tunnelCheck) && <div>
                 <dt>{tr.diagRowTunnel}</dt>
                 <dd className={tunnelRow.tone}>{tunnelRow.text}</dd>
-              </div>
+              </div>}
             </dl>
 
             {/* Exact problem-specific remediation */}
@@ -495,36 +484,19 @@ export function VpnConnection({
                   </button>
                 </div>
               )}
-              {tunnelFailedUnknown && (
-                <div className="home-diag-fix-row">
-                  <span className="err">
-                    {tr.diagRowTunnel}: {tunnelCheck?.error || tr.homeCheckFail}
-                    {tunnelCheck?.at
-                      ? ` · ${tunnelCheck.at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}`
-                      : ''}
-                  </span>
-                  <div className="row-wrap">
-                    {onRunDiagnostics && (
-                      <button type="button" className="sm primary" disabled={busy} onClick={onRunDiagnostics}>
-                        {tr.diagFixUnknownBtn}
-                      </button>
-                    )}
-                    {onExportDiagnostics && (
-                      <button type="button" className="sm" disabled={busy} onClick={onExportDiagnostics}>
-                        {tr.diagSaveReportBtn}
-                      </button>
-                    )}
-                  </div>
-                </div>
+              {tunnelCheck?.ok === false && onExportDiagnostics && (
+                <button type="button" className="sm" disabled={busy} onClick={onExportDiagnostics}>
+                  {tr.diagSaveReportBtn}
+                </button>
               )}
             </div>
 
             <div className="home-diag-logs">
-              <ConsoleDrawer logs={logs} title={tr.homeDiagLogsTitle} defaultOpen />
+              <ConsoleDrawer logs={logs} title={tr.homeDiagLogsTitle} defaultOpen={openLogs} />
             </div>
 
             <div className="home-diag-footer">
-              {onRunDiagnostics && (
+              {running && onRunDiagnostics && (
                 <button
                   type="button"
                   className="ds-btn sm"
@@ -533,7 +505,7 @@ export function VpnConnection({
                   onClick={onRunDiagnostics}
                 >
                   <RefreshCw size={14} aria-hidden="true" />
-                  {tr.diagRetryBtn}
+                  {tr.homeFullTest}
                 </button>
               )}
               {onOpenAdvancedDiagnostics && (

@@ -1,6 +1,6 @@
 {
   "name": "vpn-builder-app",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "description": "Пошаговый мастер сборки личного VPN (Cloudflare Pages BPB + Gcore Free CDN)",
   "author": "VPN Builder <noreply@vpnbuilder.dev>",
   "homepage": "https://github.com/NikiTea/vpn-builder",

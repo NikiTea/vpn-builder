@@ -11,6 +11,7 @@ import {
   unwrapCf,
   type CfLogFn,
 } from './cloudflare';
+import { guestWorkerSource } from './guestWorker';
 import { loadState, updateState } from './store';
 
 const COMPAT_DATE = '2026-06-03';
@@ -47,10 +48,15 @@ export function validateGeneratedSubscription(state: BuilderState): string[] {
 export async function publishCombinedSubscription(
   profiles: BuilderState[], bootstrapPort: number | null, onLog: CfLogFn,
 ): Promise<string> {
+  const { accId, token } = await ensureAccountInfo(bootstrapPort, onLog);
+  return writeCombinedSubscription(await loadState(), profiles, accId, token, bootstrapPort);
+}
+
+async function writeCombinedSubscription(
+  state: BuilderState, profiles: BuilderState[], accId: string, token: string, bootstrapPort: number | null,
+): Promise<string> {
   const links = profiles.flatMap(validateGeneratedSubscription);
   if (!links.length || links.length > 1000) throw new Error('Общая подписка должна содержать от 1 до 1000 узлов.');
-  const { accId, token } = await ensureAccountInfo(bootstrapPort, onLog);
-  const state = await loadState();
   if (!state.kvNamespaceId || !state.gcoreDomain || !state.mainDomain) throw new Error('Сначала опубликуйте текущий профиль.');
   const response = await cfRequest(token, '/accounts/' + encodeURIComponent(accId) + '/storage/kv/namespaces/' +
     encodeURIComponent(state.kvNamespaceId) + '/values/' + encodeURIComponent('builder-combined-' + state.securePath), {
@@ -137,7 +143,8 @@ export function getRawWorkerPath(): string {
 export async function ensureAccountInfo(
   bootstrapPort: number | null,
   onLog: CfLogFn,
-  explicitApiToken?: string
+  explicitApiToken?: string,
+  expectedAccountId?: string
 ): Promise<{ accId: string; accEmail: string; token: string }> {
   const state = await loadState();
   const apiToken = (explicitApiToken ?? state.cfApiToken)?.trim() || '';
@@ -197,6 +204,9 @@ export async function ensureAccountInfo(
     throw new Error('Не найдено ни одного аккаунта Cloudflare.');
   }
   const accId = selectedAccount.id;
+  if (expectedAccountId && accId !== expectedAccountId) {
+    throw new Error('Для перевыпуска нужен исходный аккаунт Cloudflare.');
+  }
   if (accounts.length > 1) {
     onLog(
       `Найдено ${accounts.length} аккаунтов Cloudflare — выбран «${selectedAccount.name}» (${accId}).`,
@@ -223,7 +233,8 @@ export async function ensureAccountInfo(
 export async function deployBpbPages(
   bootstrapPort: number | null,
   onLog: CfLogFn,
-  gcoreDomain?: string
+  gcoreDomain?: string,
+  reissue?: { combinedProfiles?: BuilderState[] }
 ): Promise<BuilderState> {
   const rawWorkerPath = getRawWorkerPath();
   if (!fs.existsSync(rawWorkerPath)) {
@@ -234,9 +245,16 @@ export async function deployBpbPages(
   }
 
   const draft = await loadState();
+  if (reissue && (!draft.mainDomain || !draft.gcoreDomain || draft.pendingGcoreDomain || !draft.securePath)) {
+    throw new Error('Сначала завершите настройку профиля.');
+  }
   validateGeneratedSubscription({ ...draft, gcoreDomain: gcoreDomain || draft.gcoreDomain });
-  const { accId, accEmail, token } = await ensureAccountInfo(bootstrapPort, onLog);
-  const state = await loadState();
+  const { accId, accEmail, token } = await ensureAccountInfo(
+    bootstrapPort, onLog, undefined, reissue ? draft.accId || draft.cfAccountId : undefined
+  );
+  const persisted = await loadState();
+  // Only rotate the subscription path. Existing VPN and Telegram credentials stay intact.
+  const state = reissue ? { ...persisted, securePath: crypto.randomBytes(18).toString('base64url') } : persisted;
   const useExplicitToken = Boolean(state.cfApiToken?.trim());
   const rawTargetDomain =
     gcoreDomain !== undefined && gcoreDomain.trim() !== '' ? gcoreDomain : state.gcoreDomain;
@@ -316,6 +334,12 @@ export async function deployBpbPages(
     { bootstrapPort, useExplicitToken }
   );
   let project: { subdomain?: string };
+  if (reissue) {
+    const currentProject = unwrapCf(getProjResp, 'Get Pages project');
+    if (!currentProject?.subdomain || currentProject.subdomain !== draft.mainDomain) {
+      throw new Error('Не удалось подтвердить исходный проект Cloudflare Pages.');
+    }
+  }
   if (getProjResp.status === 404) {
     const createProjResp = await cfRequest<{ subdomain?: string }>(
       token,
@@ -347,7 +371,7 @@ export async function deployBpbPages(
     project = unwrapCf(patchProjResp, 'Patch Pages project');
   }
 
-  const mainDomain = project?.subdomain || `${state.projectName}.pages.dev`;
+  const mainDomain = project?.subdomain || (reissue && draft.mainDomain) || `${state.projectName}.pages.dev`;
 
   const rawWorker = fs.readFileSync(rawWorkerPath, 'utf8');
   if (path.basename(rawWorkerPath) === 'raw-worker.override.js') {
@@ -383,6 +407,7 @@ export async function deployBpbPages(
   const nodesJson = safeJsonForScript(normalizedNodes);
 
   const gcoreWrapper = `
+${guestWorkerSource}
 const __gcoreSubWrapper = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -390,6 +415,9 @@ const __gcoreSubWrapper = {
     const host = ${JSON.stringify(gcoreHost)};
     const uuid = EMBEDED_SETTINGS.vlUUID;
     const nodes = ${nodesJson};
+    if (url.pathname.startsWith("/guest/")) {
+      return __guestRequest(request, env, ctx, url, host, nodes, "${utlsFingerprint}");
+    }
     if (url.pathname === base + "/combined") {
       let saved;
       try { saved = await env.kv.get("builder-combined-" + EMBEDED_SETTINGS.securePath, "json"); } catch {}
@@ -451,6 +479,10 @@ const __gcoreSubWrapper = {
         }
       });
     }
+    // Match only subscription tokens. BPB handles WebSocket routes such as /vl/gcore.
+    if (/^[/][A-Za-z0-9_-]{4,128}[/](?:gcore|combined|warp)$/.test(url.pathname)) {
+      return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+    }
     return Bo.fetch(request, env, ctx);
   }
 };
@@ -495,6 +527,11 @@ export { __gcoreSubWrapper as default };
     },
   ]);
 
+  if (reissue?.combinedProfiles) {
+    // Stage the new KV record before switching the public route.
+    await writeCombinedSubscription({ ...state, kvNamespaceId: kvNs.id }, reissue.combinedProfiles, accId, token, bootstrapPort);
+  }
+
   const deployResp = await cfRequest<{
     id?: string;
     url?: string;
@@ -513,10 +550,9 @@ export { __gcoreSubWrapper as default };
   );
   const deployment = unwrapCf(deployResp, 'Deploy Pages worker');
 
-  if (
-    deployment?.id &&
-    !(deployment.latest_stage?.name === 'deploy' && deployment.latest_stage?.status === 'success')
-  ) {
+  let confirmed = deployment?.latest_stage?.name === 'deploy' && deployment.latest_stage.status === 'success';
+  if (deployment?.latest_stage?.status === 'failure') throw new Error('Cloudflare Pages: ошибка публикации.');
+  if (deployment?.id && !confirmed) {
     const encodedDeploymentId = encodeURIComponent(deployment.id);
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise((r) => setTimeout(r, 2000));
@@ -530,6 +566,7 @@ export { __gcoreSubWrapper as default };
       if (!statusResp.ok || !statusResp.data?.success) continue;
       const stage = statusResp.data.result?.latest_stage;
       if (stage?.name === 'deploy' && stage.status === 'success') {
+        confirmed = true;
         break;
       }
       if (stage?.status === 'failure') {
@@ -538,9 +575,12 @@ export { __gcoreSubWrapper as default };
     }
   }
 
+  if (!confirmed) throw new Error('Cloudflare Pages не подтвердил публикацию. Повторите попытку.');
   onLog(`Успешно задеплоено на ${mainDomain}`, 'info');
   return await updateState({
+    ...(reissue ? { securePath: state.securePath } : {}),
     mainDomain,
+    guestWorkerVersion: '1',
     gcoreDomain: normalizedGcoreDomain,
     pendingGcoreDomain: undefined,
   });

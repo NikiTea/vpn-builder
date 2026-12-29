@@ -119,11 +119,6 @@ main.home-main {
   text-overflow: ellipsis;
 }
 
-.home-profiles-btn {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
 .home-combined-meta {
   text-align: center;
   font-size: 13px;
@@ -153,11 +148,6 @@ main.home-main {
   padding: 5px 12px;
   min-height: 30px;
   font-size: 12.5px;
-}
-
-.home-mode-lock-note {
-  font-size: 12px;
-  text-align: center;
 }
 
 .home-inline-alert {
@@ -781,4 +771,78 @@ main.home-main {
 :root[data-theme='light'] .mode-option-card.is-selected {
   background: #dbeafe !important;
   border-color: #2563eb !important;
+}
+
+.home-header > .muted { overflow-wrap: anywhere; }
+
+.home-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.home-nav .ds-btn {
+  flex-direction: column;
+  font-size: clamp(11px, 3vw, 13px);
+  padding: 8px 1px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.home-nav .ds-btn[aria-current='page'] {
+  background: var(--stroke);
+  color: inherit;
+}
+
+.home-node-summary, .home-rates {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.home-power-area .home-node-summary {
+  font-size: 14px;
+}
+
+.home-connection-card .home-rates {
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+@media (min-width: 600px) {
+  .home-nav .ds-btn { flex-direction: row; }
+}
+
+.guest-access {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.guest-access > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.guest-body, .guest-form, .guest-key {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.guest-body { padding: 2px 20px 20px; }
+.guest-key { border-top: 1px solid var(--stroke); padding-top: 14px; gap: 8px; }
+.guest-form { grid-template-columns: minmax(0, 1fr); }
+.guest-form .field { min-width: 0; margin: 0; }
+.guest-form .guest-activity { display: flex; align-items: center; gap: 8px; }
+.guest-activity input { flex-shrink: 0; width: 16px; height: 16px; }
+.guest-form > :nth-child(n+3) { grid-column: 1 / -1; }
+.guest-key img { max-width: 100%; height: auto; }
+.guest-loading { border-radius: 8px; padding: 10px; background: var(--stroke); }
+@media (min-width: 540px) {
+  .guest-form { grid-template-columns: minmax(0, 1fr) minmax(150px, 0.6fr); }
 }

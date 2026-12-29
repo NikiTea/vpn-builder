@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { toast } from 'sonner';
 import type {
@@ -27,13 +27,11 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     tgSocksLink,
     actionLockRef,
     prevMyVpnRunningRef,
-    connectionRevision,
     setState,
     setStatus,
     setBusy,
     setAction,
     setBanner,
-    setTgLan,
     setModeDialog,
     selectedTarget,
     activeProfileId,
@@ -51,21 +49,19 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
   const [loadingDetailedProfiles, setLoadingDetailedProfiles] = useState(false);
   const [publicIp, setPublicIp] = useState<PublicIpInfo | null>(null);
   const [checkingPublicIp, setCheckingPublicIp] = useState(false);
-  const [combinedPublishedUrl, setCombinedPublishedUrl] = useState('');
+  const [published, setPublished] = useState<{ path: string; url: string } | null>(null);
+  const combinedPublishedUrl = published && published.path === state?.securePath ? published.url : '';
   const [combinedPublishError, setCombinedPublishError] = useState('');
   const [publishingCombined, setPublishingCombined] = useState(false);
-  const [combinedQrDataUrl, setCombinedQrDataUrl] = useState('');
+  const [combinedQr, setCombinedQr] = useState<{ url: string; data: string } | null>(null);
   const [tunnelCheck, setTunnelCheck] = useState<{ ok: boolean; at: Date; latencyMs?: number; error?: string } | null>(
     null
   );
   const [checkingTunnel, setCheckingTunnel] = useState(false);
   const [tunPermissionDenied, setTunPermissionDenied] = useState(false);
   const [connectionProblem, setConnectionProblem] = useState<VpnProblemDefinition | null>(null);
-  const [connectionProblemAutoDisconnected, setConnectionProblemAutoDisconnected] = useState(false);
   const [fixingProblem, setFixingProblem] = useState(false);
   const tunnelCheckRevRef = useRef(0);
-  const inFlightAutoDisconnectRevRef = useRef<number | null>(null);
-  const checkedSessionIdRef = useRef<number | null>(null);
   const ipCheckRevisionRef = useRef(0);
 
   const isTunPermissionError = (msg?: string): boolean =>
@@ -73,133 +69,59 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
 
   useEffect(() => {
     if (!combinedPublishedUrl) {
-      setCombinedQrDataUrl('');
+      setCombinedQr(null);
       return;
     }
     let cancelled = false;
     QRCode.toDataURL(combinedPublishedUrl, { width: 190, margin: 1 })
       .then((data) => {
-        if (!cancelled) setCombinedQrDataUrl(data);
+        if (!cancelled) setCombinedQr({ url: combinedPublishedUrl, data });
       })
       .catch(() => {
-        if (!cancelled) setCombinedQrDataUrl('');
+        if (!cancelled) setCombinedQr(null);
       });
     return () => {
       cancelled = true;
     };
   }, [combinedPublishedUrl]);
 
-  const runTunnelCheck = async (autoDisconnectOnFail = false) => {
+  // The main process already checks the active route and its reserves. Only
+  // an explicit user action should transfer a test payload.
+  const runTunnelCheck = async () => {
+    if (checkingTunnel || !status?.myVpnRunning || status.reconnecting) return;
     const rev = ++tunnelCheckRevRef.current;
-    if (autoDisconnectOnFail) inFlightAutoDisconnectRevRef.current = rev;
-    else inFlightAutoDisconnectRevRef.current = null;
     setCheckingTunnel(true);
     try {
-      const hasTransferCheck = typeof window.vpnApi.verifyVpnTransfer === 'function';
-      const res: TransferCheckResult = hasTransferCheck
-        ? await window.vpnApi.verifyVpnTransfer(autoDisconnectOnFail)
-        : await window.vpnApi.diagnoseMyVpn();
-      if (rev !== tunnelCheckRevRef.current) return;
-      if (res.canceled) return;
-      if (res.ok) {
-        if (res.status) setStatus(res.status);
-        setTunnelCheck({ ok: true, at: new Date(), latencyMs: res.latencyMs });
-        setConnectionProblem(null);
-        setConnectionProblemAutoDisconnected(false);
-      } else {
-        const recentLogs = [
-          ...(Array.isArray(res.recentLogs) ? res.recentLogs : []),
-          ...core.logs.slice(-16).map((entry) => `[${entry.source}] ${entry.message}`),
-        ];
-        const problem = diagnoseVpnProblem({
-          error: res.error,
-          failedStage: res.failedStage,
-          bytesDownloaded: res.bytesDownloaded,
-          bytesUploaded: res.bytesUploaded,
-          recentLogs,
-          state,
-          status: res.status ?? status,
-          locale,
-        });
-        let latestStatus = res.status;
-        let autoDisconnected = Boolean(res.autoDisconnected);
-        if (autoDisconnectOnFail && !autoDisconnected) {
-          try {
-            const stopped = await window.vpnApi.stopMyVpn();
-            latestStatus = stopped;
-            autoDisconnected = !stopped.myVpnRunning && !stopped.systemProxyEnabled && !stopped.reconnecting;
-          } catch {
-            // Keep problem card visible even if stop returned an error
-          }
-        }
-        if (rev !== tunnelCheckRevRef.current) return;
-        if (latestStatus) setStatus(latestStatus);
-        setCheckingTunnel(false);
-        setTunnelCheck({ ok: false, at: new Date(), latencyMs: res.latencyMs, error: res.error });
-        setConnectionProblem(problem);
-        setConnectionProblemAutoDisconnected(autoDisconnected);
-      }
-    } catch (err) {
-      if (rev !== tunnelCheckRevRef.current) return;
-      const errMsg = err instanceof Error ? err.message : tr.errProxyCheck;
-      const problem = diagnoseVpnProblem({
-        error: errMsg,
-        recentLogs: core.logs.slice(-16).map((entry) => `[${entry.source}] ${entry.message}`),
-        state,
-        status,
-        locale,
-      });
-      let autoDisconnected = false;
-      if (autoDisconnectOnFail) {
-        try {
-          const stopped = await window.vpnApi.stopMyVpn();
-          setStatus(stopped);
-          autoDisconnected = !stopped.myVpnRunning && !stopped.systemProxyEnabled && !stopped.reconnecting;
-        } catch {
-          // ignore
-        }
-      }
-      if (rev !== tunnelCheckRevRef.current) return;
-      setCheckingTunnel(false);
-      setTunnelCheck({ ok: false, at: new Date(), error: errMsg });
-      setConnectionProblem(problem);
-      setConnectionProblemAutoDisconnected(autoDisconnected);
+      const result: TransferCheckResult = await window.vpnApi.verifyVpnTransfer()
+        .catch((error) => ({ ok: false, error: String(error) }));
+      if (rev !== tunnelCheckRevRef.current || result.canceled) return;
+      setTunnelCheck({ ok: result.ok, at: new Date(), latencyMs: result.latencyMs, error: result.error });
+      setConnectionProblem(result.ok ? null : diagnoseVpnProblem({
+        error: result.error, failedStage: result.failedStage,
+        bytesDownloaded: result.bytesDownloaded, bytesUploaded: result.bytesUploaded,
+        recentLogs: [...(result.recentLogs ?? []), ...core.logs.slice(-16).map(entry => entry.message)],
+        state, status, locale,
+      }));
     } finally {
-      if (inFlightAutoDisconnectRevRef.current === rev) inFlightAutoDisconnectRevRef.current = null;
       if (rev === tunnelCheckRevRef.current) setCheckingTunnel(false);
     }
   };
 
+  const connectionKey = [activeProfileId, status?.sessionId, status?.myVpnRunning,
+    status?.nodeHealth?.active?.tag, state?.selectedNodeTag,
+    status?.recovery?.phase === 'verified' ? status.recovery.startedAt : undefined].join('/');
+  const previousConnection = useRef(connectionKey);
   useEffect(() => {
-    checkedSessionIdRef.current = null;
-    inFlightAutoDisconnectRevRef.current = null;
-    tunnelCheckRevRef.current += 1;
+    if (previousConnection.current === connectionKey) return;
+    previousConnection.current = connectionKey;
+    tunnelCheckRevRef.current++;
     setTunnelCheck(null);
     setCheckingTunnel(false);
-  }, [activeProfileId, selectedTarget, state?.selectedNodeTag]);
-
-  useEffect(() => {
-    if (!window.vpnApi || !status?.myVpnRunning || status.reconnecting) {
-      checkedSessionIdRef.current = null;
-      setCheckingTunnel(false);
-      if (inFlightAutoDisconnectRevRef.current !== tunnelCheckRevRef.current) {
-        tunnelCheckRevRef.current += 1;
-      }
-      return;
-    }
-    const sessionKey = status.sessionId ?? -1;
-    if (checkedSessionIdRef.current === sessionKey) return;
-    checkedSessionIdRef.current = sessionKey;
-    setTunnelCheck(null);
-    void runTunnelCheck(true);
-  }, [
-    activeProfileId,
-    selectedTarget,
-    status?.sessionId,
-    status?.myVpnRunning,
-    status?.reconnecting,
-    state?.selectedNodeTag,
-  ]);
+    setConnectionProblem(null);
+    ipCheckRevisionRef.current++;
+    setPublicIp(null);
+    setCheckingPublicIp(false);
+  }, [connectionKey]);
 
   const handleCheckPublicIp = async () => {
     const rev = ++ipCheckRevisionRef.current;
@@ -216,21 +138,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     }
   };
 
-  useEffect(() => {
-    if (!window.vpnApi || !status?.myVpnRunning || status.reconnecting) {
-      ipCheckRevisionRef.current += 1;
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      void handleCheckPublicIp();
-    }, 800);
-    return () => {
-      window.clearTimeout(timer);
-      ipCheckRevisionRef.current += 1;
-    };
-  }, [status?.myVpnRunning, status?.reconnecting, status?.nodeHealth?.active?.tag]);
-
-  const refreshDetailedProfiles = async () => {
+  const refreshDetailedProfiles = useCallback(async () => {
     if (!window.vpnApi) return;
     setLoadingDetailedProfiles(true);
     try {
@@ -240,11 +148,46 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     } finally {
       setLoadingDetailedProfiles(false);
     }
-  };
+  }, [setBanner]);
 
   useEffect(() => {
     if (step === 4 && (finalTab === 'all' || finalTab === 'main')) void refreshDetailedProfiles();
-  }, [step, finalTab]);
+  }, [step, finalTab, refreshDetailedProfiles]);
+
+  const combinedOwner = useRef(activeProfileId);
+  useEffect(() => {
+    if (combinedOwner.current === activeProfileId) return;
+    combinedOwner.current = activeProfileId;
+    setPublished(null);
+    setCombinedPublishError('');
+  }, [activeProfileId]);
+
+  const handleReissueLink = async () => {
+    if (busy || publishingCombined || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setBusy(true);
+    setAction('reissue');
+    setBanner(null);
+    try {
+      const target = selectedTarget === COMBINED_TARGET_ID ? 'combined' : 'personal';
+      const result = await window.vpnApi.reissueSubscription(target, activeProfileId);
+      if (!result.ok) {
+        setBanner({ type: 'err', text: result.error });
+        return;
+      }
+      setState(result.state);
+      clearTestResults();
+      setPublished(result.combinedUrl ? { path: result.state.securePath, url: result.combinedUrl } : null);
+      setCombinedPublishError('');
+      toast.success(tr.linkReissued);
+    } catch {
+      setBanner({ type: 'err', text: tr.linkRetry });
+    } finally {
+      actionLockRef.current = false;
+      setBusy(false);
+      setAction('');
+    }
+  };
 
   const handlePublishCombinedLink = async () => {
     if (publishingCombined || actionLockRef.current) return;
@@ -253,7 +196,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     try {
       const res = await window.vpnApi.publishCombinedSubscription();
       if (res.ok && res.url) {
-        setCombinedPublishedUrl(res.url);
+        setPublished({ path: state?.securePath ?? '', url: res.url });
         setCombinedPublishError('');
         toast.success(tr.toastSubPublished);
       } else {
@@ -273,6 +216,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
         setState(res.state);
         tunnelCheckRevRef.current += 1;
         setTunnelCheck(null);
+        setCheckingTunnel(false);
         const label =
           tag === 'auto'
             ? tr.nodeModeAuto
@@ -403,8 +347,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     setTunPermissionDenied(false);
     try {
       if (status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting) {
-        inFlightAutoDisconnectRevRef.current = null;
-        checkedSessionIdRef.current = null;
         tunnelCheckRevRef.current += 1;
         setCheckingTunnel(false);
         const s = await window.vpnApi.stopMyVpn();
@@ -412,7 +354,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
         setBanner(s.lastError ? { type: 'err', text: s.lastError } : null);
       } else {
         setConnectionProblem(null);
-        setConnectionProblemAutoDisconnected(false);
         const res = await window.vpnApi.startMyVpn();
         setStatus(res.status);
         if (res.state) setState(res.state);
@@ -553,14 +494,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     }
   };
 
-  const handleSwitchToAutoNodeAndRecheck = async () => {
-    await handleSelectNode('auto');
-    if (status?.myVpnRunning && !status.reconnecting) {
-      await runTunnelCheck();
-    }
-    await networkTests.handleRunDiagnostics(true);
-  };
-
   const handleOpenTgExternal = async () => {
     try {
       const res = await window.vpnApi.openExternal(tgSocksLink);
@@ -625,16 +558,16 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     combinedPublishedUrl,
     combinedPublishError,
     publishingCombined,
-    combinedQrDataUrl,
+    combinedQrDataUrl: combinedQr?.url === combinedPublishedUrl ? combinedQr.data : '',
+    reissuing: core.action === 'reissue',
+    handleReissueLink,
     tunnelCheck,
     checkingTunnel,
     tunPermissionDenied,
     connectionProblem,
-    connectionProblemAutoDisconnected,
     fixingProblem,
     dismissConnectionProblem: () => {
       setConnectionProblem(null);
-      setConnectionProblemAutoDisconnected(false);
     },
     handleAutoFixProblem: async (problem: VpnProblemDefinition) => {
       if (actionLockRef.current || fixingProblem || !state) return;
@@ -646,8 +579,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
       try {
         // Stop VPN first if still running so new settings take effect cleanly
         if (status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting) {
-          inFlightAutoDisconnectRevRef.current = null;
-          checkedSessionIdRef.current = null;
           tunnelCheckRevRef.current += 1;
           setCheckingTunnel(false);
           const stopped = await window.vpnApi.stopMyVpn();
@@ -799,7 +730,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
         }
 
         setConnectionProblem(null);
-        setConnectionProblemAutoDisconnected(false);
         if (appliedSteps.length > 0) {
           toast.info(appliedSteps.join(' · '));
         }
@@ -836,7 +766,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     handlePowerClick,
     handleConfirmModeChoice,
     handleFallbackToProxy,
-    handleSwitchToAutoNodeAndRecheck,
     handleOpenTgExternal,
     handleToggleTgProxy,
     handlePublishSubscription,

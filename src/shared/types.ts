@@ -92,6 +92,7 @@ export interface BuilderState {
   trPass: string;
   securePath: string;
   kvNamespaceId?: string;
+  guestWorkerVersion?: string;
   mainDomain?: string;
   customDomain?: string;
   zoneId?: string;
@@ -191,6 +192,7 @@ export interface ProxyStatus {
   nodeHealth?: NodeHealthStatus;
   rules?: RuleStatus;
   sessionId?: number;
+  sessionStartedAt?: number;
   bootstrapConfigured: boolean;
   bootstrapRunning: boolean;
   bootstrapPort: number | null;
@@ -305,7 +307,7 @@ export interface VpnRecovery {
   session: number;
   startedAt: number;
   elapsedMs: number;
-  scenario: 'backup-route' | 'process-exit' | 'backup-node' | 'port-busy' | 'startup';
+  scenario: 'network' | 'backup-route' | 'process-exit' | 'backup-node' | 'port-busy' | 'startup';
   phase: 'retrying' | 'checking' | 'verified' | 'unconfirmed' | 'stopped';
   attempt: number;
   mode: 'proxy' | 'tun';
@@ -324,6 +326,5 @@ export interface TransferCheckResult {
   failedStage?: 'ping' | 'download' | 'upload';
   error?: string;
   recentLogs?: string[];
-  autoDisconnected?: boolean;
   status?: ProxyStatus;
 }

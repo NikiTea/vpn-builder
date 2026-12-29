@@ -164,3 +164,16 @@ test('failed service search preserves the active selection and manual choice cle
   await f.health.select(nodes[0].tag);
   assert.equal(f.health.status.serviceGoal, undefined);
 });
+
+test('an offline session recovers automatically without restarting or changing a pinned node', { timeout: 5000 }, async t => {
+  const options = { online: false, mode: nodes[0].tag, probe: () => 55 };
+  const f = fixture(t, options);
+  assert.equal((await f.updated).phase, 'offline');
+  assert.equal(f.probes.length, 0);
+  options.online = true;
+  for (let i = 0; i < 80 && f.health.status.phase !== 'ready'; i++) await delay(50);
+  assert.equal(f.health.status.phase, 'ready');
+  assert.equal(f.health.status.active.tag, nodes[0].tag);
+  assert.equal(f.health.status.delays[nodes[0].tag], 55);
+  assert.deepEqual(f.notifications, []);
+});

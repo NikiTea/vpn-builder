@@ -320,6 +320,7 @@ async function decodeState(value: unknown): Promise<{ data: unknown; shouldReEnc
 }
 const OPTIONAL_STRING_FIELDS = [
   'kvNamespaceId',
+  'guestWorkerVersion',
   'mainDomain',
   'customDomain',
   'zoneId',

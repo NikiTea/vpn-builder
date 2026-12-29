@@ -88,6 +88,7 @@ export interface CfApiResponse<T = unknown> {
       count?: number;
       total_count?: number;
       total_pages?: number;
+      cursor?: string;
     };
     errors?: Array<{ code: number; message: string }>;
   } | null;

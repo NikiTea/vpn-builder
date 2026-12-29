@@ -441,6 +441,7 @@ test('deploy.ts ensureAccountInfo honors state.cfAccountId via resolveCloudflare
     });
     const deploy = loadTsModule('src/main/deploy.ts', {
       mocks: {
+        './guestWorker': loadTsModule('src/main/guestWorker.ts'),
         electron: electronMock,
         './store': store,
         './cloudflare': fx.cloudflare,

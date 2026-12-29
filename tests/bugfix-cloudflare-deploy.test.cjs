@@ -167,6 +167,7 @@ function createDeployFixture({
   kvPages = null,
   accEmail = 'dev@example.org',
   failWriteWorker = false,
+  deploymentResult = null,
   rawWorker = 'const Bo = { async fetch() { return new Response("ok"); } };export{Bo as default};',
 } = {}) {
   const memFs = createMemoryFs();
@@ -260,13 +261,16 @@ function createDeployFixture({
       if (url.endsWith('/storage/kv/namespaces') && opts?.method === 'POST') {
         return { ok: true, status: 200, data: { success: true, result: { id: 'kv-new', title: opts.body.title } } };
       }
+      if (url.includes('/values/builder-combined-') && opts?.method === 'PUT') {
+        return { ok: true, data: { success: true, result: null } };
+      }
       if (url.endsWith('/deployments') && opts?.method === 'POST') {
         capturedWorkerSource = Buffer.isBuffer(opts.rawBody) ? opts.rawBody.toString('utf8') : '';
         deployCalls.push({ url, opts });
         return {
           ok: true,
           status: 200,
-          data: { success: true, result: { id: 'dep-1', latest_stage: { name: 'deploy', status: 'success' } } },
+          data: { success: true, result: deploymentResult ?? { id: 'dep-1', latest_stage: { name: 'deploy', status: 'success' } } },
         };
       }
       if (url.includes('/pages/projects')) {
@@ -281,6 +285,7 @@ function createDeployFixture({
       'node:fs': memFs.fsMock,
       electron: { app: { isPackaged: false, getPath: () => '/user-data', getAppPath: () => '/app' } },
       './store': deployStore,
+      './guestWorker': loadTsModule('src/main/guestWorker.ts'),
       './cloudflare': cloudflare,
     },
   });
@@ -310,7 +315,7 @@ function executeWorkerGcore(workerSource, securePath, suffix = 'gcore', saved = 
     module: mod,
     URL,
     Response: class {
-      constructor(body, init) {
+      constructor(body, init = {}) {
         this.body = body;
         this.status = init.status ?? 200;
         this.headers = init.headers;
@@ -757,4 +762,47 @@ test('subscription metadata is UTF-8 safe and rejected drafts never reach Cloudf
   assert.equal(Buffer.from(combined.body, 'base64').toString('utf8'), links.join('\n'));
   const invalid = await executeWorkerGcore(fx.getWorkerSource(), state.securePath, 'combined', { links: [] });
   assert.equal(invalid.status, 503);
+});
+
+test('reissue stages a combined link and retires old routes without rotating VPN keys', async () => {
+  const fx = createDeployFixture();
+  const old = await fx.deploy.deployBpbPages(null, () => {}, 'cdn.example.org');
+  const next = await fx.deploy.deployBpbPages(null, () => {}, undefined, { combinedProfiles: [old] });
+  assert.notEqual(next.securePath, old.securePath);
+  assert.equal(next.vlUUID, old.vlUUID);
+  assert.equal(next.trPass, old.trPass);
+  assert.equal(next.tgProxyPass, old.tgProxyPass);
+  assert.equal((await fx.store.loadState()).securePath, next.securePath);
+  const put = fx.cfRequests.find(r => r.url.endsWith('/values/builder-combined-' + next.securePath));
+  assert.ok(put && fx.cfRequests.indexOf(put) < fx.cfRequests.length - 1);
+  // /vl/gcore is sing-box's WebSocket route, not a retired subscription.
+  assert.equal((await executeWorkerGcore(fx.getWorkerSource(), 'vl', 'gcore')).body, 'ok');
+  for (const suffix of ['gcore', 'combined', 'warp']) {
+    assert.equal((await executeWorkerGcore(fx.getWorkerSource(), old.securePath, suffix, put.opts.body)).status, 404);
+    assert.equal((await executeWorkerGcore(fx.getWorkerSource(), next.securePath, suffix, put.opts.body)).status, 200);
+  }
+});
+
+test('failed or unconfirmed reissue does not commit a new path', async () => {
+  for (const deploymentResult of [{}, { latest_stage: { status: 'failure' } }]) {
+    const fx = createDeployFixture({ deploymentResult, stateOverrides: {
+      mainDomain: 'demo.pages.dev', gcoreDomain: 'cdn.example.org', securePath: 'old-path',
+    } });
+    await assert.rejects(fx.deploy.deployBpbPages(null, () => {}, undefined, {}), /Cloudflare Pages/);
+    assert.equal((await fx.store.loadState()).securePath, 'old-path');
+  }
+});
+
+test('personal reissue publishes only a new personal path and never creates a different project', async () => {
+  const fx = createDeployFixture();
+  const old = await fx.deploy.deployBpbPages(null, () => {}, 'cdn.example.org');
+  const next = await fx.deploy.deployBpbPages(null, () => {}, undefined, {});
+  assert.notEqual(next.securePath, old.securePath);
+  assert.equal((await executeWorkerGcore(fx.getWorkerSource(), old.securePath)).status, 404);
+  assert.equal((await executeWorkerGcore(fx.getWorkerSource(), next.securePath)).status, 200);
+  assert.ok(!fx.cfRequests.some(r => r.url.includes('/values/builder-combined-')));
+  await fx.store.updateState({ mainDomain: 'other.pages.dev' });
+  await assert.rejects(fx.deploy.deployBpbPages(null, () => {}, undefined, {}), /исходный проект/);
+  assert.equal(fx.deployCalls.length, 2);
+  assert.equal((await fx.store.loadState()).securePath, next.securePath);
 });

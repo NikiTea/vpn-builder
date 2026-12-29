@@ -47,6 +47,7 @@ export interface MainContext {
   nodeHealth: NodeHealth | undefined;
   lastNodeNotification: number;
   lastTrafficAt: number;
+  sessionStartedAt?: number;
   networkTimer: ReturnType<typeof setInterval> | undefined;
   cachedTrafficLine: string;
   registeredHotkey: string | null;
@@ -122,7 +123,7 @@ export interface MainContext {
   ): VpnRecovery;
   verifyRecovery(scenario: VpnRecovery['scenario'], attempt?: number): Promise<void>;
   diagnoseConnection(): Promise<{ ok: boolean; latencyMs?: number; error?: string }>;
-  verifyTransfer(autoDisconnect?: boolean): Promise<TransferCheckResult>;
+  verifyTransfer(): Promise<TransferCheckResult>;
   attemptTunnelFailover(codeHint: string, sessionEpoch: number): Promise<void>;
   scheduleReconnect(combined: boolean): void;
   startBootstrapInternal(): Promise<{ ok: boolean; error?: string; status: ProxyStatus }>;

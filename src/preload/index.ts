@@ -20,6 +20,7 @@ function invoke<C extends IpcChannelName>(channel: C, ...args: IpcArgs<C>): Prom
 // Native pickers and interactive sign-in may legitimately wait for the user.
 function invokeNetwork<C extends IpcChannelName>(channel: C, ...args: IpcArgs<C>): Promise<IpcResult<C>> {
   const sources: Partial<Record<IpcChannelName, AppLogEvent['source']>> = {
+    'subscription:reissue': 'cf',
     'subscription:publishCombined': 'cf',
     'cf:deployBpb': 'cf',
     'updates:download': 'app',
@@ -64,6 +65,9 @@ const api = {
   stopBootstrap: () => invoke('bootstrap:stop'),
 
   openUrl: (url: string, useProxy = true) => invoke('browser:openUrl', url, useProxy),
+  manageGuests: (...args: IpcArgs<'guests:manage'>) => invokeNetwork('guests:manage', ...args),
+  reissueSubscription: (target: 'personal' | 'combined', profileId: string) =>
+    invokeNetwork('subscription:reissue', target, profileId),
   publishCombinedSubscription: () => invokeNetwork('subscription:publishCombined'),
   openHiddify: (target?: 'personal' | 'combined') => invoke('subscription:openHiddify', target),
   previewRoute: (domain: string, application: string, draft: RoutePreviewDraft) =>
@@ -91,7 +95,7 @@ const api = {
   diagnosePath: () => invokeNetwork('myvpn:diagnosePath'),
   serviceNode: (goal: ServiceGoal) => invokeNetwork('myvpn:serviceNode', goal),
   diagnoseMyVpn: () => invokeNetwork('myvpn:diagnose'),
-  verifyVpnTransfer: (autoDisconnect = false) => invokeNetwork('myvpn:verifyTransfer', autoDisconnect),
+  verifyVpnTransfer: () => invokeNetwork('myvpn:verifyTransfer'),
   selectMyVpnNode: (tag: string) => invoke('myvpn:selectNode', tag),
   getMyVpnNodeDelays: () => invokeNetwork('myvpn:getNodeDelays'),
   checkPublicIp: () => invokeNetwork('myvpn:checkPublicIp'),

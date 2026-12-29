@@ -2,7 +2,7 @@ import { app, net as electronNet, session } from 'electron';
 import type { TransferCheckResult, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream } from '../externalBrowser';
 import { probeVpnNode, scanCleanIps, verifyTunnelTransfer } from '../netTests';
-import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox';
+import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox/types';
 import { getActiveProfileId, listProfiles, loadState, updateState } from '../store';
 import type { MainContext } from './context';
 import { networkSignature } from './helpers';
@@ -25,6 +25,7 @@ export function stopNodeHealth(ctx: MainContext): void {
   ctx.nodeHealth?.stop();
   ctx.nodeHealth = undefined;
   ctx.lastTrafficAt = 0;
+  ctx.sessionStartedAt = undefined;
 }
 
 export function recordRecovery(
@@ -52,107 +53,67 @@ export async function diagnoseConnection(
   ctx: MainContext
 ): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
   const port = ctx.singbox.personal.port;
-  if (ctx.tunActive && ctx.singbox.personal.isRunning) {
+  const epoch = ctx.personalSessionEpoch;
+  const current = () => ctx.personalSessionEpoch === epoch && ctx.singbox.personal.isRunning;
+  if (ctx.tunActive && current()) {
     const active = ctx.nodeHealth?.status.active;
     const pool = ctx.singbox.personalPool;
     if (!active || !pool) return { ok: false, error: 'Дождитесь проверки активного узла.' };
-    try {
+    for (const url of NODE_CHECK_URLS) {
+      if (!current() || ctx.nodeHealth?.status.active?.tag !== active.tag) break;
       const latencyMs = await probeVpnNode(
-        pool.probe.port,
-        active.tag,
-        pool.probe.password,
-        NODE_CHECK_URLS[0],
-        AbortSignal.timeout(6000)
-      );
-      return {
-        ok: latencyMs !== null,
-        latencyMs: latencyMs ?? undefined,
-        error: latencyMs === null ? 'Туннель не вернул HTTP 204.' : undefined,
-      };
-    } catch {
-      return { ok: false, error: 'Не удалось получить ответ через туннель.' };
+        pool.probe.port, active.tag, pool.probe.password, url, AbortSignal.timeout(3000)
+      ).catch(() => null);
+      if (latencyMs !== null && current() && ctx.nodeHealth?.status.active?.tag === active.tag) {
+        return { ok: true, latencyMs };
+      }
     }
+    return { ok: false, error: 'Не удалось получить ответ через туннель.' };
   }
-  if (!port || !ctx.singbox.personal.isRunning || !ctx.sysProxy.enabled) {
+  if (!port || !current() || !ctx.sysProxy.enabled) {
     return { ok: false, error: 'Сначала запустите VPN.' };
   }
   if (ctx.diagnosePromise) return ctx.diagnosePromise;
   ctx.diagnosePromise = (async () => {
-    const start = Date.now();
     try {
       const probe = session.fromPartition('vpn-builder-diagnostics');
       await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
       await probe.closeAllConnections();
-      const res = await probe.fetch('https://www.gstatic.com/generate_204', {
-        signal: AbortSignal.timeout(10000),
-        cache: 'no-store',
-        redirect: 'error',
-      });
-      const status = res.status;
-      try {
-        await Promise.resolve(res.body?.cancel?.()).catch(() => {});
-      } catch {
-        // Ignore body cancel errors
+      for (const url of NODE_CHECK_URLS) {
+        if (!current() || !ctx.sysProxy.enabled) break;
+        const start = Date.now();
+        const res = await probe.fetch(url, {
+          signal: AbortSignal.timeout(3500), cache: 'no-store', redirect: 'error',
+        }).catch(() => null);
+        await res?.body?.cancel().catch(() => {});
+        if (res?.status === 204 && current()) return { ok: true, latencyMs: Date.now() - start };
       }
-      return {
-        ok: status === 204,
-        latencyMs: Date.now() - start,
-        error: status === 204 ? undefined : `HTTP ${status}`,
-      };
     } catch {
-      return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' };
+      // A failure to configure the isolated proxy session is also a failed check.
     }
+    return { ok: false, error: 'Не удалось получить ответ через локальный прокси.' };
   })().finally(() => {
     ctx.diagnosePromise = null;
   });
   return ctx.diagnosePromise;
 }
 
-let transferCheckAutoDisconnect = false;
-
-export async function verifyTransferConnection(
-  ctx: MainContext,
-  autoDisconnect = false
-): Promise<TransferCheckResult> {
+// A manual bandwidth test is diagnostic only. It never changes the session.
+export async function verifyTransferConnection(ctx: MainContext): Promise<TransferCheckResult> {
   const port = ctx.singbox.personal.port;
   if (!port || !ctx.singbox.personal.isRunning || (!ctx.tunActive && !ctx.sysProxy.enabled)) {
     return { ok: false, error: 'Сначала запустите VPN.', status: ctx.getProxyStatus() };
   }
-  if (autoDisconnect) transferCheckAutoDisconnect = true;
   if (ctx.transferCheckPromise) return ctx.transferCheckPromise;
 
   const epoch = ctx.personalSessionEpoch;
   const controller = new AbortController();
   ctx.transferCheckAbort = controller;
-  transferCheckAutoDisconnect = Boolean(autoDisconnect);
   ctx.emitLog('myvpn', 'Проверка туннеля: 1 МБ туда и обратно…', 'info');
 
-  const finalizeFailure = async (failure: TransferCheckResult): Promise<TransferCheckResult> => {
-    const recentLogs = ctx.logBuffer.slice(-16);
-    if (
-      transferCheckAutoDisconnect &&
-      !controller.signal.aborted &&
-      epoch === ctx.personalSessionEpoch &&
-      (ctx.singbox.personal.isRunning || ctx.sysProxy.enabled)
-    ) {
-      ctx.emitLog('myvpn', 'Автоотключение VPN: проверка 1 МБ не пройдена', 'warn');
-      try {
-        const stoppedStatus = await ctx.stopMyVpnInternal(epoch);
-        const autoDisconnected =
-          !stoppedStatus.myVpnRunning && !stoppedStatus.systemProxyEnabled && !stoppedStatus.reconnecting;
-        return { ...failure, recentLogs, autoDisconnected, status: stoppedStatus };
-      } catch {
-        const cur = ctx.getProxyStatus();
-        return {
-          ...failure,
-          recentLogs,
-          autoDisconnected: !cur.myVpnRunning && !cur.systemProxyEnabled,
-          status: cur,
-        };
-      }
-    }
-    return { ...failure, recentLogs, autoDisconnected: false, status: ctx.getProxyStatus() };
-  };
+  const failureResult = (failure: TransferCheckResult): TransferCheckResult => ({
+    ...failure, recentLogs: ctx.logBuffer.slice(-16), status: ctx.getProxyStatus(),
+  });
 
   ctx.transferCheckPromise = (async () => {
     try {
@@ -173,15 +134,14 @@ export async function verifyTransferConnection(
         `Проверка 1 МБ не пройдена (${res.failedStage || 'transfer'}): ${res.error || 'нет ответа'}`,
         'error'
       );
-      return await finalizeFailure(res);
+      return failureResult(res);
     } catch (err) {
-      if (controller.signal.aborted) return { ok: false, canceled: true, status: ctx.getProxyStatus() };
+      if (controller.signal.aborted || epoch !== ctx.personalSessionEpoch) return { ok: false, canceled: true, status: ctx.getProxyStatus() };
       const message = err instanceof Error ? err.message : String(err);
       ctx.emitLog('myvpn', `Проверка 1 МБ завершилась ошибкой: ${message}`, 'error');
-      return await finalizeFailure({ ok: false, error: message });
+      return failureResult({ ok: false, error: message });
     } finally {
       if (ctx.transferCheckAbort === controller) ctx.transferCheckAbort = null;
-      transferCheckAutoDisconnect = false;
       ctx.transferCheckPromise = null;
     }
   })();
@@ -217,6 +177,7 @@ export async function verifyRecovery(
 }
 
 export async function startMonitoring(ctx: MainContext): Promise<void> {
+  ctx.sessionStartedAt = Date.now();
   const { personalClashPort: clashPort, personalClashSecret: clashSecret, personalPool: pool } = ctx.singbox;
   if (!clashPort || !clashSecret) return;
   ctx.trafficMonitor.start(clashPort, clashSecret);
@@ -235,6 +196,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
   if (!current()) return;
   ctx.lastTrafficAt = Date.now();
   let exhaustedSince: number | undefined;
+  let interruptedAt: number | undefined;
   ctx.nodeHealth = new NodeHealth({
     pool,
     clashPort,
@@ -248,8 +210,28 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
     canFailover: () => ctx.cachedAutoFailoverIp,
     serialize: (action) => ctx.serializePersonal(action),
     publish: () => {
+      if (!current()) return;
+      const phase = ctx.nodeHealth?.status.phase;
+      if (phase === 'offline' || phase === 'unavailable' || phase === 'degraded') {
+        interruptedAt ??= Date.now();
+        if (ctx.recovery?.phase === 'verified') ctx.recovery = undefined;
+      }
+      if (phase === 'ready') {
+        ctx.autoStopTriggered = false;
+        // TUN startup can complete before the first active node is known.
+        if (ctx.tunActive && ctx.recovery?.session === epoch && ctx.recovery.phase === 'unconfirmed') {
+          ctx.recovery.phase = 'verified';
+          ctx.recovery.elapsedMs = Date.now() - ctx.recovery.startedAt;
+        }
+        if (interruptedAt !== undefined) {
+          // The same node recovered (e.g. after Wi-Fi returned). Its probe just succeeded.
+          const entry = ctx.recordRecovery('network', 'verified', ctx.tunActive ? 'tun' : 'proxy');
+          entry.startedAt = interruptedAt;
+          entry.elapsedMs = Date.now() - interruptedAt;
+          interruptedAt = undefined;
+        }
+      }
       ctx.emitProxyStatus(false);
-      if (ctx.nodeHealth?.status.phase === 'ready') ctx.autoStopTriggered = false;
       if (!ctx.nodeHealth?.exhausted || ctx.nodeHealth.status.serviceGoal) {
         exhaustedSince = undefined;
         return;
@@ -257,18 +239,22 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       exhaustedSince ??= Date.now();
       if (
         Date.now() - exhaustedSince >= 5000 &&
+        ctx.cachedAutoFailoverProfile &&
+        !ctx.combinedActive &&
         !ctx.failoverInProgress &&
         !ctx.autoStopTriggered &&
         !ctx.killSwitch.active &&
         !ctx.singbox.personal.helperKillSwitchActive
       ) {
         ctx.autoStopTriggered = true;
+        exhaustedSince = Date.now();
         void ctx.attemptTunnelFailover('все узлы недоступны', epoch);
       }
     },
     switched: (node) => {
       ctx.resetHandshakeErrors();
       ctx.autoStopTriggered = false;
+      interruptedAt = undefined;
       if (current()) void ctx.verifyRecovery('backup-node');
       ctx.emitLog('myvpn', 'Резервный узел подтверждён: ' + node.ip);
       if (Date.now() - ctx.lastNodeNotification >= 30_000) {
@@ -387,9 +373,15 @@ export async function attemptTunnelFailover(
     }
 
     if (isStale()) return;
-    const reason = `Туннель не отвечает (${codeHint}). Автоотключение VPN. Проверьте доступность узлов и выберите рабочий IP.`;
-    ctx.emitLog('myvpn', reason, 'error');
-    await ctx.stopMyVpnInternal(sessionEpoch, reason);
+    if (!monitored) {
+      // Legacy sessions without a node pool have no background retry loop.
+      const reason = `Туннель не отвечает (${codeHint}). Автоотключение VPN. Проверьте доступность узлов и выберите рабочий IP.`;
+      ctx.emitLog('myvpn', reason, 'error');
+      await ctx.stopMyVpnInternal(sessionEpoch, reason);
+      return;
+    }
+    // Keep the user's route in place. NodeHealth retries and observes network changes.
+    ctx.emitLog('myvpn', `Туннель не отвечает (${codeHint}). Повторяем проверку узлов.`, 'warn');
   } catch (error) {
     ctx.emitLog('myvpn', `Ошибка восстановления VPN: ${error instanceof Error ? error.message : String(error)}`, 'error');
   } finally {
@@ -420,7 +412,9 @@ export function handleSingboxLog(
   ) {
     if (ctx.nodeHealth) {
       // A log line may come from a reserve probe. Only a confirmed result can trigger recovery.
-      ctx.nodeHealth.refresh();
+      const { phase, checkedAt } = ctx.nodeHealth.status;
+      // Do not let a burst of log lines defeat the retry backoff.
+      if (phase === 'ready' && checkedAt && Date.now() - checkedAt >= 2000) ctx.nodeHealth.refresh();
       return;
     }
     const now = Date.now();

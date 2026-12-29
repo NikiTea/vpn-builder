@@ -48,6 +48,7 @@ export class NodeHealth {
   private lastReserve?: VpnNode;
   private failed = false;
   private retryCount = 0;
+  private outageRounds = 0;
   private selecting = false;
   private initialSync = true;
   private recoveryTarget?: VpnNode;
@@ -110,6 +111,7 @@ export class NodeHealth {
       this.failed = false;
       this.retryCount = 0;
       this.phase = 'checking';
+      this.outageRounds = 0;
       this.options.publish();
     } else if (this.cycle) return;
     if (this.selecting) return;
@@ -354,7 +356,13 @@ export class NodeHealth {
           (this.mode === 'auto' || this.mode === 'priority') &&
           this.retryCount < this.pool.nodes.length - 2;
         if (retry) this.retryCount++;
-        this.schedule(retry ? 300 : this.options.busy() ? ACTIVE_INTERVAL : IDLE_INTERVAL);
+        // Probe promptly after a drop, then back off until the connection returns.
+        const interrupted = this.phase !== 'ready';
+        if (!interrupted) this.outageRounds = 0;
+        const normal = this.options.busy() ? ACTIVE_INTERVAL : IDLE_INTERVAL;
+        const backoff = Math.min(30_000, 2000 * 2 ** Math.min(this.outageRounds, 4));
+        if (interrupted && !retry) this.outageRounds++;
+        this.schedule(retry ? 300 : interrupted ? backoff : normal);
       }
     }
   }

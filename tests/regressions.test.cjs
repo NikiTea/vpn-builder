@@ -39,6 +39,7 @@ function fixture(platform = 'win32', execFile) {
       require(id) {
         if (id in mocks) return mocks[id];
         if (id in modules) return modules[id];
+        if (id === './guestWorker') return load('guestWorker');
         if (id === './cryptoBackup') return load('cryptoBackup');
         throw new Error('Missing mock for ' + id);
       },

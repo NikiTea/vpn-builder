@@ -1,0 +1,156 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { runInNewContext } = require('node:vm');
+const { randomUUID } = require('node:crypto');
+const { loadTsModule } = require('./_loadTsModule.cjs');
+
+function manager() {
+  const values = new Map();
+  const ctx = { cachedLocale: 'ru', singbox: { bootstrap: { port: null }, personal: {} } };
+  const state = {
+    mainDomain: 'example.pages.dev', gcoreDomain: 'edge.example.org',
+    accId: 'account', kvNamespaceId: 'ns', guestWorkerVersion: '1',
+  };
+  const prefix = '/accounts/account/storage/kv/namespaces/ns';
+  const calls = [];
+  const { guestAccess } = loadTsModule('src/main/guestAccess.ts', { mocks: {
+    '../shared/guests': {},
+    './store': { loadState: async () => state, getActiveProfileId: () => 'profile' },
+    './deploy': { ensureAccountInfo: async () => ({ token: 'test', accId: 'account' }) },
+    './cloudflare': {
+      unwrapCf: res => res.data.result,
+      cfRequest: async (_, url, opts) => {
+        calls.push(url);
+        assert.ok(url.startsWith(prefix));
+        let result;
+        if (url.startsWith(prefix + '/keys?prefix=vb-guest-')) {
+          result = Array.from(values, ([name, entry]) => ({ name, metadata: entry.metadata }));
+        } else if (opts.method === 'PUT' && url === prefix + '/bulk') {
+          const [row] = opts.body;
+          values.set(row.key, row);
+          result = { successful_key_count: 1, unsuccessful_keys: [] };
+        } else if (opts.method === 'DELETE') {
+          assert.ok(values.delete(url.split('/').pop()));
+        } else throw new Error('Unexpected request');
+        return { ok: true, data: { success: true, result } };
+      },
+    },
+  } });
+  return { values, state, ctx, calls, perform: (action, profile = 'profile') => guestAccess(ctx, profile, action) };
+}
+
+const invite = { type: 'create', name: 'Test guest', minutes: 10, activity: true };
+
+test('guest management scopes invitations to the active profile and rejects invalid IPC before network I/O', async () => {
+  const m = manager();
+  for (const action of [null, {}, { ...invite, name: ' ' }, { ...invite, minutes: -1 }, { ...invite, activity: 1 },
+    { type: 'revoke', id: '../../invalid' }]) assert.equal((await m.perform(action)).ok, false);
+  assert.equal((await m.perform(invite, 'other')).ok, false);
+  m.state.guestWorkerVersion = undefined;
+  assert.equal((await m.perform(invite)).ok, false);
+  assert.equal(m.calls.length, 0);
+  assert.equal(m.ctx.deploying, false);
+});
+
+test('two guests get independent server deadlines and credentials; revoke only removes one', async () => {
+  const m = manager();
+  const before = Date.now();
+  const first = (await m.perform(invite)).created;
+  const second = (await m.perform({ ...invite, activity: false })).created;
+  assert.notEqual(first.id, second.id);
+  const a = m.values.get('vb-guest-key-' + first.id);
+  const b = m.values.get('vb-guest-key-' + second.id);
+  assert.notEqual(JSON.parse(a.value).uuid, JSON.parse(b.value).uuid);
+  assert.ok(first.expiresAt >= before + 600000 && first.expiresAt <= Date.now() + 600000);
+  assert.equal(a.expiration, Math.ceil(first.expiresAt / 1000));
+  assert.equal(JSON.parse(a.value).expiresAt, first.expiresAt);
+  for (const guest of [first, second]) m.values.set('vb-guest-seen-' + guest.id, { metadata: { at: before, edge: 'AMS' } });
+  const result = await m.perform({ type: 'list' });
+  assert.equal(result.keys.find(k => k.id === first.id).edge, 'AMS');
+  assert.equal(result.keys.find(k => k.id === second.id).lastSeen, undefined);
+  const after = await m.perform({ type: 'revoke', id: first.id });
+  assert.equal(after.keys.length, 1);
+  assert.equal(after.keys[0].id, second.id);
+  assert.equal(m.values.has('vb-guest-key-' + first.id), false);
+});
+
+function worker() {
+  const { guestWorkerSource } = loadTsModule('src/main/guestWorker.ts');
+  const owner = randomUUID();
+  const guest = { uuid: randomUUID(), expiresAt: Date.now() + 600000, activity: true };
+  const id = 'x'.repeat(32);
+  let live = guest;
+  let received, upstream, timer;
+  const marks = [];
+  class Socket {
+    listeners = {};
+    closed = false;
+    sent = [];
+    accept() {}
+    addEventListener(type, cb) { this.listeners[type] = cb; }
+    send(data) { this.sent.push(data); }
+    close() { this.closed = true; }
+  }
+  const route = runInNewContext(guestWorkerSource + '\n__guestRequest;', {
+    EMBEDED_SETTINGS: { vlUUID: owner }, Uint8Array, URL, Request, Headers, btoa, atob,
+    Response: class {
+      constructor(body, init = {}) { this.body = body; Object.assign(this, init); this.status ??= 200; }
+    },
+    WebSocketPair: class { constructor() { return [new Socket(), received = new Socket()]; } },
+    Bo: { async fetch(req) {
+      assert.equal(new URL(req.url).pathname, '/vl/gcore');
+      assert.equal(req.headers.has('sec-websocket-protocol'), false);
+      return { status: 101, webSocket: upstream = new Socket() };
+    } },
+    setTimeout: fn => { timer = fn; return 1; }, clearTimeout: () => {},
+  });
+  const request = suffix => {
+    const url = new URL('https://edge.example.org/guest/' + id + '/' + suffix);
+    const headers = new Headers(suffix === 'ws' ? { upgrade: 'websocket' } : {});
+    return route({ method: 'GET', headers, cf: { colo: 'AMS' } },
+      { kv: { get: async key => key === 'vb-guest-key-' + id ? live : null, put: async (...args) => marks.push(args) } },
+      { waitUntil: () => {} }, url, url.hostname, [['192.0.2.1', 'NL']], 'chrome');
+  };
+  return {
+    owner, guest, marks, request, tick: () => timer(), revoke: () => { live = null; },
+    server: () => received, peer: () => upstream,
+    connect(uuid) {
+      const data = Buffer.alloc(32);
+      Buffer.from(uuid.replaceAll('-', ''), 'hex').copy(data, 1);
+      received.listeners.message({ data });
+    },
+  };
+}
+
+test('guest subscriptions omit owner credentials and expired keys cannot download or open a socket', async () => {
+  const f = worker();
+  const sub = await f.request('sub');
+  const links = Buffer.from(sub.body, 'base64').toString();
+  assert.ok(links.includes(f.guest.uuid) && !links.includes(f.owner) && !links.includes('warp://'));
+  assert.ok(new URL(links).searchParams.get('path').endsWith('/ws'));
+  f.guest.expiresAt = Date.now() - 1;
+  assert.equal((await f.request('sub')).status, 403);
+  assert.equal((await f.request('ws')).status, 403);
+});
+
+test('guest bridge fails closed, ends live sessions on revoke and records only optional edge activity', async () => {
+  for (const activity of [true, false]) {
+    const f = worker();
+    f.guest.activity = activity;
+    assert.equal((await f.request('ws')).status, 101);
+    f.connect(randomUUID());
+    assert.equal(f.server().closed, true);
+    assert.equal(f.peer().sent.length, 0);
+    await f.request('ws');
+    f.connect(f.guest.uuid);
+    assert.equal(f.peer().sent.length, 1);
+    assert.equal(f.marks.length, 0);
+    f.peer().listeners.message({ data: new Uint8Array([0, 0]) });
+    assert.equal(f.marks.length, activity ? 1 : 0);
+    if (activity) assert.deepEqual(Object.keys(f.marks[0][2].metadata).sort(), ['at', 'edge']);
+    f.revoke();
+    await f.tick();
+    assert.ok(f.server().closed && f.peer().closed);
+    assert.equal((await f.request('ws')).status, 403);
+  }
+});

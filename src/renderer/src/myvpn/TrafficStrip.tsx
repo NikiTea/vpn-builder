@@ -22,8 +22,10 @@ export function formatRate(bps: number, tr: I18nStrings = I18N.ru): string {
 export const TrafficStrip = memo(function TrafficStrip({
   active,
   externalTraffic,
+  compact = false,
 }: {
   active: boolean;
+  compact?: boolean;
   externalTraffic?: TrafficStats | null;
 }) {
   const { tr } = useI18n();
@@ -47,10 +49,10 @@ export const TrafficStrip = memo(function TrafficStrip({
 
   return (
     <AnimatePresence initial={false}>
-      {active && traffic && (
+      {active && (traffic || compact) && (
         <motion.div
           key="traffic-strip"
-          className="traffic-strip mono"
+          className={compact ? "traffic-strip mono home-rates" : "traffic-strip mono"}
           aria-label={tr.trafficAria}
           initial={{ opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: 'auto' }}
@@ -58,11 +60,11 @@ export const TrafficStrip = memo(function TrafficStrip({
           transition={MOTION_DISCLOSURE}
           style={{ overflow: 'hidden' }}
         >
-          <span>↓ {formatRate(traffic.downBps, tr)}</span>
-          <span>↑ {formatRate(traffic.upBps, tr)}</span>
-          <span className="muted">
+          <span>↓ {formatRate(traffic?.downBps ?? 0, tr)}</span>
+          <span>↑ {formatRate(traffic?.upBps ?? 0, tr)}</span>
+          {!compact && traffic && <span className="muted">
             {tr.trafficSessionPrefix} ↓ {formatBytes(traffic.totalDown, tr)} / ↑ {formatBytes(traffic.totalUp, tr)}
-          </span>
+          </span>}
         </motion.div>
       )}
     </AnimatePresence>

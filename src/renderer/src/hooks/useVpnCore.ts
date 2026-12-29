@@ -141,7 +141,7 @@ export function useVpnCore() {
 
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, [step]);
+  }, [step, finalTab]);
   useEffect(() => {
     gcoreInputRef.current = gcoreInput;
   }, [gcoreInput]);

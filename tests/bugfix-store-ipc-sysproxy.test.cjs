@@ -286,7 +286,7 @@ function createIndexHarness(options = {}) {
               diagnoseFetchCalls++;
               await new Promise((r) => setTimeout(r, 25));
               return {
-                status: 204,
+                status: options.failFirstProbe && diagnoseFetchCalls === 1 ? 503 : 204,
                 body: {
                   cancel: async () => {
                     diagnoseBodyCanceled++;
@@ -1099,4 +1099,17 @@ test('index.ts bootstrap:stop cancels in-flight bootstrap start and profiles:cha
   } finally {
     h.cleanupTimers();
   }
+});
+
+test('proxy verification retries a failed endpoint once without stopping the VPN', async t => {
+  const h = createIndexHarness({ failFirstProbe: true });
+  t.after(() => h.cleanupTimers());
+  await new Promise(resolve => setImmediate(resolve));
+  const ev = h.getMainEvent();
+  await h.ipcHandlers.get('myvpn:start')(ev);
+  const result = await h.ipcHandlers.get('myvpn:diagnose')(ev);
+  assert.equal(result.ok, true);
+  assert.equal(h.stats().diagnoseFetchCalls, 2);
+  assert.equal(h.stats().diagnoseBodyCanceled, 2);
+  assert.equal(h.sysProxyState.singbox.personal.isRunning, true);
 });

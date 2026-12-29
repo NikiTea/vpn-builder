@@ -1,4 +1,5 @@
 import { app, shell } from 'electron';
+import { guestAccess } from '../guestAccess';
 import { upgradeBpbWorker } from '../bpbUpdate';
 import {
   CF_API_TOKEN_CREATION_URL,
@@ -15,11 +16,39 @@ import {
   validateGeneratedSubscription,
 } from '../deploy';
 import { openInWizardBrowser } from '../externalBrowser';
-import { loadAllReadyProfiles, loadState, updateState } from '../store';
+import { getActiveProfileId, loadAllReadyProfiles, loadState, updateState } from '../store';
 import type { MainContext, TypedIpcHandle } from '../services/context';
 import { redactLogMessage } from '../services/helpers';
 
 export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext): void {
+  handle('guests:manage', (_event, profileId, action) => guestAccess(ctx, profileId, action));
+
+  handle('subscription:reissue', async (_event, target, profileId) => {
+    if ((target !== 'personal' && target !== 'combined') || profileId !== getActiveProfileId()) {
+      return { ok: false, error: 'Проверьте выбранный профиль.' };
+    }
+    if (ctx.deploying || ctx.loginInProgress || ctx.gcoreSetupInProgress || ctx.switching || ctx.cleanupPromise || ctx.cleanupDone) {
+      return { ok: false, error: 'Дождитесь завершения операции.' };
+    }
+    ctx.deploying = true;
+    try {
+      const port = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
+      const combinedProfiles = target === 'combined' ? (await loadAllReadyProfiles()).map(p => p.state) : undefined;
+      const state = await deployBpbPages(port, (message, level) => ctx.emitLog('cf', message, level),
+        undefined, { combinedProfiles });
+      ctx.syncLogSecrets(state);
+      ctx.lastCombinedSubUrl = combinedProfiles ? `https://${state.gcoreDomain}/${state.securePath}/combined` : null;
+      return { ok: true, state, combinedUrl: ctx.lastCombinedSubUrl ?? undefined };
+    } catch {
+      // Provider errors can contain the new path, which is not yet in the redactor.
+      return { ok: false, error: ctx.cachedLocale === 'en'
+        ? 'Could not confirm the new link. Check Cloudflare access and retry before sharing a link.'
+        : 'Не удалось подтвердить новую ссылку. Проверьте доступ к Cloudflare и повторите попытку перед отправкой ссылки.' };
+    } finally {
+      ctx.deploying = false;
+    }
+  });
+
   handle('subscription:publishCombined', async () => {
     if (ctx.deploying || ctx.loginInProgress || ctx.switching || ctx.cleanupPromise || ctx.cleanupDone) {
       return { ok: false, error: 'Дождитесь завершения операции.' };
