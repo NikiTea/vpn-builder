@@ -25,15 +25,10 @@ jobs:
             builder_args: --win --x64
             singbox_target: win-x64
           - os: macos-15
-            name: mac-arm64
+            name: mac-all
             platform: mac
-            builder_args: --mac --arm64
-            singbox_target: mac-arm64
-          - os: macos-15
-            name: mac-x64
-            platform: mac
-            builder_args: --mac --x64
-            singbox_target: mac-x64
+            builder_args: --mac --arm64 --x64
+            singbox_target: mac-arm64,mac-x64
           - os: ubuntu-latest
             name: linux-x64
             platform: linux
@@ -77,8 +72,11 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SINGBOX_TARGETS: ${{ matrix.singbox_target }}
         run: |
-          node scripts/fetch-singbox.mjs --target=${{ matrix.singbox_target }}
+          for target in ${SINGBOX_TARGETS//,/ }; do
+            node scripts/fetch-singbox.mjs --target="$target"
+          done
           node scripts/fetch-worker.mjs
           node scripts/gen-bootstrap.mjs
 
