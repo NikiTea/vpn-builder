@@ -10,6 +10,8 @@ Dates below are publication dates (UTC) from GitHub Releases. Each numbered rele
   - Restored comfortable `960 × 820` default desktop window (`maximizable: true`) with consistent `720px` content width across all tabs while keeping compact `< 640px` layouts intact.
   - Polished interactive controls: segmented Proxy/TUN switch highlight, combined profile badge button, matching-height Rust country-probe button, focus rings, and quick-diagnostics hover lift.
   - Added build-time Tailwind CSS v4 utility generation (`npm run styles`) and `app:windowControl` IPC handler scoped strictly to the main window.
+  - **Animated nav icons & color-coded ping pill:** micro-pop animation + subtle glow on the active bottom nav icon and a live quality pill (`≤150 ms` green, `≤350 ms` amber, `>350 ms` coral) on the connection card.
+  - **Rust `edge-probe` v0.2.0 (auto pre-probe + TLS fragment detector):** automatically probes all nodes on `auto` connect (~1.2s bounded timeout) to rank fastest servers first and filter DPI-blocked IPs, and automatically retries reset handshakes with fragmented TLS `ClientHello` records to report whether fragmentation bypasses ISP DPI (`fragmentRecommended`).
 
 ## [1.4.9](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.9) — 2026-12-30
 

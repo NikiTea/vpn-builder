@@ -1,6 +1,7 @@
 import type { BuilderState, ProxyStatus, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream, stopWizardBrowserProxy } from '../externalBrowser';
-import { sortNodesByReputation } from '../nodeReputation';
+import { recordNodeProbeResults, sortNodesByReputation } from '../nodeReputation';
+import { probeNodesWithRust } from '../rustProbe';
 import {
   activateProfile,
   createProfile,
@@ -23,10 +24,28 @@ export async function startVpnEngine(
 ): Promise<number> {
   ctx.stopNodeHealth();
   const options = useElevatedHelper ? { useElevatedHelper } : undefined;
-  const effectiveState =
-    !profiles && (!state.selectedNodeTag || state.selectedNodeTag === 'auto') && Array.isArray(state.nodes) && state.nodes.length > 1
-      ? { ...state, nodes: sortNodesByReputation(state.nodes) }
-      : state;
+  const isAutoPersonal =
+    !profiles && (!state.selectedNodeTag || state.selectedNodeTag === 'auto') && Array.isArray(state.nodes) && state.nodes.length > 1;
+  if (isAutoPersonal && state.gcoreDomain && typeof probeNodesWithRust === 'function') {
+    try {
+      const ips = state.nodes.map(([ip]) => ip).filter(Boolean);
+      const probe = await probeNodesWithRust(ips, state.gcoreDomain, 1200);
+      if (probe.ok && probe.results.length > 0) {
+        recordNodeProbeResults(probe.results);
+        if (probe.fragmentRecommended) {
+          ctx.emitLog('myvpn', 'Rust edge-probe: обнаружен DPI-сброс обычного ClientHello, фрагментация TLS проходит.', 'warn');
+        } else {
+          const okCount = probe.results.filter((r) => r.ok).length;
+          ctx.emitLog('myvpn', `Rust edge-probe: быстрый тест ${okCount}/${probe.results.length} узлов за ${probe.elapsedMs} мс.`, 'info');
+        }
+      }
+    } catch {
+      // Never block VPN start if the optional native pre-probe fails
+    }
+  }
+  const effectiveState = isAutoPersonal
+    ? { ...state, nodes: sortNodesByReputation(state.nodes) }
+    : state;
   const port = profiles
     ? await ctx.singbox.startCombined(profiles, state, preferredPort, options)
     : await ctx.singbox.startPersonal(effectiveState, preferredPort, options);

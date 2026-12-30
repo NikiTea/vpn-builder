@@ -10,7 +10,10 @@ export interface RustNodeProbeItem {
   ok: boolean;
   tcpMs: number | null;
   tlsMs: number | null;
+  totalMs?: number | null;
   dpiStatus: RustDpiStatus;
+  fragmentOk?: boolean;
+  serverBytes?: number;
   error: string | null;
 }
 
@@ -18,6 +21,7 @@ export interface RustNodeProbeResponse {
   ok: boolean;
   engine: 'rust' | 'js-fallback';
   elapsedMs: number;
+  fragmentRecommended?: boolean;
   results: RustNodeProbeItem[];
 }
 
@@ -130,12 +134,17 @@ export async function probeNodesWithRust(
   const stdinLines = cleanIps.map((ip) => `${ip}\t443\t${safeSni}`).join('\n') + '\n';
   try {
     const raw = await runEdgeProbe(['probe-nodes', String(timeoutMs)], stdinLines, Math.max(timeoutMs + 4000, 6000));
-    const parsed = JSON.parse(raw) as { ok?: boolean; results?: RustNodeProbeItem[] };
+    const parsed = JSON.parse(raw) as {
+      ok?: boolean;
+      fragmentRecommended?: boolean;
+      results?: RustNodeProbeItem[];
+    };
     if (parsed.ok && Array.isArray(parsed.results)) {
       return {
         ok: true,
         engine: 'rust',
         elapsedMs: Date.now() - startedAt,
+        fragmentRecommended: Boolean(parsed.fragmentRecommended),
         results: parsed.results,
       };
     }

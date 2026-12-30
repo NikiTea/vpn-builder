@@ -595,7 +595,8 @@ test('deleting the active VPN switches to a ready profile, then opens a clean wi
   } });
   const lifecycle = loadTsModule('src/main/services/vpnLifecycle.ts', { mocks: {
     '../store': store, './helpers': {}, '../externalBrowser': { stopWizardBrowserProxy() {} },
-    '../nodeReputation': { sortNodesByReputation: (n) => n },
+    '../nodeReputation': { sortNodesByReputation: (n) => n, recordNodeProbeResults: () => ({}) },
+    '../rustProbe': { probeNodesWithRust: async () => ({ ok: false, engine: 'js-fallback', elapsedMs: 0, results: [] }) },
   } });
   let stops = 0;
   const ctx = {

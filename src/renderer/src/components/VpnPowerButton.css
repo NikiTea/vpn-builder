@@ -73,7 +73,17 @@
 }
 [data-state=reconnecting] .connection-state { font-size: min(5.35vw, 23px); }
 .connection-readings { margin-top: 3px; gap: 10px; }
-.ping-readout { padding-left: 10px; border-left: 1px solid var(--rule); white-space: nowrap; }
+.ping-readout {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgb(223 241 241 / 16%);
+  background: rgb(255 255 255 / 6%);
+  white-space: nowrap;
+  transition: color .25s ease, border-color .25s ease, background-color .25s ease;
+}
+.ping-readout.is-good { color: #a4f0c7; border-color: rgb(164 240 199 / 34%); background: rgb(164 240 199 / 10%); }
+.ping-readout.is-mid { color: #ffd98a; border-color: rgb(255 217 138 / 34%); background: rgb(255 217 138 / 10%); }
+.ping-readout.is-slow { color: #ffa6a6; border-color: rgb(255 166 166 / 34%); background: rgb(255 166 166 / 10%); }
 button.ip-readout {
   display: block;
   min-height: 20px;

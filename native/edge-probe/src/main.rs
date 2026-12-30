@@ -157,8 +157,50 @@ struct NodeProbeResult {
     ok: bool,
     tcp_ms: Option<u64>,
     tls_ms: Option<u64>,
+    total_ms: Option<u64>,
     dpi_status: &'static str, // "ok" | "dpi_reset" | "tls_alert" | "timeout" | "refused"
+    fragment_ok: bool,
+    server_bytes: usize,
     error: Option<String>,
+}
+
+fn build_fragmented_tls_records(sni: &str) -> (Vec<u8>, Vec<u8>) {
+    let single = build_tls_client_hello(sni);
+    if single.len() <= 5 {
+        return (single, Vec::new());
+    }
+    let payload = &single[5..];
+    let split_at = (payload.len() / 2).max(16).min(payload.len() - 1);
+    let mut rec1 = Vec::with_capacity(5 + split_at);
+    rec1.extend_from_slice(&[0x16, 0x03, 0x01]);
+    rec1.extend_from_slice(&(split_at as u16).to_be_bytes());
+    rec1.extend_from_slice(&payload[..split_at]);
+
+    let rest = &payload[split_at..];
+    let mut rec2 = Vec::with_capacity(5 + rest.len());
+    rec2.extend_from_slice(&[0x16, 0x03, 0x01]);
+    rec2.extend_from_slice(&(rest.len() as u16).to_be_bytes());
+    rec2.extend_from_slice(rest);
+    (rec1, rec2)
+}
+
+fn try_tls_fragment_probe(sock_addr: SocketAddr, sni: &str, timeout: Duration) -> bool {
+    let mut stream = match TcpStream::connect_timeout(&sock_addr, timeout) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+    let (r1, r2) = build_fragmented_tls_records(sni);
+    if stream.write_all(&r1).is_err() {
+        return false;
+    }
+    if !r2.is_empty() && stream.write_all(&r2).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    matches!(stream.read(&mut buf), Ok(n) if n >= 5 && buf[0] == 0x16)
 }
 
 fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> NodeProbeResult {
@@ -170,7 +212,10 @@ fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> N
                 ok: false,
                 tcp_ms: None,
                 tls_ms: None,
+                total_ms: None,
                 dpi_status: "refused",
+                fragment_ok: false,
+                server_bytes: 0,
                 error: Some(format!("invalid ip: {}", e)),
             };
         }
@@ -190,7 +235,10 @@ fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> N
                 ok: false,
                 tcp_ms: None,
                 tls_ms: None,
+                total_ms: None,
                 dpi_status: status,
+                fragment_ok: false,
+                server_bytes: 0,
                 error: Some(e.to_string()),
             };
         }
@@ -206,7 +254,10 @@ fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> N
             ok: true,
             tcp_ms: Some(tcp_ms),
             tls_ms: None,
+            total_ms: Some(tcp_ms),
             dpi_status: "ok",
+            fragment_ok: false,
+            server_bytes: 0,
             error: None,
         };
     }
@@ -214,27 +265,35 @@ fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> N
     let hello = build_tls_client_hello(&sni);
     let t_tls = Instant::now();
     if let Err(e) = stream.write_all(&hello) {
+        let frag_ok = try_tls_fragment_probe(sock_addr, &sni, timeout);
         return NodeProbeResult {
             ip,
             ok: false,
             tcp_ms: Some(tcp_ms),
             tls_ms: None,
+            total_ms: None,
             dpi_status: "dpi_reset",
+            fragment_ok: frag_ok,
+            server_bytes: 0,
             error: Some(e.to_string()),
         };
     }
 
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 512];
     match stream.read(&mut buf) {
         Ok(n) if n >= 5 => {
             let tls_ms = t_tls.elapsed().as_millis().max(1) as u64;
+            let total_ms = tcp_ms + tls_ms;
             match buf[0] {
                 0x16 => NodeProbeResult {
                     ip,
                     ok: true,
                     tcp_ms: Some(tcp_ms),
                     tls_ms: Some(tls_ms),
+                    total_ms: Some(total_ms),
                     dpi_status: "ok",
+                    fragment_ok: false,
+                    server_bytes: n,
                     error: None,
                 },
                 0x15 => NodeProbeResult {
@@ -242,38 +301,61 @@ fn probe_single_node(ip: String, port: u16, sni: String, timeout: Duration) -> N
                     ok: false,
                     tcp_ms: Some(tcp_ms),
                     tls_ms: Some(tls_ms),
+                    total_ms: Some(total_ms),
                     dpi_status: "tls_alert",
+                    fragment_ok: false,
+                    server_bytes: n,
                     error: Some(format!("TLS alert {:02x}:{:02x}", buf[5], buf.get(6).copied().unwrap_or(0))),
                 },
-                _ => NodeProbeResult {
-                    ip,
-                    ok: false,
-                    tcp_ms: Some(tcp_ms),
-                    tls_ms: Some(tls_ms),
-                    dpi_status: "dpi_reset",
-                    error: Some("unexpected TLS record type".to_string()),
-                },
+                _ => {
+                    let frag_ok = try_tls_fragment_probe(sock_addr, &sni, timeout);
+                    NodeProbeResult {
+                        ip,
+                        ok: false,
+                        tcp_ms: Some(tcp_ms),
+                        tls_ms: Some(tls_ms),
+                        total_ms: Some(total_ms),
+                        dpi_status: "dpi_reset",
+                        fragment_ok: frag_ok,
+                        server_bytes: n,
+                        error: Some("unexpected TLS record type".to_string()),
+                    }
+                }
             }
         }
-        Ok(_) => NodeProbeResult {
-            ip,
-            ok: false,
-            tcp_ms: Some(tcp_ms),
-            tls_ms: None,
-            dpi_status: "dpi_reset",
-            error: Some("EOF during TLS handshake (DPI reset)".to_string()),
-        },
+        Ok(n) => {
+            let frag_ok = try_tls_fragment_probe(sock_addr, &sni, timeout);
+            NodeProbeResult {
+                ip,
+                ok: false,
+                tcp_ms: Some(tcp_ms),
+                tls_ms: None,
+                total_ms: None,
+                dpi_status: "dpi_reset",
+                fragment_ok: frag_ok,
+                server_bytes: n,
+                error: Some("EOF during TLS handshake (DPI reset)".to_string()),
+            }
+        }
         Err(e) => {
             let status = match e.kind() {
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "timeout",
                 _ => "dpi_reset",
+            };
+            let frag_ok = if status == "dpi_reset" {
+                try_tls_fragment_probe(sock_addr, &sni, timeout)
+            } else {
+                false
             };
             NodeProbeResult {
                 ip,
                 ok: false,
                 tcp_ms: Some(tcp_ms),
                 tls_ms: None,
+                total_ms: None,
                 dpi_status: status,
+                fragment_ok: frag_ok,
+                server_bytes: 0,
                 error: Some(e.to_string()),
             }
         }
@@ -311,18 +393,25 @@ fn cmd_probe_nodes(timeout_ms: u64) {
         }
     }
 
-    let mut out = String::from("{\"ok\":true,\"engine\":\"rust\",\"results\":[");
+    let fragment_recommended = results.iter().any(|r| r.fragment_ok);
+    let mut out = format!(
+        "{{\"ok\":true,\"engine\":\"rust\",\"fragmentRecommended\":{},\"results\":[",
+        fragment_recommended
+    );
     for (i, r) in results.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         out.push_str(&format!(
-            "{{\"ip\":{},\"ok\":{},\"tcpMs\":{},\"tlsMs\":{},\"dpiStatus\":{},\"error\":{}}}",
+            "{{\"ip\":{},\"ok\":{},\"tcpMs\":{},\"tlsMs\":{},\"totalMs\":{},\"dpiStatus\":{},\"fragmentOk\":{},\"serverBytes\":{},\"error\":{}}}",
             json_escape(&r.ip),
             r.ok,
             json_opt_u64(r.tcp_ms),
             json_opt_u64(r.tls_ms),
+            json_opt_u64(r.total_ms),
             json_escape(r.dpi_status),
+            r.fragment_ok,
+            r.server_bytes,
             json_opt_str(&r.error),
         ));
     }
@@ -477,7 +566,7 @@ fn main() {
             cmd_leak_check(vpn_ip, timeout_ms);
         }
         "version" => {
-            println!("{{\"ok\":true,\"engine\":\"rust\",\"version\":\"0.1.0\"}}");
+            println!("{{\"ok\":true,\"engine\":\"rust\",\"version\":\"0.2.0\"}}");
         }
         _ => {
             eprintln!("Usage: edge-probe <probe-nodes [timeout_ms] | leak-check [vpn_ip] [timeout_ms] | version>");
@@ -499,6 +588,19 @@ mod tests {
         assert_eq!(hello[5], 0x01); // ClientHello
         let hay = String::from_utf8_lossy(&hello);
         assert!(hay.contains("cdn.example.org"));
+    }
+
+    #[test]
+    fn builds_fragmented_tls_records_preserving_handshake() {
+        let single = build_tls_client_hello("cdn.example.org");
+        let (r1, r2) = build_fragmented_tls_records("cdn.example.org");
+        assert_eq!(r1[0], 0x16);
+        assert_eq!(r2[0], 0x16);
+        let len1 = u16::from_be_bytes([r1[3], r1[4]]) as usize;
+        let len2 = u16::from_be_bytes([r2[3], r2[4]]) as usize;
+        assert_eq!(len1 + len2, single.len() - 5);
+        assert_eq!(&r1[5..], &single[5..5 + len1]);
+        assert_eq!(&r2[5..], &single[5 + len1..]);
     }
 
     #[test]

@@ -423,7 +423,12 @@ export function VpnConnection({
             title={displayIp || (en ? 'Refresh public IP' : 'Обновить внешний IP')} onClick={onCheckPublicIp}>
             {checkingPublicIp || toggling || reconnecting ? 'IP …' : displayIp || 'IP —'}
           </button>
-          <span className="ping-readout" title={active?.name}><Signal size={13} aria-hidden="true" />{running && pingMs != null ? pingMs : '—'} {tr.msUnit}</span>
+          <span
+            className={`ping-readout${running && pingMs != null ? (pingMs <= 150 ? ' is-good' : pingMs <= 350 ? ' is-mid' : ' is-slow') : ''}`}
+            title={active?.name}
+          >
+            <Signal size={13} aria-hidden="true" />{running && pingMs != null ? pingMs : '—'} {tr.msUnit}
+          </span>
         </VpnPowerButton>
 
         {!onChangeMode && myVpnRunning && !tunActive && (

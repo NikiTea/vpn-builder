@@ -3,6 +3,7 @@
 ## Implemented (up to v1.5.0)
 
 - [x] Full UI redesign: starfield hero card, live session rate sparklines, country flags, custom frameless titlebar, new MIT navigation icons (via 21st.dev), desktop-proportioned `960 × 820` default window (`720px` consistent tab width), polished tactile controls, Tailwind CSS v4 utilities, and `Manrope Variable` typography
+- [x] Rust `edge-probe` v0.2.0: automatic pre-probe & ranking on `auto` connect, TLS `ClientHello` fragmentation DPI detector (`fragmentRecommended`), animated active nav icons, and color-coded ping pill
 
 - [x] Native Rust `edge-probe` module (parallel country/DPI probing, UDP STUN WebRTC/IPv6 leak detector) + persistent node reputation & 16 KB DPI-stall blacklist
 - [x] Full 2.0 MB `geosite-ads-v2` AdBlock + AdGuard DNS default, redesigned app icon with Hiddify-style top-right tray/taskbar status badge, faster startup & instant tray quit
