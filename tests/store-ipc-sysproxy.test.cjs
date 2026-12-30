@@ -480,7 +480,7 @@ test('store.loadState normalizes invalid/empty/null/out-of-range fields, strips 
   assert.equal(loaded.autoReconnect, true);
   assert.equal(loaded.protectSystemProxy, false);
   assert.equal(loaded.tgProxyLan, false);
-  assert.equal(loaded.dnsUpstream, 'quad9');
+  assert.equal(loaded.dnsUpstream, 'adguard');
   assert.equal(loaded.strictTls13, true);
   assert.equal(loaded.utlsFingerprint, 'chrome');
   assert.equal(loaded.accId, undefined);
@@ -565,7 +565,7 @@ test('store.importPortableBackup and restoreStateBackup sanitize legacy backups,
   assert.equal(imported.autoReconnect, true);
   assert.ok(imported.tgProxyUser.startsWith('tg'));
   assert.ok(imported.tgProxyPass.length >= 10);
-  assert.equal(imported.dnsUpstream, 'quad9');
+  assert.equal(imported.dnsUpstream, 'adguard');
   assert.equal(imported.strictTls13, true);
   assert.equal(imported.utlsFingerprint, 'chrome');
   assert.deepEqual(plain(imported.nodes), [['192.0.2.5', 'Legacy Node']]);
@@ -603,7 +603,7 @@ test('store.importPortableBackup and restoreStateBackup sanitize legacy backups,
   assert.equal(restored.projectName, 'restored-legacy');
   assert.equal(restored.tgProxyPort, 10808);
   assert.equal(restored.strictTls13, true);
-  assert.equal(restored.dnsUpstream, 'quad9');
+  assert.equal(restored.dnsUpstream, 'adguard');
   assert.equal(restored.utlsFingerprint, 'chrome');
   assert.ok(restored.tgProxyUser.startsWith('tg'));
   assert.ok(restored.tgProxyPass.length >= 10);

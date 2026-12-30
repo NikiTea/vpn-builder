@@ -78,6 +78,7 @@ jobs:
             node scripts/fetch-singbox.mjs --target="$target"
           done
           node scripts/fetch-worker.mjs
+          node scripts/build-rust-probe.mjs
           node scripts/gen-bootstrap.mjs
 
       - name: Build Electron bundles

@@ -240,27 +240,36 @@ if (!gotLock) {
   app
     .whenReady()
     .then(async () => {
-      try {
-        ctx.sysProxyRecoveredOnBoot = await ctx.sysProxy.recoverIfDirty();
-      } catch (error) {
-        ctx.reportRestoreFailure(error);
-      }
-      try {
-        const bootState = await loadState();
-        ctx.syncLogSecrets(bootState);
-        if (typeof bootState.autoStart === 'boolean') {
-          applyAutoStartSetting(bootState.autoStart);
-        }
-        if (bootState.hotkey) {
-          ctx.registerVpnHotkey(bootState.hotkey);
-        }
-      } catch {
-        // Safe fallback; UI will report decryption/corrupt errors on app:init
-      }
+      // Register IPC and open the main window immediately so the UI starts rendering without waiting for disk/registry I/O
       registerIpcHandlers();
       powerMonitor?.on('resume', () => ctx.nodeHealth?.refresh(true));
       createMainWindow(ctx, process.argv.includes('--hidden'));
-      await initTrayController(ctx);
+
+      // Run proxy recovery, saved state hydration, and tray initialization in parallel
+      await Promise.allSettled([
+        ctx.sysProxy
+          .recoverIfDirty()
+          .then((recovered) => {
+            ctx.sysProxyRecoveredOnBoot = recovered;
+          })
+          .catch((error) => {
+            ctx.reportRestoreFailure(error);
+          }),
+        loadState()
+          .then((bootState) => {
+            ctx.syncLogSecrets(bootState);
+            if (typeof bootState.autoStart === 'boolean') {
+              applyAutoStartSetting(bootState.autoStart);
+            }
+            if (bootState.hotkey) {
+              ctx.registerVpnHotkey(bootState.hotkey);
+            }
+          })
+          .catch(() => {
+            // Safe fallback; UI will report decryption/corrupt errors on app:init
+          }),
+        initTrayController(ctx),
+      ]);
 
       ctx.updateCheckTimer = setTimeout(() => {
         ctx.updateCheckTimer = null;

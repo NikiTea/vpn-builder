@@ -156,11 +156,12 @@ export function SecurityTab({
                 <span className="ds-field-label">DoH DNS</span>
                 <DsSelect
                   ariaLabel="DoH DNS"
-                  value={state?.dnsUpstream || 'cloudflare'}
+                  value={state?.dnsUpstream || 'adguard'}
                   disabled={busy}
-                  onValueChange={(v) =>
-                    onSecuritySetting({ dnsUpstream: v as 'cloudflare' | 'quad9' | 'adguard' })
-                  }
+                  onValueChange={(v) => {
+                    const next = v as 'cloudflare' | 'quad9' | 'adguard';
+                    onSecuritySetting(next === 'adguard' ? { dnsUpstream: next, adBlock: true } : { dnsUpstream: next });
+                  }}
                   options={[
                     { value: 'cloudflare', label: 'Cloudflare (1.1.1.1)' },
                     { value: 'quad9', label: 'Quad9 (9.9.9.9)' },

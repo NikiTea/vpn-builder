@@ -388,3 +388,36 @@ export interface CfAccountHealthResult {
   code?: number;
   detail: string;
 }
+
+export type NodeDpiReputationStatus = 'ok' | 'stall16k' | 'dpi_reset' | 'timeout' | 'unknown';
+
+export interface NodeReputationEntry {
+  ip: string;
+  score: number;
+  okCount: number;
+  stallCount: number;
+  failCount: number;
+  lastLatencyMs?: number;
+  dpiStatus: NodeDpiReputationStatus;
+  blacklistedUntil?: number;
+  updatedAt: number;
+}
+
+export interface CountryProbeResult {
+  ok: boolean;
+  engine: 'rust' | 'js-fallback';
+  elapsedMs: number;
+  reputation: Record<string, NodeReputationEntry>;
+  error?: string;
+}
+
+export interface WebRtcLeakResult {
+  ok: boolean;
+  engine: 'rust' | 'unavailable';
+  webrtcLeak: boolean;
+  webrtcIp: string | null;
+  stunRttMs: number | null;
+  ipv6Exposed: boolean;
+  connectionMode: 'proxy' | 'tun';
+  error?: string;
+}

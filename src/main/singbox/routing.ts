@@ -23,13 +23,53 @@ export const RU_DIRECT_DOMAIN_SUFFIXES: string[] = [
   'avito.ru',
 ];
 
-const ADS_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs';
+const ADS_RULESET_URL = 'https://raw.githubusercontent.com/lyc8503/sing-box-rules/rule-set-geosite/geosite-category-ads-all.srs';
+const ADS_RULESET_TAG = 'geosite-ads-v2';
 const GEOIP_RU_RULESET_URL = 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs';
+
+// Instant built-in ad/tracker suffixes active immediately even before geosite-ads finishes downloading
+const BUILTIN_AD_BLOCK_DOMAINS = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  'pagead2.googlesyndication.com',
+  'tpc.googlesyndication.com',
+  'an.yandex.ru',
+  'mc.yandex.ru',
+  'yabs.yandex.ru',
+  'ads.adfox.ru',
+  'adfox.ru',
+  'ads.vk.com',
+  'top-fwz1.mail.ru',
+  'ad.mail.ru',
+  'taboola.com',
+  'outbrain.com',
+  'criteo.com',
+  'criteo.net',
+  'adnxs.com',
+  'amazon-adsystem.com',
+  'pubmatic.com',
+  'rubiconproject.com',
+  'openx.net',
+  'mgid.com',
+  'propellerads.com',
+  'popads.net',
+  'exoclick.com',
+  'trafficjunky.com',
+  'unityads.unity3d.com',
+  'applovin.com',
+  'scorecardresearch.com',
+  'quantserve.com',
+  'hotjar.com',
+  'mixpanel.com',
+];
 
 export function buildDnsConfig(
   detour: string,
   upstream?: DnsUpstream,
   opts?: {
+    adBlockEnabled?: boolean;
     adBlockRuleSet?: boolean;
     vpnDomains?: string[];
     directDomains?: string[];
@@ -39,13 +79,16 @@ export function buildDnsConfig(
   const { server, serverName } =
     upstream === 'cloudflare'
       ? { server: '1.1.1.1', serverName: 'cloudflare-dns.com' }
-      : upstream === 'adguard'
-        ? { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' }
-        : { server: '9.9.9.9', serverName: 'dns.quad9.net' };
+      : upstream === 'quad9'
+        ? { server: '9.9.9.9', serverName: 'dns.quad9.net' }
+        : { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' };
 
   const dnsRules: Array<Record<string, unknown>> = [];
+  if (opts?.adBlockEnabled) {
+    dnsRules.push({ domain_suffix: BUILTIN_AD_BLOCK_DOMAINS, action: 'reject' });
+  }
   if (opts?.adBlockRuleSet) {
-    dnsRules.push({ rule_set: ['geosite-ads'], action: 'reject' });
+    dnsRules.push({ rule_set: [ADS_RULESET_TAG], action: 'reject' });
   }
   if (opts?.directDomains?.length) {
     dnsRules.push({ domain_suffix: opts.directDomains, server: 'local' });
@@ -239,7 +282,7 @@ export function buildRouting(state: BuilderState, disableRemoteRuleSets = false)
   if (useRemoteRuleSets && adBlockEnabled) {
     ruleSets.push({
       type: 'remote',
-      tag: 'geosite-ads',
+      tag: ADS_RULESET_TAG,
       format: 'binary',
       url: ADS_RULESET_URL,
       http_client: 'proxy-http',
@@ -265,8 +308,11 @@ export function buildRouting(state: BuilderState, disableRemoteRuleSets = false)
   if (tunEnabled) {
     rules.push({ process_name: ['sing-box.exe', 'sing-box'], action: 'route', outbound: 'direct' });
   }
+  if (adBlockEnabled) {
+    rules.push({ domain_suffix: BUILTIN_AD_BLOCK_DOMAINS, action: 'reject' });
+  }
   if (useRemoteRuleSets && adBlockEnabled) {
-    rules.push({ rule_set: ['geosite-ads'], action: 'reject' });
+    rules.push({ rule_set: [ADS_RULESET_TAG], action: 'reject' });
   }
 
   rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });

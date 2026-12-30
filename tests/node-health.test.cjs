@@ -210,3 +210,84 @@ test('payloadProbe skips a fast 204 node that stalls >16KB and switches to a pay
   assert.equal(f.health.status.phase, 'ready');
   assert.deepEqual(f.notifications, [nodes[1].tag]);
 });
+
+test('vpnMonitoring resets 25s auto-stop timer when phase becomes degraded (backup node reachable)', async () => {
+  const { loadTsModule } = require('./_loadTsModule.cjs');
+  let now = 1_700_000_000_000;
+  const FakeDate = new Proxy(Date, {
+    get(target, prop) {
+      return prop === 'now' ? () => now : Reflect.get(target, prop);
+    },
+  });
+  let publishCb;
+  let fakePhase = 'unavailable';
+  let stopCalls = 0;
+  const pool = { nodes: [{ tag: 'node-1', ip: '1.1.1.1', name: 'N1' }], probe: { port: 1, password: 'p' } };
+  const ctx = {
+    personalSessionEpoch: 1,
+    desiredPersonal: true,
+    switching: false,
+    cleanupPromise: null,
+    cleanupDone: false,
+    trafficMonitor: { start: () => {} },
+    singbox: {
+      personal: { isRunning: true, helperKillSwitchActive: false },
+      personalClashPort: 9090,
+      personalClashSecret: 'sec',
+      personalPool: pool,
+    },
+    lastTrafficAt: now,
+    cachedAutoFailoverIp: true,
+    cachedAutoFailoverProfile: false,
+    combinedActive: false,
+    failoverInProgress: false,
+    autoStopTriggered: false,
+    killSwitch: { active: false },
+    cachedLocale: 'ru',
+    tunActive: false,
+    lastNodeNotification: 0,
+    serializePersonal: async (fn) => fn(),
+    emitProxyStatus: () => {},
+    emitLog: () => {},
+    notifyUser: () => {},
+    resetHandshakeErrors: () => {},
+    verifyRecovery: async () => {},
+    recordRecovery: () => ({}),
+    stopMyVpnInternal: async () => { stopCalls++; },
+  };
+  const { startMonitoring } = loadTsModule('src/main/services/vpnMonitoring.ts', {
+    globals: { Date: FakeDate },
+    mocks: {
+      electron: { net: { isOnline: () => true } },
+      '../nodeHealth': {
+        NodeHealth: class {
+          constructor(opts) { publishCb = opts.publish; }
+          get status() { return { phase: fakePhase }; }
+          get exhausted() { return false; }
+          start() {}
+        },
+      },
+      '../serviceTest': { probeService: async () => null },
+      '../netTests': { probeVpnNode: async () => null, probeVpnNodePayload: async () => false },
+      '../singbox': { NODE_CHECK_URLS: ['https://example.com'] },
+    },
+  });
+
+  await startMonitoring(ctx);
+  fakePhase = 'unavailable';
+  publishCb();
+  now += 20_000;
+  fakePhase = 'degraded';
+  publishCb();
+  now += 10_000;
+  publishCb();
+  assert.equal(stopCalls, 0, 'VPN must not auto-stop when phase is degraded (backup reachable)');
+  fakePhase = 'unavailable';
+  publishCb();
+  now += 15_000;
+  publishCb();
+  assert.equal(stopCalls, 0, 'Timer must restart fresh after degraded');
+  now += 11_000;
+  publishCb();
+  assert.equal(stopCalls, 1, 'VPN should auto-stop after 25s of continuous unavailable');
+});

@@ -2,6 +2,19 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.4.9](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.9) — 2026-12-30
+
+- **Native Rust `edge-probe` module (~176 KB, zero dependencies):**
+  - One-click parallel country & DPI probing (TCP RTT + TLS SNI ClientHello) right from the home country selector, showing live ms and `DPI OK` / `16KB block` / `Timeout` status per server.
+  - Native UDP RFC 5389 STUN **WebRTC & IPv6 leak detector** in Diagnostics with actionable Proxy/TUN recommendations.
+  - Persistent node reputation & **16 KB DPI-stall blacklist** (`node-reputation.json`) that automatically sorts verified fast nodes first on `auto` connect.
+- **Full AdBlock upgrade (11% → 83%+):** replaced the 8 KB stub with the full 2.0 MB `geosite-ads-v2` database + instant built-in 34-network ad/tracker blocklist, switched default DNS to **AdGuard DNS (`94.140.14.14`)**, and auto-enabled `adBlock` when selecting AdGuard in Security settings.
+- **New app icon, tray badges & instant startup/quit:** redesigned dark sapphire squircle shield icon with Hiddify-style top-right status dot on both the system tray and taskbar; parallelized startup so the window opens immediately; instant tray hide/destroy and parallel teardown on Quit.
+- **Critical security & reliability fixes:**
+  - Removed all `vpn`/`vpnb` strings from Cloudflare API requests, token URLs, multipart boundaries, and deployed `_worker.js`; account health probe now uses a random neutral name (`edge-status-check-<hex>`) and checks `GET → 404` before `PUT` so existing Workers are never overwritten or deleted.
+  - Fixed 25s auto-disconnect timer firing while a backup node was already reachable (`degraded` phase).
+  - Guest key revocation now executes directly before full KV listing, succeeding even when KV holds >10,000 entries.
+
 ## [1.4.8](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.8) — 2026-12-30
 
 - **Device & guest management (`guestWorkerVersion: 2`):** permanent ("Until revoked") and timed keys, individual names and QR codes, optional bidirectional traffic metering & MiB limits with a styled gradient progress bar, pause/resume without reissuing, active-device count, multi-server device subscriptions, and custom `Profile-Title` + `#name` support in Hiddify/Happ/Streisand (replacing `sub 1 2 3`).

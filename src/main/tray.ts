@@ -1,13 +1,8 @@
 import { Menu, Tray, nativeImage } from 'electron';
 import type { ProfileSummary } from '../shared/types';
+import { renderAppIconPixels } from './appIcon';
 
 export type TrayVisualState = 'connected' | 'reconnecting' | 'disconnected';
-
-const TRAY_COLORS: Record<TrayVisualState, [number, number, number]> = {
-  connected: [52, 211, 153], // #34d399 green
-  reconnecting: [251, 191, 36], // #fbbf24 amber
-  disconnected: [148, 163, 184], // #94a3b8 slate
-};
 
 const TRAY_TOOLTIPS: Record<'ru' | 'en', Record<TrayVisualState, string>> = {
   ru: {
@@ -23,47 +18,33 @@ const TRAY_TOOLTIPS: Record<'ru' | 'en', Record<TrayVisualState, string>> = {
 };
 
 /**
- * Generates a 32-bit BGRA bitmap buffer with a crisp anti-aliased colored circle
- * for Electron `nativeImage.createFromBitmap(buffer, { width, height })`.
+ * Generates a 32-bit premultiplied BGRA bitmap of the VPN Builder app icon
+ * with a Hiddify-style top-right status indicator dot when connected/reconnecting.
  */
 export function createTrayIconBitmap(state: TrayVisualState, size = 16): Buffer {
-  const buf = Buffer.alloc(size * size * 4);
-  const [r, g, b] = TRAY_COLORS[state];
-  const center = (size - 1) / 2;
-  const outerR = size * 0.44;
-  const ringR = size * 0.36;
+  return renderAppIconPixels(size, {
+    status: state,
+    format: 'bgra-premultiplied',
+    showDisconnectedDot: false,
+  });
+}
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = x - center;
-      const dy = y - center;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const offset = (y * size + x) * 4;
+const windowIconCache = new Map<TrayVisualState, Electron.NativeImage>();
+const trayIconCache = new Map<TrayVisualState, Electron.NativeImage>();
 
-      if (dist > outerR + 0.75) {
-        buf[offset] = 0;
-        buf[offset + 1] = 0;
-        buf[offset + 2] = 0;
-        buf[offset + 3] = 0;
-        continue;
-      }
-
-      const alphaFactor = Math.max(0, Math.min(1, outerR + 0.75 - dist));
-      // Subtle dark outline so icon stays legible on both light and dark taskbars
-      const isBorder = dist > ringR;
-      const pr = isBorder ? Math.round(r * 0.32) : r;
-      const pg = isBorder ? Math.round(g * 0.32) : g;
-      const pb = isBorder ? Math.round(b * 0.32) : b;
-      const alpha = Math.round(alphaFactor * 255);
-
-      // BGRA premultiplied alpha for Electron createFromBitmap on Windows/Linux
-      buf[offset] = Math.round((pb * alpha) / 255);
-      buf[offset + 1] = Math.round((pg * alpha) / 255);
-      buf[offset + 2] = Math.round((pr * alpha) / 255);
-      buf[offset + 3] = alpha;
-    }
-  }
-  return buf;
+export function createWindowIcon(state: TrayVisualState): Electron.NativeImage | undefined {
+  const cached = windowIconCache.get(state);
+  if (cached) return cached;
+  if (typeof nativeImage?.createFromBitmap !== 'function') return undefined;
+  const size = 64;
+  const bitmap = renderAppIconPixels(size, {
+    status: state,
+    format: 'bgra-premultiplied',
+    showDisconnectedDot: false,
+  });
+  const img = nativeImage.createFromBitmap(bitmap, { width: size, height: size });
+  windowIconCache.set(state, img);
+  return img;
 }
 
 export interface TrayCallbacks {
@@ -95,9 +76,13 @@ export class TrayController {
   }
 
   private buildImage(state: TrayVisualState): Electron.NativeImage {
-    const size = 16;
+    const cached = trayIconCache.get(state);
+    if (cached) return cached;
+    const size = 32;
     const bitmap = createTrayIconBitmap(state, size);
-    return nativeImage.createFromBitmap(bitmap, { width: size, height: size });
+    const img = nativeImage.createFromBitmap(bitmap, { width: size, height: size, scaleFactor: 2 });
+    trayIconCache.set(state, img);
+    return img;
   }
 
   private buildTooltip(snapshot: Pick<TrayStateSnapshot, 'visualState' | 'locale' | 'tooltipDetail'>): string {

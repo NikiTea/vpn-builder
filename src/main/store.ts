@@ -300,7 +300,7 @@ export function createInitialState(): BuilderState {
     tgProxyLan: false,
     tgProxyUser: `tg${randomChars('abcdefghijklmnopqrstuvwxyz0123456789', 6)}`,
     tgProxyPass: randomChars('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', 14),
-    dnsUpstream: 'quad9',
+    dnsUpstream: 'adguard',
     strictTls13: true,
     utlsFingerprint: 'chrome',
     tlsFragment: 'off',

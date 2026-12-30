@@ -9,6 +9,7 @@ import type {
   CloudflareAccountInfo,
   CombinedSubResult,
   ConnectionMode,
+  CountryProbeResult,
   DiagnosticBundleResult,
   DiagnosticStep,
   DnsUpstream,
@@ -16,6 +17,7 @@ import type {
   GcoreNodeTestResult,
   LeakTestReport,
   NodeDelayInfo,
+  NodeReputationEntry,
   ProfileOverviewItem,
   ProfileSummary,
   ProxyStatus,
@@ -33,6 +35,7 @@ import type {
   UpdateInfo,
   UtlsFingerprint,
   VpnSession,
+  WebRtcLeakResult,
 } from './types';
 
 export interface InitResponse {
@@ -196,6 +199,10 @@ export interface IpcChannels {
   'net:speed-test-cancel': { args: []; result: boolean };
   'net:scan-clean-ips': { args: [customIps?: string[]]; result: CleanIpScanResult };
   'net:get-traffic': { args: []; result: TrafficStats };
+  'net:probe-countries': { args: []; result: CountryProbeResult };
+  'net:webrtc-leak-check': { args: []; result: WebRtcLeakResult };
+  'net:node-reputation': { args: []; result: Record<string, NodeReputationEntry> };
+  'net:clear-node-blacklist': { args: []; result: Record<string, NodeReputationEntry> };
 }
 
 export type IpcChannelName = keyof IpcChannels;

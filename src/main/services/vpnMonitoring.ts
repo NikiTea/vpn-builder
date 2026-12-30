@@ -3,6 +3,9 @@ import type { TransferCheckResult, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream } from '../externalBrowser';
 import { diagnoseConnectionPath } from '../gcoreTest';
 import { probeVpnNode, probeVpnNodePayload, scanCleanIps, verifyTunnelTransfer } from '../netTests';
+import { NodeHealth } from '../nodeHealth';
+import { recordNodeHealthy, recordNodeStall } from '../nodeReputation';
+import { probeService } from '../serviceTest';
 import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox/types';
 import { getActiveProfileId, listProfiles, loadState, updateState } from '../store';
 import type { MainContext } from './context';
@@ -265,8 +268,6 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
     !ctx.cleanupDone &&
     ctx.singbox.personal.isRunning &&
     ctx.singbox.personalPool === pool;
-  const { NodeHealth } = await import('../nodeHealth');
-  const { probeService } = await import('../serviceTest');
   if (!current()) return;
   ctx.lastTrafficAt = Date.now();
   let exhaustedSince: number | undefined;
@@ -294,7 +295,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       }
       if (phase === 'unavailable') {
         unavailableSince ??= Date.now();
-      } else if (phase === 'ready' || phase === 'offline') {
+      } else {
         unavailableSince = undefined;
       }
       if (phase === 'ready') {
@@ -335,6 +336,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       }
 
       if (
+        phase === 'unavailable' &&
         unavailableSince !== undefined &&
         Date.now() - unavailableSince >= UNAVAILABLE_AUTO_STOP_MS &&
         (electronNet?.isOnline?.() ?? true) &&
@@ -362,6 +364,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       ctx.resetHandshakeErrors();
       ctx.autoStopTriggered = false;
       interruptedAt = undefined;
+      recordNodeHealthy(node.ip, ctx.nodeHealth?.status.delays?.[node.tag] ?? undefined);
       if (current()) void ctx.verifyRecovery('backup-node');
       ctx.emitLog('myvpn', 'Резервный узел подтверждён: ' + node.ip);
       if (Date.now() - ctx.lastNodeNotification >= 30_000) {
@@ -537,6 +540,8 @@ export function handleSingboxLog(
             'warn'
           );
         }
+        const stalledIp = failedIp || activeIp;
+        if (stalledIp) recordNodeStall(stalledIp);
         ctx.nodeHealth.reportStall(failedIp);
       }
       return;

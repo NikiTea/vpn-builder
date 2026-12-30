@@ -1,13 +1,13 @@
 {
   "name": "vpn-builder-app",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "Пошаговый мастер сборки личного VPN (Cloudflare Pages BPB + Gcore Free CDN)",
   "author": "VPN Builder <noreply@vpnbuilder.dev>",
   "homepage": "https://github.com/NikiTea/vpn-builder",
   "license": "MIT",
   "main": "./out/main/index.js",
   "scripts": {
-    "prepare-assets": "node scripts/fetch-singbox.mjs && node scripts/fetch-worker.mjs && node scripts/gen-bootstrap.mjs",
+    "prepare-assets": "node scripts/fetch-singbox.mjs && node scripts/fetch-worker.mjs && node scripts/build-rust-probe.mjs && node scripts/gen-bootstrap.mjs",
     "dev": "node scripts/gen-bootstrap.mjs && electron-vite dev",
     "build": "node scripts/gen-bootstrap.mjs && electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",

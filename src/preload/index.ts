@@ -140,6 +140,10 @@ const api = {
   cancelSpeedTest: () => invoke('net:speed-test-cancel'),
   scanCleanIps: (customIps?: string[]) => invokeNetwork('net:scan-clean-ips', customIps),
   getTraffic: () => invoke('net:get-traffic'),
+  probeCountriesFast: () => invokeNetwork('net:probe-countries'),
+  checkWebRtcLeak: () => invokeNetwork('net:webrtc-leak-check'),
+  getNodeReputation: () => invoke('net:node-reputation'),
+  clearNodeBlacklist: () => invoke('net:clear-node-blacklist'),
 
   onTraffic: (cb: (stats: IpcEvents['net:traffic']) => void) => subscribe('net:traffic', cb),
   onUpdateAvailable: (cb: (info: IpcEvents['updates:available']) => void) => subscribe('updates:available', cb),

@@ -26,7 +26,7 @@ import {
   startMyVpnInternal,
   stopMyVpnInternal,
 } from './vpnLifecycle';
-import { showMainWindow, toggleVpnFromSystem } from './windowTray';
+import { showMainWindow, syncWindowIcon, toggleVpnFromSystem } from './windowTray';
 import {
   attemptTunnelFailover,
   diagnoseConnection,
@@ -215,6 +215,8 @@ export function createMainContext(): MainContext {
     },
 
     syncTray(refreshProfiles = true): void {
+      const visualState = getTrayVisualState(ctx);
+      syncWindowIcon(ctx, visualState);
       if (!ctx.trayController) return;
       const seq = refreshProfiles ? ++traySyncSeq : traySyncSeq;
       const readActiveId = (): string => {
@@ -472,6 +474,20 @@ export function createMainContext(): MainContext {
       if (!ctx.cleanupPromise) {
         ctx.cleanupPromise = (async () => {
           ctx.isQuitting = true;
+          // Immediately hide window and remove tray icon so quitting from tray feels instantaneous
+          try {
+            if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) ctx.mainWindow.hide();
+          } catch {}
+          ctx.trayController?.destroy();
+          ctx.trayController = null;
+          if (ctx.registeredHotkey) {
+            try {
+              globalShortcut.unregister(ctx.registeredHotkey);
+            } catch {
+              // ignore
+            }
+            ctx.registeredHotkey = null;
+          }
           if (ctx.updateCheckTimer) {
             clearTimeout(ctx.updateCheckTimer);
             ctx.updateCheckTimer = null;
@@ -483,34 +499,31 @@ export function createMainContext(): MainContext {
           ctx.speedTestAbort?.abort();
           ctx.stopNodeHealth();
           ctx.trafficMonitor.stop();
-          await ctx.personalQueue;
-          await ctx.telegramQueue;
           ctx.tgProxyLanEnabled = false;
           ctx.clearBootstrapAutoStop();
           cancelWranglerLogin();
           stopWizardBrowserProxy();
-          await ctx.sysProxy.disable().then(
-            () => {
-              ctx.appliedSysProxyPort = null;
-            },
-            (err) => ctx.reportRestoreFailure(err)
-          );
-          await (typeof (ctx.singbox as unknown as { disposeAll?: () => Promise<void> }).disposeAll === 'function'
-            ? (ctx.singbox as unknown as { disposeAll: () => Promise<void> }).disposeAll()
-            : ctx.singbox.stopAll()
-          ).catch(() => {});
-          await ctx.killSwitch.disable().catch(() => {});
-          if (ctx.registeredHotkey) {
-            try {
-              globalShortcut.unregister(ctx.registeredHotkey);
-            } catch {
-              // ignore
-            }
-            ctx.registeredHotkey = null;
-          }
+          // Don't block exit indefinitely on queued operations
+          await Promise.race([
+            Promise.allSettled([ctx.personalQueue, ctx.telegramQueue]),
+            new Promise((r) => setTimeout(r, 500)),
+          ]);
+          // Tear down system proxy, sing-box processes, and kill switch in parallel for fast exit
+          const stopSingbox =
+            typeof (ctx.singbox as unknown as { disposeAll?: () => Promise<void> }).disposeAll === 'function'
+              ? (ctx.singbox as unknown as { disposeAll: () => Promise<void> }).disposeAll()
+              : ctx.singbox.stopAll();
+          await Promise.allSettled([
+            ctx.sysProxy.disable().then(
+              () => {
+                ctx.appliedSysProxyPort = null;
+              },
+              (err) => ctx.reportRestoreFailure(err)
+            ),
+            stopSingbox.catch(() => {}),
+            ctx.killSwitch.disable().catch(() => {}),
+          ]);
           ctx.tgProxyLanEnabled = false;
-          ctx.trayController?.destroy();
-          ctx.trayController = null;
         })().finally(() => {
           ctx.cleanupDone = true;
         });

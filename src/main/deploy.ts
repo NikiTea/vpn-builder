@@ -457,7 +457,7 @@ const __gcoreSubWrapper = {
       return new Response(btoa(saved.links.join("\\n")), {
         headers: {
           "content-type": "text/plain; charset=utf-8",
-          "profile-title": "base64:" + btoa(unescape(encodeURIComponent(String(saved.title || "VPN Builder")))),
+          "profile-title": "base64:" + btoa(unescape(encodeURIComponent(String(saved.title || "My Profile")))),
           "profile-update-interval": "12",
           "cache-control": "no-store",
           "x-content-type-options": "nosniff"

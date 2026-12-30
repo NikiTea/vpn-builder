@@ -1,5 +1,6 @@
 import type { BuilderState, ProxyStatus, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream, stopWizardBrowserProxy } from '../externalBrowser';
+import { sortNodesByReputation } from '../nodeReputation';
 import {
   activateProfile,
   createProfile,
@@ -22,9 +23,13 @@ export async function startVpnEngine(
 ): Promise<number> {
   ctx.stopNodeHealth();
   const options = useElevatedHelper ? { useElevatedHelper } : undefined;
+  const effectiveState =
+    !profiles && (!state.selectedNodeTag || state.selectedNodeTag === 'auto') && Array.isArray(state.nodes) && state.nodes.length > 1
+      ? { ...state, nodes: sortNodesByReputation(state.nodes) }
+      : state;
   const port = profiles
     ? await ctx.singbox.startCombined(profiles, state, preferredPort, options)
-    : await ctx.singbox.startPersonal(state, preferredPort, options);
+    : await ctx.singbox.startPersonal(effectiveState, preferredPort, options);
   if (state.killSwitch && !useElevatedHelper) {
     const pool = ctx.singbox.personalPool;
     if (!pool) throw new Error('Пул узлов недоступен для Kill Switch.');

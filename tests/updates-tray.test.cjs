@@ -71,7 +71,10 @@ test('real sing-box.exe validates full 3x2x2 matrix of tlsFragment x adBlock x s
         let idx = 2;
         if (adBlock) {
           assert.equal(rules[idx].action, 'reject');
-          assert.deepEqual(Array.from(rules[idx].rule_set), ['geosite-ads']);
+          assert.ok(Array.isArray(rules[idx].domain_suffix) && rules[idx].domain_suffix.includes('doubleclick.net'));
+          idx++;
+          assert.equal(rules[idx].action, 'reject');
+          assert.deepEqual(Array.from(rules[idx].rule_set), ['geosite-ads-v2']);
           idx++;
         }
         assert.equal(rules[idx].ip_is_private, true);

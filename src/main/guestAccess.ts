@@ -54,6 +54,72 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
     if (accId !== state.accId || getActiveProfileId() !== profileId) throw new Error('Profile changed');
     const base = '/accounts/' + encodeURIComponent(accId) + '/storage/kv/namespaces/' + encodeURIComponent(state.kvNamespaceId);
     const opts = { bootstrapPort, reconnect, useExplicitToken: Boolean(state.cfApiToken?.trim()) };
+
+    // Always allow revoking a credential directly without requiring a full KV listing (even when >10,000 KV entries exist).
+    if (action.type === 'revoke') {
+      const res = await cfRequest(token, base + '/values/' + KEY + action.id, { ...opts, method: 'DELETE' });
+      if (!res.ok || !res.data?.success) throw new Error('Revoke failed');
+      const auxiliary: string[] = ['vb-guest-pause-' + action.id, 'vb-guest-seen-' + action.id];
+      let usageCursor = '';
+      let usagePages = 0;
+      const usagePrefix = 'vb-guest-usage-' + action.id + '-';
+      do {
+        const page = await cfRequest<Entry[]>(token, base + '/keys?prefix=' + encodeURIComponent(usagePrefix) + '&limit=1000' +
+          (usageCursor ? '&cursor=' + encodeURIComponent(usageCursor) : ''), opts).catch(() => null);
+        const rows = page?.ok && page.data?.success && Array.isArray(page.data.result) ? page.data.result : null;
+        if (!rows) break;
+        for (const row of rows) {
+          if (row?.name && row.name.startsWith(usagePrefix)) auxiliary.push(row.name);
+        }
+        const nextCursor = page?.data?.result_info?.cursor || '';
+        if (!nextCursor || nextCursor === usageCursor) break;
+        usageCursor = nextCursor;
+      } while (++usagePages < 50);
+      for (let i = 0; i < auxiliary.length; i += 1000) {
+        await cfRequest(token, base + '/bulk/delete', { ...opts, method: 'POST', body: auxiliary.slice(i, i + 1000) }).catch(() => undefined);
+      }
+      // Best-effort refresh of remaining keys; if KV listing hits the 10,000 cap, revocation itself still succeeded.
+      try {
+        const entries = new Map<string, Entry>();
+        let listCursor = '';
+        do {
+          const page = await cfRequest<Entry[]>(token, base + '/keys?prefix=vb-guest-&limit=1000' +
+            (listCursor ? '&cursor=' + encodeURIComponent(listCursor) : ''), opts);
+          const rows = unwrapCf(page, 'Guests');
+          if (!Array.isArray(rows)) throw new Error('Invalid result');
+          const count = entries.size;
+          for (const row of rows) entries.set(row.name, row);
+          listCursor = page.data?.result_info?.cursor || '';
+          if (listCursor && (entries.size === count || entries.size >= 10000)) throw new Error('Incomplete guest list');
+        } while (listCursor);
+        const totals = new Map<string, number>();
+        for (const [key, row] of entries) {
+          const match = /^vb-guest-usage-([A-Za-z0-9_-]{32})-/.exec(key);
+          const bytes = row.metadata?.bytes;
+          if (match && bytes && Number.isSafeInteger(bytes) && bytes > 0) totals.set(match[1], (totals.get(match[1]) || 0) + bytes);
+        }
+        const remaining: GuestKey[] = [];
+        for (const [key, { metadata }] of entries) {
+          const id = key.slice(KEY.length);
+          if (!key.startsWith(KEY) || !ID.test(id) || id === action.id || !metadata?.expiresAt ||
+              !Number.isSafeInteger(metadata.expiresAt) || metadata.expiresAt <= Date.now()) continue;
+          const activity = metadata.activity === true;
+          const seen = activity ? entries.get('vb-guest-seen-' + id)?.metadata : undefined;
+          remaining.push({
+            id, name: typeof metadata.name === 'string' ? metadata.name.slice(0, 48) : 'Guest',
+            expiresAt: metadata.expiresAt, activity, paused: entries.has('vb-guest-pause-' + id),
+            metered: metadata.metered === true, used: totals.get(id) || 0, limit: metadata.limit,
+            lastSeen: seen?.at && Number.isSafeInteger(seen.at) && seen.at <= Date.now() ? seen.at : undefined,
+            edge: typeof seen?.edge === 'string' && /^[A-Z]{3}$/.test(seen.edge) ? seen.edge : undefined,
+          });
+        }
+        remaining.sort((a, b) => a.expiresAt - b.expiresAt);
+        return { ok: true, keys: remaining };
+      } catch {
+        return { ok: true, keys: [] };
+      }
+    }
+
     const entries = new Map<string, Entry>();
     let cursor = '';
     do {
@@ -106,19 +172,6 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
       }
       grant.paused = action.paused;
       return { ok: true, keys };
-    }
-    if (action.type === 'revoke') {
-      // Do not rely on a potentially stale listing to decide if the grant still exists.
-      const res = await cfRequest(token, base + '/values/' + KEY + action.id, { ...opts, method: 'DELETE' });
-      if (!res.ok || !res.data?.success) throw new Error('Revoke failed');
-      // Only remove side records after the credential itself has been revoked.
-      const auxiliary = Array.from(entries.keys()).filter(name =>
-        name === 'vb-guest-pause-' + action.id || name === 'vb-guest-seen-' + action.id ||
-        name.startsWith('vb-guest-usage-' + action.id + '-'));
-      if (auxiliary.length) {
-        await cfRequest(token, base + '/bulk/delete', { ...opts, method: 'POST', body: auxiliary }).catch(() => undefined);
-      }
-      return { ok: true, keys: keys.filter(k => k.id !== action.id) };
     }
 
     const id = randomBytes(24).toString('base64url');

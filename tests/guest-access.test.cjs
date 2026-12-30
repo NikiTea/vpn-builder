@@ -23,8 +23,19 @@ function manager() {
         calls.push(url);
         assert.ok(url.startsWith(prefix));
         let result;
-        if (url.startsWith(prefix + '/keys?prefix=vb-guest-')) {
-          result = Array.from(values, ([name, entry]) => ({ name, metadata: entry.metadata }));
+        let result_info;
+        if (url.startsWith(prefix + '/keys?')) {
+          const params = new URL('https://api.cloudflare.com' + url).searchParams;
+          const keyPrefix = params.get('prefix') || '';
+          const limit = Number(params.get('limit') || 1000);
+          const start = Number(params.get('cursor') || 0);
+          const matched = Array.from(values, ([name, entry]) => ({ name, metadata: entry.metadata }))
+            .filter((row) => row.name.startsWith(keyPrefix));
+          result = matched.slice(start, start + limit);
+          if (start + limit < matched.length) result_info = { cursor: String(start + limit) };
+        } else if (opts.method === 'POST' && url === prefix + '/bulk/delete') {
+          for (const key of opts.body || []) values.delete(key);
+          result = { successful_key_count: (opts.body || []).length, unsuccessful_keys: [] };
         } else if (opts.method === 'PUT' && url === prefix + '/bulk') {
           const [row] = opts.body;
           values.set(row.key, row);
@@ -32,7 +43,7 @@ function manager() {
         } else if (opts.method === 'DELETE') {
           assert.ok(values.delete(url.split('/').pop()));
         } else throw new Error('Unexpected request');
-        return { ok: true, data: { success: true, result } };
+        return { ok: true, data: { success: true, result, result_info } };
       },
     },
   } });
@@ -201,4 +212,24 @@ test('server counts both directions, enforces allowance, checks pause and denies
   h.guest.limit = 1024;
   h.failMeter();
   assert.equal((await h.request('ws')).status, 503);
+});
+
+test('revoke succeeds even when KV has >10,000 entries and full listing hits the cap', async () => {
+  const m = manager();
+  m.state.guestWorkerVersion = '2';
+  const { created } = await m.perform(invite);
+  assert.ok(m.values.has('vb-guest-key-' + created.id));
+  m.values.set('vb-guest-pause-' + created.id, { value: '1' });
+  m.values.set('vb-guest-seen-' + created.id, { metadata: { at: Date.now(), edge: 'FRA' } });
+  m.values.set('vb-guest-usage-' + created.id + '-a', { metadata: { bytes: 128 } });
+  // Simulate >10,000 auxiliary entries in KV so full prefix=vb-guest- listing hits the 10,000 cap
+  for (let i = 0; i < 10050; i++) {
+    m.values.set('vb-guest-usage-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-' + i, { metadata: { bytes: 1 } });
+  }
+  const revoked = await m.perform({ type: 'revoke', id: created.id });
+  assert.equal(revoked.ok, true);
+  assert.equal(m.values.has('vb-guest-key-' + created.id), false);
+  assert.equal(m.values.has('vb-guest-pause-' + created.id), false);
+  assert.equal(m.values.has('vb-guest-seen-' + created.id), false);
+  assert.equal(m.values.has('vb-guest-usage-' + created.id + '-a'), false);
 });

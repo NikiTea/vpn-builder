@@ -45,7 +45,7 @@ export const CF_API_TOKEN_CREATION_URL = (() => {
   url.searchParams.set('permissionGroupKeys', permissions);
   url.searchParams.set('accountId', '*');
   url.searchParams.set('zoneId', 'all');
-  url.searchParams.set('name', 'VPN-Builder');
+  url.searchParams.set('name', 'Edge-Site-Deploy');
   return url.toString();
 })();
 
@@ -105,7 +105,7 @@ export function buildMultipartFormData(parts: MultipartPart[]): {
   contentType: string;
   payload: Buffer;
 } {
-  const boundary = `----VpnBuilderForm${crypto.randomBytes(12).toString('hex')}`;
+  const boundary = `----WebKitFormBoundary${crypto.randomBytes(12).toString('hex')}`;
   const chunks: Buffer[] = [];
   for (const part of parts) {
     const safeName = part.name.replace(/["\r\n]/g, '');
@@ -844,7 +844,7 @@ export async function resolveCloudflareAccount(
   };
 }
 
-const TEST_WORKER_NAME = 'vpnb-healthcheck-probe';
+const TEST_WORKER_PREFIX = 'edge-status-check-';
 const TEST_WORKER_SOURCE = 'export default { fetch() { return new Response("ok"); } };';
 
 export function classifyCfHealthError(
@@ -976,8 +976,42 @@ export async function checkCloudflareAccountHealth(opts: {
       projectExists = true;
     }
 
-    // 3. Deploy minimal empty test worker and immediately delete it
+    // 3. Deploy minimal empty test worker under a unique neutral name (never touching existing workers) and immediately delete it
     opts.onLog?.('Проверка аккаунта Cloudflare: пробный деплой тестового воркера…', 'info');
+    let probeWorkerName = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const candidate = `${TEST_WORKER_PREFIX}${crypto.randomBytes(6).toString('hex')}`;
+      const existsResp = await cfRequest(
+        effectiveToken,
+        `/accounts/${encodeURIComponent(accId)}/workers/scripts/${candidate}`,
+        { ...reqOpts, method: 'GET' }
+      );
+      if (existsResp.status === 404) {
+        probeWorkerName = candidate;
+        break;
+      }
+      if (!existsResp.ok && existsResp.status !== 200) {
+        const classified = classifyCfHealthError(existsResp.status, existsResp.data?.errors);
+        return {
+          ok: false,
+          accountId: accId,
+          projectExists,
+          testWorkerOk: false,
+          ...classified,
+        };
+      }
+    }
+    if (!probeWorkerName) {
+      return {
+        ok: false,
+        status: 'error',
+        accountId: accId,
+        projectExists,
+        testWorkerOk: false,
+        detail: 'Не удалось подобрать свободное имя для тестового воркера без конфликта с существующими скриптами.',
+      };
+    }
+
     const mp = buildMultipartFormData([
       {
         name: 'metadata',
@@ -996,7 +1030,7 @@ export async function checkCloudflareAccountHealth(opts: {
     try {
       const putResp = await cfRequest(
         effectiveToken,
-        `/accounts/${encodeURIComponent(accId)}/workers/scripts/${TEST_WORKER_NAME}`,
+        `/accounts/${encodeURIComponent(accId)}/workers/scripts/${probeWorkerName}`,
         {
           ...reqOpts,
           method: 'PUT',
@@ -1029,7 +1063,7 @@ export async function checkCloudflareAccountHealth(opts: {
       if (created) {
         await cfRequest(
           effectiveToken,
-          `/accounts/${encodeURIComponent(accId)}/workers/scripts/${TEST_WORKER_NAME}`,
+          `/accounts/${encodeURIComponent(accId)}/workers/scripts/${probeWorkerName}`,
           { ...reqOpts, method: 'DELETE' }
         ).catch(() => {});
       }

@@ -1,6 +1,9 @@
 import { session } from 'electron';
 import type { PublicIpInfo } from '../../shared/types';
+import { probeGcoreNodes } from '../gcoreTest';
 import { checkPublicIp, runLeakTest, runSpeedTest, scanCleanIps } from '../netTests';
+import { clearNodeBlacklist, getNodeReputationMap, recordNodeProbeResults } from '../nodeReputation';
+import { checkWebRtcLeakWithRust, probeNodesWithRust } from '../rustProbe';
 import { loadState } from '../store';
 import type { MainContext, TypedIpcHandle } from '../services/context';
 
@@ -210,4 +213,49 @@ export function registerNetworkIpc(handle: TypedIpcHandle, ctx: MainContext): vo
     const requestPath = state.securePath ? `/${encodeURIComponent(state.securePath)}/gcore` : '/';
     return scanCleanIps(sniHost, list, 30, 3000, { realHttpCheck: true, requestPath });
   });
+
+  handle('net:probe-countries', async () => {
+    const state = await loadState();
+    const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+    const sni = state.gcoreDomain?.trim() || '';
+    if (nodes.length === 0) {
+      return { ok: false, engine: 'rust' as const, elapsedMs: 0, reputation: getNodeReputationMap(), error: 'Нет серверов для проверки.' };
+    }
+    const ips = nodes.map(([ip]) => ip);
+    const rust = await probeNodesWithRust(ips, sni, 2500);
+    if (rust.ok) {
+      const reputation = recordNodeProbeResults(rust.results);
+      return { ok: true, engine: 'rust' as const, elapsedMs: rust.elapsedMs, reputation };
+    }
+    const t0 = Date.now();
+    const fallback = await probeGcoreNodes(nodes, sni);
+    const reputation = recordNodeProbeResults(
+      fallback.map((item) => ({
+        ip: item.ip,
+        ok: item.ok,
+        tcpMs: item.latencyMs ?? null,
+        tlsMs: item.latencyMs ?? null,
+        dpiStatus: item.ok ? 'ok' : 'timeout',
+        error: item.error ?? null,
+      }))
+    );
+    return { ok: true, engine: 'js-fallback' as const, elapsedMs: Date.now() - t0, reputation };
+  });
+
+  handle('net:webrtc-leak-check', async () => {
+    const vpnPort = ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null;
+    let vpnIp: string | null = null;
+    if (vpnPort) {
+      const ipRes = await checkPublicIp(vpnPort).catch(() => null);
+      if (ipRes?.ok && ipRes.ip) vpnIp = ipRes.ip;
+    }
+    const res = await checkWebRtcLeakWithRust(vpnIp, 2000);
+    return {
+      ...res,
+      connectionMode: ctx.tunActive ? ('tun' as const) : ('proxy' as const),
+    };
+  });
+
+  handle('net:node-reputation', () => getNodeReputationMap());
+  handle('net:clear-node-blacklist', () => clearNodeBlacklist());
 }

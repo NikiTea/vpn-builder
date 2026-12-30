@@ -4,6 +4,7 @@ dist/
 release/
 .env
 resources/bin/
+native/edge-probe/target/
 resources/raw-worker.js
 resources/*.integrity.json
 src/main/bootstrap.generated.ts

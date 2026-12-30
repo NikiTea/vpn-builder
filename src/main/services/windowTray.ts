@@ -1,10 +1,27 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { getActiveProfileId, listProfiles, loadState } from '../store';
-import { TrayController } from '../tray';
+import { createWindowIcon, TrayController, type TrayVisualState } from '../tray';
 import type { MainContext } from './context';
 import { isAllowedDevRendererUrl } from './helpers';
 import { getTrayVisualState } from './runtime';
+
+let lastWindowIconState: TrayVisualState | null = null;
+
+export function syncWindowIcon(ctx: MainContext, state?: TrayVisualState): void {
+  const win = ctx.mainWindow;
+  if (!win || win.isDestroyed() || typeof win.setIcon !== 'function' || typeof createWindowIcon !== 'function') return;
+  const next = state ?? getTrayVisualState(ctx);
+  if (lastWindowIconState === next) return;
+  const icon = createWindowIcon(next);
+  if (!icon) return;
+  try {
+    win.setIcon(icon);
+    lastWindowIconState = next;
+  } catch {
+    // Ignore on platforms where dynamic window icon updates are unsupported
+  }
+}
 
 export function showMainWindow(ctx: MainContext): void {
   if (!ctx.mainWindow || ctx.mainWindow.isDestroyed()) {
@@ -17,12 +34,16 @@ export function showMainWindow(ctx: MainContext): void {
 }
 
 export function createMainWindow(ctx: MainContext, startHidden = false): void {
+  const initialState = getTrayVisualState(ctx);
+  const initialIcon = typeof createWindowIcon === 'function' ? createWindowIcon(initialState) : undefined;
+  lastWindowIconState = initialIcon ? initialState : null;
   ctx.mainWindow = new BrowserWindow({
     width: 960,
     height: 820,
     minWidth: 780,
     minHeight: 640,
     show: !startHidden,
+    ...(initialIcon ? { icon: initialIcon } : {}),
     title: 'VPN Builder — Сборка личного VPN',
     backgroundColor: '#0f1419',
     webPreferences: {
@@ -87,6 +108,12 @@ export async function initTrayController(ctx: MainContext): Promise<void> {
       },
       onQuit: () => {
         ctx.isQuitting = true;
+        // Hide window and remove tray icon immediately so exit feels instant
+        try {
+          if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) ctx.mainWindow.hide();
+        } catch {}
+        ctx.trayController?.destroy();
+        ctx.trayController = null;
         app.quit();
       },
     });

@@ -250,6 +250,7 @@ export function buildPoolConfig(
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: false },
     dns: buildDnsConfig(primaryOutbound, state.dnsUpstream, {
+      adBlockEnabled,
       adBlockRuleSet: useRemoteRuleSets && adBlockEnabled,
       vpnDomains: directByDefault ? vpnDomains : undefined,
       directDomains: isInverseSplit ? customDirectDomains : undefined,

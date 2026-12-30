@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Layers, RefreshCw, Wand2, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Layers, RefreshCw, ShieldAlert, Wand2, X, XCircle, Zap } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { CfAccountHealthResult, ConnectionMode, ProxyStatus, PublicIpInfo, TrafficStats } from '../../../shared/types';
+import type {
+  CfAccountHealthResult,
+  ConnectionMode,
+  NodeReputationEntry,
+  ProxyStatus,
+  PublicIpInfo,
+  TrafficStats,
+  WebRtcLeakResult,
+} from '../../../shared/types';
 import { DsSelect } from '../components/DsSelect';
 import { RecoveryDetails } from '../components/RecoveryDetails';
 import { VpnPowerButton } from '../components/VpnPowerButton';
@@ -112,6 +120,48 @@ export function VpnConnection({
   const [openLogs, setOpenLogs] = useState(false);
   const [cfHealth, setCfHealth] = useState<CfAccountHealthResult | null>(null);
   const [checkingCfHealth, setCheckingCfHealth] = useState(false);
+  const [nodeRep, setNodeRep] = useState<Record<string, NodeReputationEntry>>({});
+  const [probingCountries, setProbingCountries] = useState(false);
+  const [countryProbeMeta, setCountryProbeMeta] = useState<{ engine: string; elapsedMs: number } | null>(null);
+  const [leakResult, setLeakResult] = useState<WebRtcLeakResult | null>(null);
+  const [checkingLeaks, setCheckingLeaks] = useState(false);
+
+  useEffect(() => {
+    if (typeof window.vpnApi?.getNodeReputation === 'function') {
+      void window.vpnApi.getNodeReputation().then((map) => {
+        if (map && typeof map === 'object') setNodeRep(map);
+      }).catch(() => {});
+    }
+  }, [selectedTarget, status?.myVpnRunning]);
+
+  const handleProbeCountries = async () => {
+    if (probingCountries || typeof window.vpnApi?.probeCountriesFast !== 'function') return;
+    setProbingCountries(true);
+    try {
+      const res = await window.vpnApi.probeCountriesFast();
+      if (res?.reputation) setNodeRep(res.reputation);
+      if (res?.ok) setCountryProbeMeta({ engine: res.engine, elapsedMs: res.elapsedMs });
+    } finally {
+      setProbingCountries(false);
+    }
+  };
+
+  const handleClearBlacklist = async () => {
+    if (typeof window.vpnApi?.clearNodeBlacklist !== 'function') return;
+    const map = await window.vpnApi.clearNodeBlacklist().catch(() => null);
+    if (map) setNodeRep(map);
+  };
+
+  const handleCheckLeaks = async () => {
+    if (checkingLeaks || typeof window.vpnApi?.checkWebRtcLeak !== 'function') return;
+    setCheckingLeaks(true);
+    try {
+      const res = await window.vpnApi.checkWebRtcLeak();
+      setLeakResult(res);
+    } finally {
+      setCheckingLeaks(false);
+    }
+  };
 
   const shouldAutoCheckCfAccount = Boolean(
     connectionProblem &&
@@ -285,6 +335,28 @@ export function VpnConnection({
   const subFailed = Boolean(directChecks && !directChecks.subscription.ok);
   const handleToggleDiag = () => setDiagOpen(open => !open);
 
+  const formatNodeMeta = (ip: string, liveDelay?: number): string => {
+    const rep = nodeRep[ip];
+    const rtt = liveDelay ?? rep?.lastLatencyMs;
+    const parts: string[] = [];
+    if (rtt != null) parts.push(`${rtt} ${tr.msUnit}`);
+    if (rep?.blacklistedUntil && rep.blacklistedUntil > Date.now()) {
+      parts.push(locale === 'en' ? '16KB block' : '16 КБ блок');
+    } else if (rep?.dpiStatus === 'ok') {
+      parts.push('DPI OK');
+    } else if (rep?.dpiStatus === 'dpi_reset') {
+      parts.push(locale === 'en' ? 'DPI reset' : 'DPI сброс');
+    } else if (rep?.dpiStatus === 'timeout') {
+      parts.push(locale === 'en' ? 'Timeout' : 'Таймаут');
+    }
+    return parts.join(' · ');
+  };
+
+  const blacklistedCount = nodes.filter(([ip]) => {
+    const until = nodeRep[ip]?.blacklistedUntil;
+    return typeof until === 'number' && until > Date.now();
+  }).length;
+
   const livePoolNodes = running && nodeHealth?.nodes?.length ? nodeHealth.nodes : null;
   const homeNodeOptions: Array<{ value: string; label: string }> =
     livePoolNodes && livePoolNodes.length > 0
@@ -292,11 +364,11 @@ export function VpnConnection({
           { value: 'auto', label: tr.homeNodeAutoMinPing },
           { value: 'priority', label: tr.nodeModePriority },
           ...livePoolNodes.map((node) => {
-            const d = nodeHealth?.delays[node.tag];
+            const meta = formatNodeMeta(node.ip, nodeHealth?.delays[node.tag] ?? undefined);
             const base = node.name || node.ip;
             return {
               value: node.tag,
-              label: d != null ? `${base} · ${d} ${tr.msUnit}` : base,
+              label: meta ? `${base} · ${meta}` : base,
             };
           }),
         ]
@@ -304,10 +376,14 @@ export function VpnConnection({
         ? [
             { value: 'auto', label: tr.homeNodeAutoMinPing },
             { value: 'priority', label: tr.nodeModePriority },
-            ...nodes.map(([ip, name], idx) => ({
-              value: `node-${idx + 1}`,
-              label: name || ip,
-            })),
+            ...nodes.map(([ip, name], idx) => {
+              const meta = formatNodeMeta(ip);
+              const base = name || ip;
+              return {
+                value: `node-${idx + 1}`,
+                label: meta ? `${base} · ${meta}` : base,
+              };
+            }),
           ]
         : [];
   const rawNodeValue = running && nodeHealth?.mode ? nodeHealth.mode : selectedNodeTag || 'auto';
@@ -379,14 +455,54 @@ export function VpnConnection({
           </div>
         )}
         {onSelectNode && homeNodeOptions.length > 0 && (
-          <div className="home-node-picker-wrap">
-            <DsSelect
-              value={homeNodeValue}
-              onValueChange={onSelectNode}
-              disabled={busy}
-              ariaLabel={tr.homeNodePickerAria}
-              options={homeNodeOptions}
-            />
+          <div className="home-node-picker-wrap" style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <DsSelect
+                  value={homeNodeValue}
+                  onValueChange={onSelectNode}
+                  disabled={busy}
+                  ariaLabel={tr.homeNodePickerAria}
+                  options={homeNodeOptions}
+                />
+              </div>
+              {typeof window.vpnApi?.probeCountriesFast === 'function' && nodes.length > 0 && (
+                <button
+                  type="button"
+                  className="ds-btn ds-btn-ghost sm"
+                  disabled={busy || probingCountries}
+                  aria-busy={probingCountries}
+                  title={locale === 'en' ? 'Probe all countries (ping + DPI via Rust)' : 'Проверить пинг и DPI всех стран (Rust)'}
+                  onClick={handleProbeCountries}
+                  style={{ flexShrink: 0, paddingInline: 10 }}
+                >
+                  {probingCountries ? <RefreshCw size={14} className="spin" aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}
+                </button>
+              )}
+            </div>
+            {(countryProbeMeta || blacklistedCount > 0) && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'center', fontSize: 11.5, opacity: 0.82 }}>
+                {countryProbeMeta && (
+                  <span>
+                    {locale === 'en'
+                      ? `Checked in ${countryProbeMeta.elapsedMs} ms (${countryProbeMeta.engine === 'rust' ? 'Rust' : 'JS'})`
+                      : `Проверено за ${countryProbeMeta.elapsedMs} мс (${countryProbeMeta.engine === 'rust' ? 'Rust' : 'JS'})`}
+                  </span>
+                )}
+                {blacklistedCount > 0 && (
+                  <button
+                    type="button"
+                    className="ds-btn ds-btn-ghost sm"
+                    style={{ fontSize: 11, padding: '2px 8px', height: 'auto' }}
+                    onClick={handleClearBlacklist}
+                  >
+                    {locale === 'en'
+                      ? `16KB blacklist: ${blacklistedCount} (reset)`
+                      : `16 КБ бан-лист: ${blacklistedCount} (сбросить)`}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {onOpenModeDialog && (
@@ -622,6 +738,53 @@ export function VpnConnection({
               )}
             </div>
 
+            {leakResult && (
+              <div
+                className={`alert ${!leakResult.ok ? 'warn' : leakResult.webrtcLeak || leakResult.ipv6Exposed ? 'warn' : 'ok'}`}
+                role="status"
+                style={{ marginBottom: 8, fontSize: 12.5 }}
+              >
+                {!leakResult.ok ? (
+                  <span>{locale === 'en' ? 'Leak check unavailable.' : 'Проверка утечек недоступна.'}</span>
+                ) : leakResult.webrtcLeak ? (
+                  <div>
+                    <strong>
+                      {locale === 'en' ? 'WebRTC IP leak detected: ' : 'Обнаружена утечка WebRTC: '}
+                    </strong>
+                    <code>{leakResult.webrtcIp}</code>
+                    {leakResult.stunRttMs != null ? ` (${leakResult.stunRttMs} ${tr.msUnit})` : ''}.{' '}
+                    {leakResult.connectionMode === 'proxy'
+                      ? locale === 'en'
+                        ? 'In Proxy mode browsers bypass proxy for UDP WebRTC. Switch to TUN mode or disable WebRTC in browser.'
+                        : 'В режиме Прокси браузеры шлют UDP WebRTC напрямую. Переключитесь в режим TUN или отключите WebRTC в браузере.'
+                      : locale === 'en'
+                        ? 'Check that TUN mode and Kill Switch are active.'
+                        : 'Проверьте, что режим TUN и Kill Switch активны.'}
+                    {leakResult.ipv6Exposed && (
+                      <div style={{ marginTop: 4 }}>
+                        {locale === 'en'
+                          ? 'IPv6 route is also exposed directly.'
+                          : 'Также обнаружен прямой маршрут IPv6.'}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <strong>
+                      {locale === 'en' ? 'No WebRTC leak detected' : 'Утечек WebRTC не обнаружено'}
+                    </strong>
+                    {leakResult.stunRttMs != null ? ` (Rust STUN · ${leakResult.stunRttMs} ${tr.msUnit})` : ''}
+                    {leakResult.ipv6Exposed && (
+                      <span>
+                        {' · '}
+                        {locale === 'en' ? 'Direct IPv6 route present' : 'Есть прямой маршрут IPv6'}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="home-diag-logs">
               <ConsoleDrawer logs={logs} title={tr.homeDiagLogsTitle} defaultOpen={openLogs} />
             </div>
@@ -637,6 +800,20 @@ export function VpnConnection({
                 >
                   <RefreshCw size={14} aria-hidden="true" />
                   {tr.homeFullTest}
+                </button>
+              )}
+              {typeof window.vpnApi?.checkWebRtcLeak === 'function' && (
+                <button
+                  type="button"
+                  className="ds-btn sm"
+                  disabled={busy || checkingLeaks}
+                  aria-busy={checkingLeaks}
+                  onClick={handleCheckLeaks}
+                >
+                  <ShieldAlert size={14} aria-hidden="true" />
+                  {checkingLeaks
+                    ? locale === 'en' ? 'Checking WebRTC…' : 'Проверка WebRTC…'
+                    : locale === 'en' ? 'WebRTC / IPv6 leak check' : 'Утечка WebRTC / IPv6'}
                 </button>
               )}
               {onOpenAdvancedDiagnostics && (

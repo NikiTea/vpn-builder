@@ -342,11 +342,53 @@ test('buildMultipartFormData formats multipart boundaries, filename, and content
       contentType: 'application/javascript+module',
     },
   ]);
-  assert.match(contentType, /^multipart\/form-data; boundary=----VpnBuilderForm[a-f0-9]+$/);
+  assert.match(contentType, /^multipart\/form-data; boundary=----WebKitFormBoundary[a-f0-9]+$/);
+  assert.ok(!/vpn/i.test(contentType), 'Cloudflare multipart boundary must not mention VPN');
+  assert.ok(!/vpn/i.test(mod.CF_API_TOKEN_CREATION_URL), 'Cloudflare token creation URL must not mention VPN');
   const text = payload.toString('utf8');
   assert.ok(text.includes('name="manifest"\r\n\r\n{}\r\n'));
   assert.ok(text.includes('name="branch"\r\n\r\nmain\r\n'));
   assert.ok(text.includes('name="_worker.js"; filename="_worker.js"\r\nContent-Type: application/javascript+module\r\n\r\nexport default { fetch() {} };\r\n'));
+});
+
+test('checkCloudflareAccountHealth uses neutral random worker name, checks 404 first, and never overwrites existing workers', async () => {
+  const calls = [];
+  const makeModule = (workerGetStatus) => loadTsModule('src/main/cloudflare.ts', {
+    globals: {
+      fetch: async (url, init = {}) => {
+        const method = init.method || 'GET';
+        calls.push({ method, url: String(url) });
+        if (/\/workers\/scripts\/[^/]+$/.test(String(url))) {
+          assert.ok(!/vpn/i.test(String(url)), `Worker URL must never contain vpn: ${url}`);
+          if (method === 'GET') {
+            return { ok: workerGetStatus === 200, status: workerGetStatus, text: async () => JSON.stringify({ success: workerGetStatus === 200 }) };
+          }
+          if (method === 'PUT' || method === 'DELETE') {
+            return { ok: true, status: 200, text: async () => JSON.stringify({ success: true }) };
+          }
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { id: 'acc-1' } }) };
+      },
+    },
+    mocks: createBaseCloudflareMocks(),
+  });
+
+  // Case 1: 404 on GET -> creates & deletes the same random neutral worker
+  const modOk = makeModule(404);
+  const resOk = await modOk.checkCloudflareAccountHealth({ token: 'tok-12345678901234567890', accountId: 'acc-1' });
+  assert.equal(resOk.ok, true);
+  assert.equal(resOk.testWorkerOk, true);
+  const putCall = calls.find((c) => c.method === 'PUT');
+  const delCall = calls.find((c) => c.method === 'DELETE');
+  assert.ok(putCall && delCall && putCall.url === delCall.url);
+  assert.match(putCall.url, /\/workers\/scripts\/edge-status-check-[a-f0-9]{12}$/);
+
+  // Case 2: 200 on GET (existing worker collision) -> NEVER PUT or DELETE
+  calls.length = 0;
+  const modExists = makeModule(200);
+  const resExists = await modExists.checkCloudflareAccountHealth({ token: 'tok-12345678901234567890', accountId: 'acc-1' });
+  assert.equal(resExists.ok, false);
+  assert.equal(calls.some((c) => c.method === 'PUT' || c.method === 'DELETE'), false);
 });
 
 test('startWranglerOAuthLogin performs PKCE callback, validates state, exchanges token, and supports cancel', async () => {

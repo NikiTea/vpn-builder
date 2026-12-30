@@ -1,6 +1,9 @@
 # Roadmap
 
-## Implemented (up to v1.4.8)
+## Implemented (up to v1.4.9)
+
+- [x] Native Rust `edge-probe` module (parallel country/DPI probing, UDP STUN WebRTC/IPv6 leak detector) + persistent node reputation & 16 KB DPI-stall blacklist
+- [x] Full 2.0 MB `geosite-ads-v2` AdBlock + AdGuard DNS default, redesigned app icon with Hiddify-style top-right tray/taskbar status badge, faster startup & instant tray quit
 
 - [x] Device & guest access management (permanent & timed keys, optional traffic metering & MiB limits, pause/resume, multi-server device subscriptions, custom Hiddify titles)
 - [x] Safe cloud VPN deletion preview ("More → Delete my VPN") with local resource ownership receipts

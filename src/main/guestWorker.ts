@@ -83,7 +83,7 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
       "vless://" + grant.uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host +
       "&fp=" + fp + "&alpn=http%2F1.1&type=ws&host=" + host + "&path=" + path + "#" + encodeURIComponent(name || host)
     );
-    const title = String(grant.name || "VPN Builder").replace(/[\r\n\0]/g, " ").trim().slice(0, 64) || "VPN Builder";
+    const title = String(grant.name || "My Profile").replace(/[\r\n\0]/g, " ").trim().slice(0, 64) || "My Profile";
     const titleB64 = btoa(String.fromCharCode(...new TextEncoder().encode(title)));
     return new Response(btoa(links.join("\n")), { headers: {
       "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store",
