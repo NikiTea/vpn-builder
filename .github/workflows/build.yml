@@ -152,7 +152,7 @@ jobs:
           }
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vpn-builder-${{ matrix.name }}
           path: |
@@ -190,7 +190,7 @@ jobs:
         run: npx --yes @cyclonedx/cyclonedx-npm@7.0.1 --ignore-npm-errors --omit dev --output-file sbom.cdx.json
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vpn-builder-sbom
           path: sbom.cdx.json
