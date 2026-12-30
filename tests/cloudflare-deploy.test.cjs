@@ -375,7 +375,7 @@ test('checkCloudflareAccountHealth uses neutral random worker name, checks 404 f
 
   // Case 1: 404 on GET -> creates & deletes the same random neutral worker
   const modOk = makeModule(404);
-  const resOk = await modOk.checkCloudflareAccountHealth({ token: 'tok-12345678901234567890', accountId: 'acc-1' });
+  const resOk = await modOk.checkCloudflareAccountHealth({ token: 'dummy', accountId: 'acc-1' });
   assert.equal(resOk.ok, true);
   assert.equal(resOk.testWorkerOk, true);
   const putCall = calls.find((c) => c.method === 'PUT');
@@ -386,7 +386,7 @@ test('checkCloudflareAccountHealth uses neutral random worker name, checks 404 f
   // Case 2: 200 on GET (existing worker collision) -> NEVER PUT or DELETE
   calls.length = 0;
   const modExists = makeModule(200);
-  const resExists = await modExists.checkCloudflareAccountHealth({ token: 'tok-12345678901234567890', accountId: 'acc-1' });
+  const resExists = await modExists.checkCloudflareAccountHealth({ token: 'dummy', accountId: 'acc-1' });
   assert.equal(resExists.ok, false);
   assert.equal(calls.some((c) => c.method === 'PUT' || c.method === 'DELETE'), false);
 });

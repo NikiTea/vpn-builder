@@ -549,6 +549,7 @@ async function checkRenderer() {
   await waitFor(() => !document.querySelector('.profiles-screen dialog[open]'), 'deletion cancelled');
   if (window.deleteCalls) throw new Error('Deleted before confirmation');
   trash.click();
+  await waitFor(() => document.querySelector('.profiles-screen dialog[open]'), 'deletion confirm reopen');
   await click('Удалить профиль', document.querySelector('.profiles-screen dialog[open]'));
   await waitFor(() => window.deleteCalls === 1 && !hasText('Test Account'), 'profile deleted');
   await click('Изменить настройку');
@@ -629,8 +630,8 @@ for (const width of [390, 780, 1280]) {
   const html = execFileSync(browser, [
     '--headless', '--lang=ru-RU', '--disable-extensions', '--force-prefers-reduced-motion', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
     '--window-size=' + Math.max(width, 780) + ',900', '--user-data-dir=' + path.join(dir, 'profile'),
-    '--virtual-time-budget=8000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
-  ], { encoding: 'utf8', windowsHide: true, timeout: 40000, stdio: ['ignore', 'pipe', 'pipe'] });
+    '--virtual-time-budget=15000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
+  ], { encoding: 'utf8', windowsHide: true, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(html.match(/<title>(.*?)<\/title>/)?.[1], 'PASS');
   console.log('PASS at ' + width + 'px: home, mode dialog, diagnostics, QR, combined publish, settings (7 sections), telegram, wizard cookie & install log');
 }

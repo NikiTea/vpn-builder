@@ -131,8 +131,10 @@ export function AllVpnTab({
           <div className="row-wrap modal-actions">
             <button type="button" onClick={() => confirm.current?.close()}>{tr.secCancelBtn}</button>
             <button type="button" className="danger" disabled={busy || !selected} onClick={() => {
+              const target = selected;
+              setSelected(undefined);
               confirm.current?.close();
-              if (selected) void onDeleteProfile(selected);
+              if (target) void onDeleteProfile(target);
             }}>{tr.deleteProfile}</button>
           </div>
         </div>
