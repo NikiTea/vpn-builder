@@ -110,7 +110,7 @@ jobs:
           if ($LASTEXITCODE -or (Get-FileHash "$check/sing-box.exe" -ErrorAction Stop).Hash -ne $expected) { throw 'Installer is missing the expected VPN engine' }
 
       - name: Sign Windows installers via SignPath Foundation (optional)
-        if: ${{ matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' }}
+        if: ${{ matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/v') }}
         shell: pwsh
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -119,6 +119,10 @@ jobs:
           SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (-not $env:SIGNPATH_API_TOKEN -or -not $env:SIGNPATH_ORG_ID -or -not $env:SIGNPATH_PROJECT_SLUG -or -not $env:SIGNPATH_SIGNING_POLICY_SLUG) {
+            Write-Host "SignPath Foundation secrets not configured; skipping optional code signing."
+            exit 0
+          }
           $exes = Get-ChildItem release\VPN-Builder-*.exe
           foreach ($exe in $exes) {
             Write-Host "Submitting $($exe.Name) to SignPath Foundation..."
