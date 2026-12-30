@@ -17,6 +17,13 @@ import type { MainContext, TypedIpcHandle } from '../services/context';
 import { isElevated, redactLogMessage } from '../services/helpers';
 
 export function registerSystemIpc(handle: TypedIpcHandle, ctx: MainContext): void {
+  handle('app:windowControl', (event, action) => {
+    const win = ctx.mainWindow;
+    if (!win || win.isDestroyed() || win.webContents !== event.sender) return;
+    if (action === 'minimize') win.minimize();
+    if (action === 'close') win.close();
+  });
+
   handle('app:init', async () => {
     const state = await loadState();
     ctx.appInitialized = true;

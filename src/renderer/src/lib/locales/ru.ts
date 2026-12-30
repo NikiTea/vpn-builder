@@ -25,7 +25,7 @@ export const RU_LOCALE = {
   themeDark: 'Тёмная',
   themeLight: 'Светлая',
   themeSystem: 'Как в системе',
-  bgWavesLabel: 'Анимация фоновых волн',
+  bgWavesLabel: 'Анимация фона',
   bgWavesAuto: 'Авто (откл. на слабых ПК)',
   bgWavesOn: 'Включена',
   bgWavesOff: 'Выключена',

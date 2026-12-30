@@ -25,7 +25,7 @@ export const EN_LOCALE = {
   themeDark: 'Dark',
   themeLight: 'Light',
   themeSystem: 'System',
-  bgWavesLabel: 'Background waves animation',
+  bgWavesLabel: 'Background animation',
   bgWavesAuto: 'Auto (off on low-spec devices)',
   bgWavesOn: 'On',
   bgWavesOff: 'Off',

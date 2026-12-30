@@ -12,7 +12,7 @@
   .settings-nav {
     flex-direction: row;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
   }
   .settings-nav-item {
     width: auto;
@@ -45,7 +45,7 @@
   align-items: center;
   gap: 12px;
   border-top: 1px solid var(--stroke);
-  padding-top: 14px;
+  padding-top: 16px;
   overflow-wrap: anywhere;
 }
 .connection-row > div { grid-column: 1 / -1; }
@@ -57,42 +57,26 @@
 .vpn-rules .row-wrap { justify-content: space-between; }
 .vpn-rules span { overflow-wrap: anywhere; }
 .vpn-overview, .vpn-checks { display: grid; gap: 16px; }
-.vpn-connection {
-  background: rgba(20, 26, 40, 0.8);
-}
-.vpn-node-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 12.5px; }
+.vpn-node-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-size: 12.5px; }
 .vpn-node-picker .ds-select-trigger > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.vpn-active-node { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-height: 20px; font-size: 13px; overflow-wrap: anywhere; }
+.vpn-active-node { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-height: 20px; font-size: 13px; overflow-wrap: anywhere; }
 .vpn-active-node > span:first-child { font-weight: 600; }
 .vpn-connection .badge { display: inline-flex; max-width: 100%; }
 .vpn-connection .badge.warn .dot { background: currentColor; }
-.vpn-connection .primary { background: #355dc9; }
-.vpn-connection .primary:hover:enabled { background: #3b63cf; }
-.vpn-subscription { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.vpn-connection .primary { background: var(--action); }
+.vpn-connection .primary:hover:enabled { background: var(--action-hover); }
+.vpn-subscription { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
 .vpn-subscription p { flex: 1 1 140px; min-width: 0; }
 .vpn-sub-details { width: 100%; }
 .recovery-details { width: 100%; display: grid; gap: 8px; }
 .tg-proxy-card { width: 100%; }
 .tg-proxy-summary { justify-content: space-between; }
 .tg-proxy-summary::after { margin-left: 8px; }
-.tg-status-pill {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  border: 1px solid var(--stroke);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--dim);
-  white-space: nowrap;
-}
+.tg-status-pill { margin-left: auto; white-space: nowrap; }
 .tg-status-pill.is-on {
   color: var(--green);
-  border-color: rgba(52, 211, 153, 0.28);
-  background: rgba(52, 211, 153, 0.1);
+  border-color: color-mix(in srgb, var(--green) 28%, transparent);
+  background: var(--green-soft);
 }
 .tg-status-dot {
   width: 6px;
@@ -102,15 +86,15 @@
   flex-shrink: 0;
 }
 .card > .kv-row { width: 100%; }
-.vpn-qr-placeholder { width: 144px; height: 144px; border-radius: 4px; background: #e3e7ed; }
+.vpn-qr-placeholder { width: 144px; height: 144px; border-radius: 4px; background: var(--text); }
 .vpn-diagnostics-header { justify-content: space-between; }
 .vpn-checks { margin: 0; gap: 8px; }
 .vpn-checks > div {
   min-width: 0;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--stroke);
   border-radius: 8px;
-  background: #13151b;
+  background: var(--surface-inset);
 }
 .vpn-checks dt { font-weight: 600; }
 .vpn-checks dd { margin: 4px 0 0; }
@@ -124,9 +108,9 @@
 .grid-2 .card { padding: 20px; }
 .grid-2 .row { flex-wrap: wrap; }
 .grid-2 .row > :not(.qr-wrap, button, input[type=checkbox]) { flex: 1 1 130px; }
-.qr-wrap { background: white; border-radius: 9px; padding: 6px; }
+.qr-wrap { background: var(--white); border-radius: 9px; padding: 8px; }
 .qr-wrap img { display: block; }
-.kv-row { justify-content: space-between; background: #13151b; border-radius: 7px; padding: 10px; }
+.kv-row { justify-content: space-between; background: var(--surface-inset); border-radius: 7px; padding: 8px; }
 .kv-row button { flex: none; }
 .table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; table-layout: fixed; }
 .table td, .table th { padding: 8px 4px; border-bottom: 1px solid var(--stroke); }
@@ -135,8 +119,8 @@ hr { width: 100%; margin: 8px 0; border: 0; border-top: 1px solid var(--stroke);
 @media (max-height: 725px) {
   .topbar { height: 60px; }
   main { padding-top: 24px; }
-  .stepper { margin-bottom: 22px; }
-  .hero, .action-row { padding-block: 18px; }
+  .stepper { margin-bottom: 24px; }
+  .hero, .action-row { padding-block: 16px; }
   summary { padding-block: 12px; }
 }
 @media (max-width: 880px) {
@@ -144,25 +128,26 @@ hr { width: 100%; margin: 8px 0; border: 0; border-top: 1px solid var(--stroke);
   .action-row, .hero { padding-inline: 24px; }
 }
 @media (max-width: 730px) {
-  .stepper { align-items: start; gap: 5px; }
-  button.step { flex-direction: column; gap: 7px; font-size: 11px; }
-  .line { margin-top: 15px; }
+  .stepper { align-items: start; gap: 4px; }
+  .step-active-bg { display: none; }
+  button.step { padding-inline: 4px; flex-direction: column; gap: 8px; font-size: 11px; }
+  .line { margin-top: 16px; }
   .action-row { grid-template-columns: auto 1fr; gap: 12px; }
   .action-row button { grid-column: 2; justify-self: start; }
-  .hero p { max-width: 65%; font-size: 13px; }
-  .art { width: 32%; right: 0; }
-  .topbar { padding-inline: 14px; }
-  .brand { font-size: 16px; gap: 6px; }
-  .badge { font-size: 11px; padding: 5px 8px; }
+  .hero p { font-size: 13px; }
+
+  .topbar { padding-inline: 16px; }
+  .brand { font-size: 16px; gap: 8px; }
+  .badge { font-size: 11px; padding: 4px 8px; }
   .guides li { gap: 8px; }
   .preview { width: 75px; }
 }
 @media (max-width: 500px) {
-  .hero, .action-row, .card { padding: 18px 15px; }
+  .hero, .action-row, .card { padding: 16px; }
   .hero h1 { font-size: 21px; }
-  .art { top: 22px; }
+
   .tile { width: 34px; height: 34px; }
-  .topbar .row { gap: 5px; }
+  .topbar .row { gap: 4px; }
   .badge { max-width: 102px; line-height: 1.2; }
   .action-row button { grid-column: 1 / -1; width: 100%; }
   .kv-row { flex-wrap: wrap; }

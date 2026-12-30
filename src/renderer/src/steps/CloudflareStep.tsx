@@ -1,9 +1,9 @@
+import { WizardFigure } from '../components/WizardFigure';
 import { Cookie } from 'lucide-react';
 import type { BuilderState, CloudflareAccountInfo, ProxyStatus } from '../../../shared/types';
 import { DsSelect } from '../components/DsSelect';
-import ShinyText from '../components/ShinyText';
 import type { I18nStrings } from '../lib/i18n';
-import { CloudArt, WizardCardTop, WizardIcon } from './WizardIcons';
+import { WizardCardTop, WizardIcon } from './WizardIcons';
 
 export interface CloudflareStepProps {
   state: BuilderState | null;
@@ -69,22 +69,9 @@ export function CloudflareStep({
       <div className="panel">
         <div className="hero">
           <WizardCardTop eyebrow={tr.step1Eyebrow} />
-          <h1>
-            <ShinyText
-              text={tr.step1Heading}
-              color="#c8cfd8"
-              shineColor="#ffffff"
-              speed={2.8}
-              delay={1.4}
-              shineWidth={42}
-              softness={0.8}
-              glow={0.22}
-              direction="right"
-              trigger="loop"
-            />
-          </h1>
+          <h1>{tr.step1Heading}</h1>
           <p>{tr.step1Subtitle}</p>
-          <CloudArt />
+          <WizardFigure step={1} />
         </div>
         <div className="action-row">
           <span className="tile">

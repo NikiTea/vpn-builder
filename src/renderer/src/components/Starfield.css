@@ -1,0 +1,109 @@
+.app-shell { isolation: isolate; }
+.starfield {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: #b6e3e7;
+}
+.app-shell > .starfield {
+  background: radial-gradient(ellipse at 70% 70%, #132326, transparent 80%);
+}
+:root[data-theme=light] .app-shell > .starfield {
+  color: #427079;
+  background: radial-gradient(ellipse at 70% 70%, #e1ecea, transparent 80%);
+}
+.vpn-orb-wrapper > .starfield {
+  mask-image: linear-gradient(110deg, rgb(0 0 0 / 45%), #000);
+}
+.starfield-depth { position: absolute; inset: -10px; }
+.starfield-depth i {
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--period));
+  background-size: var(--period) var(--period);
+  animation: starfield-rise var(--duration) linear infinite paused;
+}
+.starfield[data-moving=true] i { animation-play-state: running; }
+@keyframes starfield-rise { to { transform: translateY(calc(-1 * var(--period))); } }
+@media (prefers-reduced-motion: reduce) {
+  .starfield-depth { transform: none !important; }
+  .starfield-depth i { animation: none; }
+}
+.stars-far {
+  --period: 228px;
+  --duration: 124s;
+  opacity: 0.36;
+  background-image:
+    radial-gradient(circle at 167px 130px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 213px 176px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 4px 84px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 70px 116px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 185px 140px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 52px 90px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 47px 213px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 2px 154px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 206px 24px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 125px 40px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 28px 209px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 201px 17px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 71px 2px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 93px 63px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 62px 119px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 82px 150px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 83px 202px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 108px 201px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 169px 115px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 86px 15px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 52px 43px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 31px 118px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 171px 121px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 221px 102px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 58px 48px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 136px 138px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 81px 98px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 149px 50px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 175px 40px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 104px 187px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 80px 38px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 29px 141px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 196px 86px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 125px 80px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 5px 191px, currentColor 0.30px, transparent 1.00px),
+    radial-gradient(circle at 79px 157px, currentColor 0.30px, transparent 1.00px);
+}
+.stars-middle {
+  --period: 246px;
+  --duration: 86s;
+  opacity: 0.5;
+  background-image:
+    radial-gradient(circle at 227px 98px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 236px 222px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 115px 69px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 184px 117px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 105px 225px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 79px 72px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 21px 181px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 128px 73px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 67px 223px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 212px 18px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 74px 6px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 25px 134px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 218px 103px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 168px 227px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 116px 181px, currentColor 0.60px, transparent 1.30px),
+    radial-gradient(circle at 90px 16px, currentColor 0.60px, transparent 1.30px);
+}
+.stars-near {
+  --period: 268px;
+  --duration: 58s;
+  opacity: 0.78;
+  background-image:
+    radial-gradient(circle at 110px 191px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 195px 155px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 65px 9px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 59px 134px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 62px 186px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 265px 164px, currentColor 0.90px, transparent 1.60px),
+    radial-gradient(circle at 131px 185px, currentColor 0.90px, transparent 1.60px);
+}

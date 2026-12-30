@@ -3,34 +3,34 @@
 **Создай собственный VPN за 4 простых шага с бесплатным приложением с открытым исходным кодом.** Без программирования, аренды VPS и платной подписки на коммерческий VPN. Следуй инструкции на Windows, macOS или Linux, затем подключи совместимый клиент на телефоне по QR-коду.
 
 **Перед настройкой:** нужны собственные аккаунты Cloudflare и Gcore.
-[Скачать релиз 1.4.9](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.9) · [Официальный сайт](https://nikitea.github.io/vpn-builder/) · [Проверить SHA-256](https://nikitea.github.io/vpn-builder/verify/) · [English](README.en.md)
+[Скачать релиз 1.5.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.0) · [Официальный сайт](https://nikitea.github.io/vpn-builder/) · [Проверить SHA-256](https://nikitea.github.io/vpn-builder/verify/) · [English](README.en.md)
 
 VPN Builder (MIT) использует sing-box. Мастер помогает настроить собственные Cloudflare Pages (BPB) и Gcore CDN. По умолчанию системный прокси охватывает приложения, которые его используют. Дополнительный режим TUN требует прав и зависит от маршрутов, исключений и поддержки ОС. Приложение не предоставляет готовый VPN-сервис или бесплатный безлимитный трафик.
 
 ---
 
-## Что нового в 1.4.9
+## Что нового в 1.5.0
 
-- **Нативный Rust-модуль `edge-probe`:** быстрый тест пинга и DPI всех стран в 1 клик с главного экрана, проверка утечек WebRTC/IPv6 по UDP STUN и умный рейтинг + 16 КБ чёрный список узлов Gcore.
-- **Усиленный AdBlock (до 83%+):** полная 2.0 МБ база `geosite-ads-v2`, встроенный мгновенный список рекламных сетей и AdGuard DNS по умолчанию.
-- **Новая иконка, трей и скорость:** новая иконка приложения со статус-точкой сверху справа в трее и на панели задач, ускоренный старт и мгновенный выход из трея, а также фиксы безопасности Cloudflare, таймера `degraded` и отзыва гостевых ключей при >10 000 записей KV.
+- **Полный редизайн интерфейса:** новый тёмный стиль со звёздным фоном, обновлённой карточкой подключения, живыми графиками скорости, флагами стран и собственным тайтлбаром.
+- **Новые иконки навигации (MIT, 21st.dev):** `home-07`, `users`, `computer-phone-sync` и `ellipsis`.
+- **Десктопный формат окна и кнопки:** запуск в `960 × 820` с единой шириной `720px` на всех вкладках (компактный режим сохранён), улучшены кнопки режимов, профилей, проверки узлов и автодиагностики.
 
 Подробнее: [примечания к релизу](RELEASE_NOTES.md) и [история изменений](CHANGELOG.md).
 ---
 
-## Скачать версию 1.4.9
+## Скачать версию 1.5.0
 
-| Платформа | Скачать 1.4.9 |
+| Платформа | Скачать 1.5.0 |
 | --- | --- |
-| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-Setup-1.4.9.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-Portable-1.4.9.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN.Builder-1.4.9-win.zip) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/VPN-Builder-1.4.9-arm64.tar.gz) |
+| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-Setup-1.5.0.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-Portable-1.5.0.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN.Builder-1.5.0-win.zip) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.tar.gz) |
 
-macOS-сборки не подписаны. Для запуска следуй политике безопасности macOS. Перед запуском сверь SHA-256 на [странице проверки](https://nikitea.github.io/vpn-builder/verify/) или по [файлу контрольных сумм релиза](https://github.com/NikiTea/vpn-builder/releases/download/v1.4.9/SHA256SUMS.txt). Хеш проверяет целостность, а сам по себе не подтверждает личность издателя.
+macOS-сборки не подписаны. Для запуска следуй политике безопасности macOS. Перед запуском сверь SHA-256 на [странице проверки](https://nikitea.github.io/vpn-builder/verify/) или по [файлу контрольных сумм релиза](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/SHA256SUMS.txt). Хеш проверяет целостность, а сам по себе не подтверждает личность издателя.
 
 **Windows x64 через Scoop:** [манифест проекта](bucket/vpn-builder.json) фиксирует версию и SHA-256 Portable EXE; это не официальный Extras bucket.
 

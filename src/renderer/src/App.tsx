@@ -1,10 +1,12 @@
+import { Starfield, StarfieldProvider } from './components/Starfield';
+import { Titlebar } from './components/Titlebar';
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
-import { Settings, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { BUILD_ID } from '../../shared/buildId';
 import type { WizardStep } from '../../shared/types';
-import ElectricLogo from './components/ElectricLogo';
+import { WizardFigure } from './components/WizardFigure';
 import GradientWaves from './components/GradientWaves';
 import { ProfileAutoDiagCard } from './components/ProfileAutoDiagCard';
 import { useDashboardActions } from './hooks/useDashboardActions';
@@ -164,6 +166,7 @@ export default function App() {
   return (
     <I18nContext.Provider value={{ locale, tr }}>
       <MotionConfig reducedMotion="user">
+        <StarfieldProvider animated={core.state?.backgroundWaves === 'on' || (core.state?.backgroundWaves !== 'off' && navigator.hardwareConcurrency >= 4)}>
         <div
           className="app-shell"
           onClickCapture={(event) => {
@@ -174,7 +177,14 @@ export default function App() {
             }
           }}
         >
-          {core.showWaves && (
+          <Starfield />
+          <Titlebar
+            home={core.step === 4 && core.finalTab === 'main'}
+            busy={core.busy}
+            onSettings={core.step === 4 && core.finalTab !== 'settings' ? () => core.openSettings('connection') : undefined}
+          />
+          <div className="window-content" key={core.step === 4 ? core.finalTab : core.step}>
+          {core.showWaves && core.step !== 4 && (
             <div className="app-bg-waves" aria-hidden="true">
               <GradientWaves
                 horizonColor="#3b82f6"
@@ -236,6 +246,7 @@ export default function App() {
         <main className={core.step === 4 ? (core.finalTab === 'settings' ? 'wide vpn-dashboard' : 'home-main vpn-dashboard') : ''}>
             {core.initializing ? (
               <div className="card vpn-loading" role="status">
+                <WizardFigure />
                 <h1>{tr.loadingSettings}</h1>
               </div>
             ) : (
@@ -415,30 +426,6 @@ export default function App() {
                     <div className="dashboard-single" data-desktop="">
                       {core.finalTab === 'main' ? (
                         <>
-                          <header className="home-header">
-                            <div className="home-brand">
-                              <div className="home-shield-logo" aria-hidden="true">
-                                <ElectricLogo
-                                  theme={core.resolvedTheme}
-                                  color={core.resolvedTheme === 'light' ? '#1d4ed8' : '#dbeafe'}
-                                  glowColor={core.resolvedTheme === 'light' ? '#3b82f6' : '#3b82f6'}
-                                  scale={0.38}
-                                  interactive={false}
-                                />
-                              </div>
-                              <h1>{tr.dashTitle}</h1>
-                            </div>
-                            <button
-                              type="button"
-                              className="ds-btn home-settings-btn" title={tr.allSettingsBtn}
-                              disabled={core.busy}
-                              onClick={() => core.openSettings('connection')}
-                            >
-                              <Settings size={15} aria-hidden="true" />
-                              <span className="sr-only">{tr.allSettingsBtn}</span>
-                            </button>
-                          </header>
-
                           <VpnConnection
                             ready={core.vpnReady}
                             noNodes={core.noNodes}
@@ -450,20 +437,16 @@ export default function App() {
                             nodes={core.state?.nodes || []}
                             selectedNodeTag={core.state?.selectedNodeTag || 'auto'}
                             onSelectNode={(tag) => void dash.handleSelectNode(tag)}
+                            publicIp={dash.publicIp}
+                            checkingPublicIp={dash.checkingPublicIp}
+                            onCheckPublicIp={() => void dash.handleCheckPublicIp()}
                             profileOptions={profileSelectorOptions}
                             selectedTarget={core.selectedTarget}
                             isCombined={isCombinedSelected}
                             onToggleCombined={() => handleSelectTarget(isCombinedSelected ? core.activeProfileId : COMBINED_TARGET_ID)}
                             readyProfilesCount={readyProfilesCount}
                             onSelectTarget={handleSelectTarget}
-                            onOpenModeDialog={() =>
-                              core.setModeDialog({
-                                open: true,
-                                autoStart: false,
-                                targetCombined: isCombinedSelected,
-                                tunError: null,
-                              })
-                            }
+                            onChangeMode={(mode) => void dash.handleSecuritySetting({ connectionMode: mode, connectionModeConfirmed: true }, true)}
                             tunPermissionDenied={dash.tunPermissionDenied}
                             onFallbackToProxy={() => void dash.handleFallbackToProxy()}
                             tunnelCheck={dash.tunnelCheck}
@@ -735,10 +718,6 @@ export default function App() {
                           />
                         </motion.div>
                       )}
-                      {core.finalTab !== 'settings' && (
-                        <DashboardNav tab={core.finalTab} busy={core.busy || dash.publishingCombined}
-                          onSelect={core.setFinalTab} />
-                      )}
                     </div>
                   )}
                 </motion.section>
@@ -746,28 +725,25 @@ export default function App() {
             )}
           </main>
         </Suspense>
-
+          </div>
+          {core.step === 4 && core.finalTab !== 'settings' && (
+            <DashboardNav tab={core.finalTab} busy={core.busy || dash.publishingCombined}
+              onSelect={core.setFinalTab} />
+          )}
           <Toaster
             theme={core.resolvedTheme}
             position="bottom-right"
             toastOptions={{
-              style:
-                core.resolvedTheme === 'light'
-                  ? {
-                      background: '#ffffff',
-                      border: '1px solid rgba(15, 23, 42, 0.14)',
-                      color: '#0f172a',
-                      borderRadius: '8px',
-                    }
-                  : {
-                      background: '#111114',
-                      border: '1px solid rgba(255, 255, 255, 0.1)',
-                      color: '#f4f4f5',
-                      borderRadius: '8px',
-                    },
+              style: {
+                background: 'var(--surface-elevated)',
+                border: '1px solid var(--stroke)',
+                color: 'var(--text)',
+                borderRadius: '8px',
+              },
             }}
           />
         </div>
+        </StarfieldProvider>
       </MotionConfig>
     </I18nContext.Provider>
   );

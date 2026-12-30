@@ -8,6 +8,7 @@ native/edge-probe/target/
 resources/raw-worker.js
 resources/*.integrity.json
 src/main/bootstrap.generated.ts
+src/renderer/src/utilities.generated.css
 MEMORY.md
 AGENTS.md
 .agents/

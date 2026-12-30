@@ -1,3 +1,4 @@
+import { WizardFigure } from '../components/WizardFigure';
 import { X } from 'lucide-react';
 import type { BuilderState } from '../../../shared/types';
 import { ConsoleDrawer, type LogEntry } from '../ConsoleDrawer';
@@ -31,9 +32,12 @@ export function BpbDeployStep({
 }: BpbDeployStepProps) {
   return (
     <div className="card wizard-step-card">
-      <div className="eyebrow">{tr.step2Eyebrow}</div>
-      <h1>{tr.step2Heading}</h1>
-      <p>{tr.step2Subtitle}</p>
+      <div className="wizard-intro">
+        <div className="eyebrow">{tr.step2Eyebrow}</div>
+        <h1>{tr.step2Heading}</h1>
+        <p>{tr.step2Subtitle}</p>
+        <WizardFigure step={2} />
+      </div>
       {state?.projectName && (
         <div className="kv-row">
           {tr.step2ProjectLabel} <span className="mono">{state.projectName}</span>

@@ -91,9 +91,10 @@ export function evaluateProfileAutoDiag(input: {
   if (alive.length > 0) {
     const top = alive[0];
     const idx = input.nodes.findIndex(([ip]) => ip === top.ip);
+    const name = top.name || input.nodes[idx]?.[1] || top.ip;
     bestNode = {
       ip: top.ip,
-      name: top.name,
+      name,
       latencyMs: top.latencyMs ?? 0,
       tag: idx >= 0 ? `node-${idx + 1}` : undefined,
     };
@@ -102,8 +103,8 @@ export function evaluateProfileAutoDiag(input: {
       level: (top.latencyMs ?? 0) <= 220 ? 'ok' : 'warn',
       title: en ? 'Fastest server' : 'Самый быстрый сервер',
       detail: en
-        ? `${top.name} · ${top.latencyMs} ms (${aliveCount}/${totalCount} reachable)`
-        : `${top.name} · ${top.latencyMs} мс (доступно ${aliveCount}/${totalCount})`,
+        ? `${name} · ${top.latencyMs} ms (${aliveCount}/${totalCount} reachable)`
+        : `${name} · ${top.latencyMs} мс (доступно ${aliveCount}/${totalCount})`,
     });
   } else {
     rows.push({

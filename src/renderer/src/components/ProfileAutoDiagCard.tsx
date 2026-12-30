@@ -1,5 +1,6 @@
+import { UtilityDialog } from './UtilityDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, AlertTriangle, XCircle, RefreshCw, Sparkles, Zap, X, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, XCircle, RefreshCw, Sparkles, Activity, ArrowUpRight, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BuilderState, CfAccountHealthResult } from '../../../shared/types';
 import { evaluateProfileAutoDiag, type AutoDiagSummary } from '../lib/autoDiag';
@@ -87,6 +88,8 @@ export function ProfileAutoDiagCard({
 
   // Reset summary when profile changes
   useEffect(() => {
+    runIdRef.current++;
+    setRunning(false);
     setVisible(false);
     setSummary(null);
     setAccountHealth(null);
@@ -126,35 +129,32 @@ export function ProfileAutoDiagCard({
 
   if (!ready || !gcoreDomain || !securePath) return null;
 
-  if (!visible) {
-    return (
-      <div className="row-wrap" style={{ justifyContent: 'center', marginTop: 8 }}>
+  return (
+    <>
+      <div className="row-wrap home-quick-check">
         <button
           type="button"
           className="ds-btn ds-btn-ghost sm"
-          disabled={busy || running}
+          disabled={busy || running || !nodes.length} aria-haspopup="dialog"
           onClick={() => void runCheck()}
         >
-          <Zap size={13} aria-hidden="true" />
-          {en ? 'Quick profile check (ping, DPI, blocks)' : 'Быстрая автодиагностика (пинг, DPI, блоки)'}
+          <span className="check-symbol"><Activity size={18} aria-hidden="true" /></span>
+          <span>
+            {en ? 'Quick diagnostics' : 'Быстрая автодиагностика'}
+            <small>{en ? 'Ping, DPI and blocking' : 'Пинг, DPI и блокировки'}</small>
+          </span>
+          <ArrowUpRight className="tw:ml-auto" size={16} aria-hidden="true" />
         </button>
       </div>
-    );
-  }
-
-  return (
+      {visible && <UtilityDialog label={en ? 'Quick diagnostics' : 'Быстрая автодиагностика'} onDismiss={() => setVisible(false)}>
     <section
-      className="ds-card"
+      className="ds-card profile-check"
       aria-labelledby="profile-autodiag-title"
-      style={{ marginTop: 12, padding: '12px 14px' }}
     >
-      <div className="ds-card-header" style={{ marginBottom: 8 }}>
+      <div className="ds-card-header">
         <div>
-          <h2 id="profile-autodiag-title" className="ds-title" style={{ fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Zap size={14} aria-hidden="true" />
-            {en ? 'Profile auto-diagnostics' : 'Автодиагностика профиля'}
-          </h2>
-          <p className="ds-subtitle" style={{ fontSize: 12 }}>
+          <h2 id="profile-autodiag-title" className="sr-only">{en ? 'Profile' : 'Профиль'}</h2>
+          <p className="ds-subtitle">
             {running
               ? en ? 'Checking blocks, lowest ping and DPI…' : 'Проверяем блокировки, минимальный пинг и DPI…'
               : summary?.allOk
@@ -162,7 +162,7 @@ export function ProfileAutoDiagCard({
                 : en ? 'Some issues detected — quick actions below.' : 'Найдены замечания — быстрые действия ниже.'}
           </p>
         </div>
-        <div className="row-wrap" style={{ gap: 4 }}>
+        <div className="row-wrap">
           <button
             type="button"
             className="ds-btn ds-btn-ghost sm"
@@ -172,45 +172,37 @@ export function ProfileAutoDiagCard({
           >
             <RefreshCw size={13} className={running ? 'spin' : ''} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="ds-btn ds-btn-ghost sm"
-            aria-label={en ? 'Close' : 'Скрыть'}
-            onClick={() => setVisible(false)}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
         </div>
       </div>
 
-      {summary && (
-        <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 6, fontSize: 12.5 }}>
+      {!running && summary && (
+        <ul className="check-results">
           {summary.rows.map((row) => (
-            <li key={row.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <li key={row.id}>
               {row.level === 'ok' ? (
-                <CheckCircle2 size={15} style={{ color: 'var(--ok, #22c55e)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <CheckCircle2 size={15} aria-hidden="true" />
               ) : row.level === 'warn' ? (
-                <AlertTriangle size={15} style={{ color: 'var(--warn, #f59e0b)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <AlertTriangle size={15} aria-hidden="true" />
               ) : (
-                <XCircle size={15} style={{ color: 'var(--err, #ef4444)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <XCircle size={15} aria-hidden="true" />
               )}
-              <div style={{ minWidth: 0 }}>
+              <div>
                 <strong>{row.title}:</strong> <span className="muted">{row.detail}</span>
               </div>
             </li>
           ))}
           {(checkingAccount || accountHealth) && (
-            <li style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <li>
               {checkingAccount ? (
-                <RefreshCw size={15} className="spin" style={{ color: 'var(--accent, #60a5fa)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <RefreshCw size={15} className="spin" aria-hidden="true" />
               ) : accountHealth?.ok ? (
-                <CheckCircle2 size={15} style={{ color: 'var(--ok, #22c55e)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <CheckCircle2 size={15} aria-hidden="true" />
               ) : accountHealth?.status === 'banned' ? (
-                <XCircle size={15} style={{ color: 'var(--err, #ef4444)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <XCircle size={15} aria-hidden="true" />
               ) : (
-                <AlertTriangle size={15} style={{ color: 'var(--warn, #f59e0b)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <AlertTriangle size={15} aria-hidden="true" />
               )}
-              <div style={{ minWidth: 0 }}>
+              <div>
                 <strong>{en ? 'Cloudflare account' : 'Аккаунт Cloudflare'}:</strong>{' '}
                 <span className="muted">
                   {checkingAccount
@@ -226,15 +218,15 @@ export function ProfileAutoDiagCard({
       )}
 
       {summary && !running && (
-        <div className="row-wrap" style={{ marginTop: 10, gap: 8 }}>
+        <div className="row-wrap">
           {summary.bestNode?.tag && state?.selectedNodeTag !== summary.bestNode.tag && (
             <button
               type="button"
               className="ds-btn sm"
               disabled={busy || tuningDpi}
-              onClick={() => onSelectNode(summary.bestNode!.tag!)}
+              onClick={() => { onSelectNode(summary.bestNode!.tag!); setVisible(false); }}
             >
-              <Zap size={13} aria-hidden="true" />
+              <Activity size={16} aria-hidden="true" />
               {en
                 ? `Use fastest (${summary.bestNode.latencyMs} ms)`
                 : `Выбрать самый быстрый (${summary.bestNode.latencyMs} мс)`}
@@ -269,5 +261,7 @@ export function ProfileAutoDiagCard({
         </div>
       )}
     </section>
+      </UtilityDialog>}
+    </>
   );
 }

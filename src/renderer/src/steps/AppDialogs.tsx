@@ -254,7 +254,7 @@ export function ModeChoiceDialog({
         if (!busy && event.target === dialogRef.current) onCancel();
       }}
     >
-      <div className="card modal-card">
+      <div className="mode-body">
         <div className="row">
           <h2>{tr.modeDialogTitle}</h2>
           <button type="button" disabled={busy} aria-label={tr.close} onClick={onCancel}>

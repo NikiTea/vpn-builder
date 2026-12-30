@@ -27,7 +27,6 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     tgLan,
     tgSocksLink,
     actionLockRef,
-    prevMyVpnRunningRef,
     setState,
     setStatus,
     setBusy,
@@ -151,7 +150,7 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
     setCheckingPublicIp(false);
   }, [activeProfileId, status?.sessionId, status?.myVpnRunning, state?.selectedNodeTag]);
 
-  const handleCheckPublicIp = async () => {
+  const handleCheckPublicIp = useCallback(async () => {
     const rev = ++ipCheckRevisionRef.current;
     setCheckingPublicIp(true);
     try {
@@ -159,12 +158,26 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
       if (rev === ipCheckRevisionRef.current) setPublicIp(info);
     } catch (error) {
       if (rev === ipCheckRevisionRef.current) {
-        setPublicIp({ ok: false, viaProxy: Boolean(prevMyVpnRunningRef.current), error: String(error) });
+        setPublicIp({ ok: false, viaProxy: Boolean(status?.myVpnRunning), error: String(error) });
       }
     } finally {
       if (rev === ipCheckRevisionRef.current) setCheckingPublicIp(false);
     }
-  };
+  }, [status?.myVpnRunning]);
+
+  const ipKey = step === 4 && finalTab === 'main' && status && !status.reconnecting
+    ? JSON.stringify([activeProfileId, status.sessionId, status.myVpnRunning, status.nodeHealth?.active?.tag, state?.selectedNodeTag])
+    : null;
+  useEffect(() => {
+    if (!ipKey || !window.vpnApi?.checkPublicIp) return;
+    setPublicIp(null);
+    const timer = window.setTimeout(() => void handleCheckPublicIp(), 150);
+    return () => {
+      window.clearTimeout(timer);
+      ipCheckRevisionRef.current++;
+      setCheckingPublicIp(false);
+    };
+  }, [ipKey, handleCheckPublicIp]);
 
   const refreshDetailedProfiles = useCallback(async () => {
     if (!window.vpnApi) return;

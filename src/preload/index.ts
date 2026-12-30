@@ -72,6 +72,7 @@ const api = {
   listProfilesDetailed: () => invokeNetwork('profiles:listDetailed'),
   buildCombinedSub: () => invoke('profiles:buildCombinedSub'),
   startCombinedVpn: () => invoke('myvpn:startCombined'),
+  windowControl: (action: 'minimize' | 'close') => invoke('app:windowControl', action),
   init: (): Promise<InitResponse> => invoke('app:init'),
   startBootstrap: () => invoke('bootstrap:start'),
   stopBootstrap: () => invoke('bootstrap:stop'),

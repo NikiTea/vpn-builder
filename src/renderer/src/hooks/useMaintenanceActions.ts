@@ -46,7 +46,7 @@ export function useMaintenanceActions(core: VpnCore) {
     }
   };
 
-  const handleSecuritySetting = async (patch: SecuritySettingPatch) => {
+  const handleSecuritySetting = async (patch: SecuritySettingPatch, quiet = false) => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
     setBusy(true);
@@ -55,7 +55,7 @@ export function useMaintenanceActions(core: VpnCore) {
       if (status?.myVpnRunning || status?.tgProxyRunning) {
         toast.info(tr.toastSettingsRestart);
         setBanner({ type: 'info', text: tr.bannerSettingsRestart });
-      } else {
+      } else if (!quiet) {
         toast.success(tr.toastSettingsSaved);
       }
     } catch (error) {

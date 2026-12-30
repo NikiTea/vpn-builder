@@ -45,6 +45,7 @@ function setup() {
   window.reissueCalls = 0;
   window.transferCalls = 0;
   window.directCalls = 0;
+  window.ipCalls = 0;
   window.clearCookiesCalls = 0;
   window.emitProxyStatus = next => notifyProxyStatus(status = next);
   window.setPhase = phase => window.emitProxyStatus({
@@ -99,8 +100,12 @@ function setup() {
       { id: 'default', label: 'Очень длинное название тестового VPN профиля для проверки переполнения', gcoreDomain: 'cdn.example.org', nodesCount: state.nodes.length, ready: true, active: true },
     ],
     diagnoseMyVpn: async () => ({ ok: true, latencyMs: 44 }),
-    checkPublicIp: async () => { window.directCalls++; return { ok: true }; },
+    checkPublicIp: async () => {
+      window.ipCalls++;
+      return { ok: true, countryCode: status.myVpnRunning ? 'PL' : undefined, city: status.myVpnRunning ? 'Варшава' : undefined, ip: status.myVpnRunning ? '203.0.113.42' : '198.51.100.27', viaProxy: status.myVpnRunning };
+    },
     onTraffic: callback => {
+      window.sendSample = callback;
       callback({ downBps: 1048576, upBps: 2048, totalDown: 0, totalUp: 0 });
       return () => {};
     },
@@ -303,7 +308,17 @@ async function checkRenderer() {
   if (button('Показать QR') || hasText('/test/gcore')) throw new Error('Subscription leaked on home');
   if (hasText('Telegram прокси')) throw new Error('Telegram card must be hidden by default');
   if (window.publishCalls !== 0) throw new Error('Must not auto-publish on home load');
+  await waitFor(() => hasText('198.51.100.27'), 'initial public IP');
+  if (document.querySelectorAll('.connection-state').length !== 1 || !hasText('Отключено')) throw new Error('Missing single connection status');
   checkOverflow('home initial');
+  const content = document.querySelector('.window-content');
+  if (content.scrollHeight > content.clientHeight) throw new Error('Home scrolls while disconnected');
+  document.querySelector('.home-quick-check button').click();
+  await waitFor(() => document.querySelector('.utility-dialog[open] .check-results'), 'quick diagnostics');
+  if (document.querySelector('.check-results').textContent.includes('undefined')) throw new Error('Missing node label');
+  document.querySelector('.utility-dialog header button').click();
+  await waitFor(() => !document.querySelector('.utility-dialog'), 'close quick check');
+  const afterQuickCheck = window.directCalls;
 
   // 2. First-run mode choice dialog: TUN denied -> Choose Proxy fallback -> VPN connected
   await clickPower('Включить VPN', 'disconnected');
@@ -319,14 +334,21 @@ async function checkRenderer() {
   await click('Выбрать прокси', modeModal);
   await waitFor(() => {
     const caption = document.querySelector('.vpn-orb-caption')?.textContent || '';
-    return document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'connected' && caption.includes('VPN включён') && /\d{2}:\d{2}:\d{2}/.test(caption);
+    return document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'connected' && caption.includes('Подключено') && /\d{2}:\d{2}:\d{2}/.test(document.querySelector('.session-time')?.textContent || '');
   }, 'VPN running via proxy');
-  await waitFor(() => hasText('Соединение работает') && hasText('Польша · 44 мс') &&
-    document.querySelector('.home-rates')?.textContent.includes('1.00'), 'node and traffic');
+  await waitFor(() => hasText('Польша · Варшава') && hasText('44 мс') && hasText('203.0.113.42') &&
+    document.querySelector('.home-rates')?.textContent.includes('8.4'), 'node and traffic');
+  const initialLine = document.querySelector('.rate-line')?.getAttribute('d');
+  window.sendSample({ downBps: 5312500, upBps: 2262500, active: true });
+  await waitFor(() => hasText('42.5') && hasText('18.1') && document.querySelectorAll('.home-rates .rate-line').length === 2, 'Mbps and traffic history');
+  if (!initialLine || document.querySelector('.rate-line')?.getAttribute('d') === initialLine) throw new Error('Chart did not update');
   checkOverflow('home connected');
+  if (content.scrollHeight > content.clientHeight) throw new Error('Home scrolls while connected');
+  const beforeDetails = window.ipCalls;
   await click('Подробнее');
   await waitFor(() => Boolean(document.querySelector('.home-diag-logs .console-drawer')), 'embedded log drawer');
-  if (window.transferCalls || window.directCalls) throw new Error('Passive details must not run a test');
+  if (!hasText('Соединение работает')) throw new Error('Missing detailed connection health');
+  if (window.transferCalls || window.directCalls !== afterQuickCheck || window.ipCalls !== beforeDetails) throw new Error('Passive details must not run a test');
   document.querySelector('.home-diag-logs .console-drawer-toggle').click();
   window.emitUpdateLog?.('Тестовая запись лога');
   await waitFor(() => document.querySelector('.home-diag-logs')?.textContent?.includes('Тестовая запись лога'), 'live log inside details');
@@ -349,8 +371,11 @@ async function checkRenderer() {
   document.querySelector('.vpn-orb-btn').click();
   await waitFor(() => document.querySelector('.vpn-orb-btn')?.dataset.state === 'connected', 'reconnect after failed check');
   await waitFor(() => !document.querySelector('.home-problem-card'), 'problem card cleared on new session');
+  await waitFor(() => document.querySelector('.rate-line')?.getAttribute('d') === initialLine, 'traffic reset on reconnect');
+  await click('Подробнее');
   await click('Проверить передачу (↓ 1 МБ, ↑ 1 МБ)');
   await waitFor(() => (hasText('Связь восстановлена') || hasText('Соединение работает')) && !document.querySelector('.home-problem-card'), 'retry');
+  document.querySelector('.utility-dialog header button').click();
   await click('Устройства');
   if (hasText('/test/gcore')) throw new Error('Link must stay private');
   await click('Показать ссылку');
@@ -438,7 +463,7 @@ async function checkRenderer() {
   if (combined.getAttribute('aria-pressed') !== 'false') throw new Error('Combined unexpectedly selected');
   combined.click();
   await waitFor(() => combined.getAttribute('aria-pressed') === 'true' && hasText('Сейчас работает личный VPN'), 'combined selected');
-  if (!profileCombo.textContent.includes('Выбрать профиль')) throw new Error('Missing profile placeholder');
+  if (!profileCombo.textContent.includes('Общий VPN')) throw new Error('Missing combined target');
   checkOverflow('combined selected');
   combined.click();
   await waitFor(() => combined.getAttribute('aria-pressed') === 'false', 'personal selected');
@@ -465,7 +490,11 @@ async function checkRenderer() {
   await click('Главная');
   // 6. Stop VPN and verify settings, country grouping and Telegram.
   await clickPower('Выключить VPN', 'connected');
-  await waitFor(() => hasText('VPN выключен') && document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'disconnected', 'VPN off');
+  await waitFor(() => hasText('Отключено') && document.querySelector('.vpn-orb-btn')?.getAttribute('data-state') === 'disconnected', 'VPN off');
+  await waitFor(() => document.querySelector('.ip-readout')?.textContent === '198.51.100.27', 'direct IP after disconnect');
+  if (document.querySelector('.rate-plot') || ![...document.querySelectorAll('.rate-value')].every(el => el.firstChild?.textContent.trim() === '0')) {
+    throw new Error('Traffic history or nonzero speed remained after disconnect');
+  }
   await click('Все настройки');
   await waitFor(() => button('← К подключению') || button('К подключению'), 'settings back button');
   if (hasText('Сканер Clean IP')) throw new Error('Manual Clean IP Scanner must be removed');
@@ -580,7 +609,7 @@ buildSync({
   outfile: path.join(dir, 'ui.js'),
   bundle: true,
   jsx: 'automatic',
-  loader: { '.jpg': 'empty', '.png': 'empty', '.webp': 'empty' },
+  loader: { '.woff2': 'dataurl', '.jpg': 'empty', '.png': 'empty', '.webp': 'empty' },
   define: { 'process.env.NODE_ENV': '"production"' },
 });
 const file = path.join(dir, 'test.html');
@@ -594,7 +623,7 @@ const phone = path.join(dir, 'phone.html');
 fs.writeFileSync(phone, [
   '<!doctype html><meta charset="utf-8"><title>Pending</title>',
   '<script>addEventListener("message", event => { if (event.source === frames[0]) document.title = event.data; });</script>',
-  '<iframe title="Phone viewport" width="390" height="800" src="test.html?width=390"></iframe>',
+  '<iframe title="Phone viewport" width="390" height="640" src="test.html?width=390"></iframe>',
 ].join('\n'));
 for (const width of [390, 780, 1280]) {
   const html = execFileSync(browser, [

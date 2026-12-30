@@ -1,7 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import '@fontsource-variable/manrope';
 import App from './App';
+import './utilities.generated.css';
 import './styles.css';
+import './styles/desktop.css';
+import './components/Starfield.css';
 
 interface ErrorBoundaryState {
   error: Error | null;

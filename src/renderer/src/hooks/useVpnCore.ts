@@ -79,8 +79,6 @@ export function useVpnCore() {
   const [siteToEdit, setSiteToEdit] = useState('');
   const [directAppsText, setDirectAppsText] = useState('');
   const [isElevated, setIsElevated] = useState(true);
-  const [platform, setPlatform] = useState<string>('');
-  const [arch, setArch] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
   const [action, setAction] = useState('');
@@ -248,8 +246,6 @@ export function useVpnCore() {
       setTgLan(Boolean(init.state.tgProxyLan));
       setDirectAppsText((init.state.directApps || []).join('\n'));
       setIsElevated(init.elevated !== false);
-      if (init.platform) setPlatform(init.platform);
-      if (init.arch) setArch(init.arch);
 
       const resume: WizardStep = isVpnReady(init.state) ? 4 : init.state.mainDomain ? 3 : init.oauthLoggedIn ? 2 : 1;
       const openWizardAfterSwitch = sessionStorage.getItem('vpn.openWizardAfterSwitch') === '1';
@@ -487,22 +483,7 @@ export function useVpnCore() {
     !!status?.reconnecting ||
     !!status?.proxyProtectionActive;
 
-  const showWaves = useMemo(() => {
-    const pref = state?.backgroundWaves || 'auto';
-    if (pref === 'off') return false;
-    if (pref === 'on') return true;
-    const isIntelMac = platform === 'darwin' && arch === 'x64';
-    const isLowCores =
-      typeof navigator !== 'undefined' &&
-      typeof navigator.hardwareConcurrency === 'number' &&
-      navigator.hardwareConcurrency > 0 &&
-      navigator.hardwareConcurrency <= 4;
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    return !isIntelMac && !isLowCores && !prefersReduced;
-  }, [state?.backgroundWaves, platform, arch]);
+  const showWaves = state?.backgroundWaves === 'on' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const changeProfile = async (id?: string) => {
     if (pending || proxyPending) return;

@@ -97,6 +97,7 @@ export function registerNetworkIpc(handle: TypedIpcHandle, ctx: MainContext): vo
                 ok: true,
                 ip: parsed.ip,
                 country: typeof parsed.city === 'string' && parsed.city ? parsed.city : undefined,
+                city: typeof parsed.city === 'string' ? parsed.city.trim() || undefined : undefined,
                 countryCode: typeof parsed.country === 'string' ? parsed.country.toUpperCase() : undefined,
                 isp: typeof parsed.org === 'string' ? parsed.org : undefined,
                 viaProxy,

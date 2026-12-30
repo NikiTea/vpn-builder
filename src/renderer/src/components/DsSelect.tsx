@@ -1,4 +1,3 @@
-import React from 'react';
 import * as Select from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 
@@ -30,6 +29,7 @@ export function DsSelect({
     <Select.Root value={value} onValueChange={onValueChange} disabled={disabled}>
       <Select.Trigger
         className={`ds-select-trigger ${compact ? 'ds-select-compact' : ''}`}
+        title={options.find(option => option.value === value)?.label || placeholder}
         aria-label={ariaLabel}
       >
         <Select.Value placeholder={placeholder} />

@@ -1,6 +1,7 @@
+import { WizardFigure } from '../components/WizardFigure';
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Layers, RefreshCw, ShieldAlert, Wand2, X, XCircle, Zap } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AlertTriangle, CheckCircle2, ArrowUpRight, Signal, Server, Layers, RefreshCw, ShieldAlert, Wand2, X, XCircle, Zap } from 'lucide-react';
+import { UtilityDialog } from '../components/UtilityDialog';
 import type {
   CfAccountHealthResult,
   ConnectionMode,
@@ -15,11 +16,11 @@ import { RecoveryDetails } from '../components/RecoveryDetails';
 import { VpnPowerButton } from '../components/VpnPowerButton';
 import { ConsoleDrawer, type LogEntry } from '../ConsoleDrawer';
 import { useI18n } from '../lib/i18nContext';
-import { MOTION_DISCLOSURE } from '../lib/motionTokens';
 import { isProblemAutoFixable, type VpnProblemAction, type VpnProblemDefinition } from '../lib/vpnProblems';
 import { ServicePicker } from '../ServicePicker';
 import type { DirectVpnChecks } from '../vpnDiagnostics';
-import { TrafficStrip } from './TrafficStrip';
+import { SessionRates } from './SessionRates';
+import { ConnectionLocation } from './ConnectionLocation';
 import { summarizeNodes } from './VpnNetworkCards';
 
 export interface TunnelCheckState {
@@ -54,7 +55,6 @@ interface ConnectionProps {
   readyProfilesCount?: number;
   onSelectTarget?: (value: string) => void;
   onToggleCombined?: () => void;
-  onOpenModeDialog?: () => void;
   tunPermissionDenied?: boolean;
   onFallbackToProxy?: () => void;
   tunnelCheck?: TunnelCheckState | null;
@@ -94,7 +94,10 @@ export function VpnConnection({
   readyProfilesCount = 0,
   onSelectTarget,
   onToggleCombined,
-  onOpenModeDialog,
+  onChangeMode,
+  publicIp,
+  checkingPublicIp,
+  onCheckPublicIp,
   tunPermissionDenied = false,
   onFallbackToProxy,
   tunnelCheck = null,
@@ -205,13 +208,10 @@ export function VpnConnection({
   const canStop = Boolean(myVpnRunning || reconnecting || systemProxyEnabled || proxyProtectionActive);
   const needsCombinedSetup = isCombined && !canStop && readyProfilesCount === 0;
 
-  const statusShortLabel = reconnecting
-    ? tr.statusReconnectingShort
-    : toggling && !canStop
-      ? tr.powerConnecting
-      : myVpnRunning
-        ? tr.statusOnShort
-        : tr.statusOffShort;
+  const en = locale === 'en';
+  const running = Boolean(myVpnRunning && !reconnecting);
+  const displayIp = publicIp?.ok && publicIp.viaProxy === running ? publicIp.ip : undefined;
+  const mode = myVpnRunning ? (tunActive ? 'tun' : 'proxy') : connectionMode;
 
   const powerLabel = needsCombinedSetup
     ? tr.powerSetupProfile
@@ -230,20 +230,19 @@ export function VpnConnection({
       : canStop
         ? 'connected'
         : 'disconnected';
-  const powerStatusTitle = needsCombinedSetup ? tr.powerSetupProfile : statusShortLabel;
-  const powerStatusSubtitle =
-    powerVisualState === 'connected'
-      ? tr.statusOnShort
-      : powerVisualState === 'connecting' || powerVisualState === 'reconnecting'
-        ? tr.powerPleaseWait
-        : tr.powerTapToConnect;
-  const modeChipLabel = (myVpnRunning ? tunActive : connectionMode === 'tun') ? tr.modeChipTun : tr.modeChipProxy;
+  const powerStatusTitle = reconnecting ? tr.statusReconnectingShort
+    : toggling ? (canStop ? (en ? 'Disconnecting…' : 'Отключение…') : (en ? 'Connecting…' : 'Подключение…'))
+    : myVpnRunning ? (en ? 'Connected' : 'Подключено')
+    : canStop ? (en ? 'Protection active' : 'Защита активна')
+    : (en ? 'Disconnected' : 'Отключено');
+  const buttonText = needsCombinedSetup ? tr.powerSetupProfile : reconnecting ? tr.connCancelReconnect
+    : canStop ? (en ? 'Disconnect' : 'Отключить') : (en ? 'Connect' : 'Подключить');
 
   // Compute home diagnostic strip status (answers one question: did request pass through VPN?)
   const nodeHealth = status?.nodeHealth;
   const active = nodeHealth?.active;
   const pingMs = active ? nodeHealth?.delays[active.tag] : undefined;
-  const running = Boolean(myVpnRunning && !reconnecting);
+
   const phase = nodeHealth?.phase;
   const recovering = phase === 'degraded' || phase === 'unavailable';
   const report = status?.recovery;
@@ -262,6 +261,7 @@ export function VpnConnection({
     : phase === 'ready' || tunnelCheck?.ok ? tr.homeHealthy
     : !nodeHealth ? tr.homeCheckNotRun
     : tr.homeCheckRunning;
+  const showReport = (running && stripText !== tr.homeHealthy) || checkingTunnel || tunnelCheck?.ok === false;
   const stripTone = checkingTunnel || report?.phase === 'checking' ? 'muted'
     : tunnelCheck?.ok === false ? 'warn'
     : !running ? 'muted'
@@ -334,6 +334,9 @@ export function VpnConnection({
   );
   const subFailed = Boolean(directChecks && !directChecks.subscription.ok);
   const handleToggleDiag = () => setDiagOpen(open => !open);
+  useEffect(() => {
+    if (connectionProblem) setDiagOpen(false);
+  }, [connectionProblem]);
 
   const formatNodeMeta = (ip: string, liveDelay?: number): string => {
     const rep = nodeRep[ip];
@@ -390,37 +393,10 @@ export function VpnConnection({
   const homeNodeValue = homeNodeOptions.some((o) => o.value === rawNodeValue) ? rawNodeValue : 'auto';
 
   return (
-    <section className="card vpn-connection home-connection-card" aria-labelledby="vpn-connection-title">
+    <section className="vpn-connection" aria-labelledby="vpn-connection-title">
       <h2 id="vpn-connection-title" className="sr-only">
         {tr.connTitle}
       </h2>
-
-      {profileOptions && profileOptions.length > 0 && onSelectTarget && (
-        <div className="home-profile-bar">
-          <div className="home-profile-select-wrap">
-            <DsSelect
-              value={isCombined ? '' : selectedTarget || profileOptions[0].value}
-              placeholder={tr.choosePersonalProfile}
-              onValueChange={onSelectTarget}
-              disabled={busy}
-              ariaLabel={tr.myVpnsBtn}
-              options={profileOptions}
-            />
-          </div>
-          {onToggleCombined && (
-            <button type="button" className={`ds-btn home-combined-btn${isCombined ? ' ds-btn-primary' : ''}`}
-              aria-label={`${tr.combinedVpnOption}. ${tr.combinedReadyCount} ${readyProfilesCount}`}
-              aria-pressed={isCombined} disabled={busy} onClick={onToggleCombined}
-              title={`${tr.combinedReadyCount} ${readyProfilesCount}`}>
-              <Layers size={16} aria-hidden="true" />
-              {tr.combinedVpnOption}
-              <span className="home-combined-count" aria-hidden="true">
-                {readyProfilesCount}
-              </span>
-            </button>
-          )}
-        </div>
-      )}
 
       {canStop && isCombined !== Boolean(status?.combinedActive) && (
         <p className="muted home-combined-meta" role="status">
@@ -431,33 +407,90 @@ export function VpnConnection({
       <div className="home-power-area">
         <VpnPowerButton
           state={powerVisualState}
-          key={status?.sessionId}
           sessionStartedAt={status?.sessionStartedAt}
           ariaLabel={powerLabel}
           statusTitle={powerStatusTitle}
-          statusSubtitle={powerStatusSubtitle}
+          buttonText={buttonText}
+          connected={running}
+          rates={<SessionRates active={running} key={running ? status?.sessionId : 'idle'} externalTraffic={traffic} />}
+          location={running && <ConnectionLocation nodeName={active?.name} info={displayIp ? publicIp : null} />}
           busy={toggling}
           disabled={toggling || !status || (!canStop && (busy || (!isCombined && (!ready || noNodes))))}
           onClick={onToggle}
-        />
+        >
+          <button type="button" className="ip-readout"
+            aria-label={`${en ? 'Refresh public IP' : 'Обновить внешний IP'} ${displayIp || ''}`} disabled={checkingPublicIp || !onCheckPublicIp || toggling || reconnecting}
+            title={displayIp || (en ? 'Refresh public IP' : 'Обновить внешний IP')} onClick={onCheckPublicIp}>
+            {checkingPublicIp || toggling || reconnecting ? 'IP …' : displayIp || 'IP —'}
+          </button>
+          <span className="ping-readout" title={active?.name}><Signal size={13} aria-hidden="true" />{running && pingMs != null ? pingMs : '—'} {tr.msUnit}</span>
+        </VpnPowerButton>
 
-        {/* Keep concise technical compatibility note only when SSR-tested without mode button */}
-        {!onOpenModeDialog && myVpnRunning && !tunActive && (
+        {!onChangeMode && myVpnRunning && !tunActive && (
           <p className="muted home-compat-note">
             {myVpnPort ? `${tr.connSysProxyPortPrefix}${myVpnPort}` : tr.connSysProxyOn}
           </p>
         )}
 
-        {running && active && (
-          <div className="home-node-summary">
-            <span>{active.name || active.ip}</span>
-            {pingMs != null && <span className="muted"> · {pingMs} {tr.msUnit}</span>}
+      </div>
+      <div className="connection-config tw:grid">
+        <div className="home-diag-strip">
+          <span data-report={showReport} className={`home-diag-summary ${stripTone}`} role="status">
+            {showReport ? stripText : (en ? 'Configuration' : 'Параметры')}
+          </span>
+          <button type="button" className="home-diag-toggle" aria-haspopup="dialog" onClick={handleToggleDiag}>
+            {tr.homeCheckDetailsBtn}<ArrowUpRight aria-hidden="true" />
+          </button>
+        </div>
+        <div className="config-heading">{en ? 'Profile' : 'Профиль'}</div>
+        {profileOptions && profileOptions.length > 0 && onSelectTarget && (
+          <div className="home-profile-bar">
+            <div className="home-profile-select-wrap">
+              <Server aria-hidden="true" size={16} />
+              <DsSelect
+                value={isCombined ? '' : selectedTarget || profileOptions[0].value}
+                placeholder={isCombined ? tr.combinedVpnOption : tr.choosePersonalProfile}
+                onValueChange={onSelectTarget}
+                disabled={busy}
+                ariaLabel={tr.myVpnsBtn}
+                options={profileOptions}
+              />
+            </div>
+            {onToggleCombined && (
+              <button type="button" className={`ds-btn home-combined-btn${isCombined ? ' ds-btn-primary' : ''}`}
+                aria-label={`${tr.combinedVpnOption}. ${tr.combinedReadyCount} ${readyProfilesCount}`}
+                aria-pressed={isCombined} disabled={busy} onClick={onToggleCombined}
+                title={`${tr.combinedVpnOption} · ${tr.combinedReadyCount} ${readyProfilesCount}`}>
+                <Layers size={16} aria-hidden="true" />
+                <span className="home-combined-count" aria-hidden="true">
+                  {readyProfilesCount}
+                </span>
+              </button>
+            )}
           </div>
         )}
+
+        {onChangeMode && (
+          <>
+            <div className="config-heading">{en ? 'Mode' : 'Режим работы'}</div>
+            <div className="mode-segments tw:grid tw:grid-cols-2" data-mode={mode} role="group" aria-label={tr.modeDialogTitle}
+              title={canStop ? tr.modeStopToChange : undefined}>
+              {(['proxy', 'tun'] as const).map(value => (
+                <button key={value} type="button" aria-pressed={mode === value} disabled={busy || canStop}
+                  onClick={() => onChangeMode(value)}>
+                  {value === 'proxy' ? tr.modeProxyTitle : 'TUN / VPN'}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <div className="config-heading tw:flex tw:justify-between">
+          {en ? 'Routing' : 'Маршрутизация'}
+        </div>
         {onSelectNode && homeNodeOptions.length > 0 && (
-          <div className="home-node-picker-wrap" style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="home-node-picker-wrap">
+            <div className="home-node-picker-row">
+              <div className="home-node-picker-field">
                 <DsSelect
                   value={homeNodeValue}
                   onValueChange={onSelectNode}
@@ -469,19 +502,18 @@ export function VpnConnection({
               {typeof window.vpnApi?.probeCountriesFast === 'function' && nodes.length > 0 && (
                 <button
                   type="button"
-                  className="ds-btn ds-btn-ghost sm"
+                  className="ds-btn ds-btn-ghost sm home-node-probe-btn"
                   disabled={busy || probingCountries}
                   aria-busy={probingCountries}
                   title={locale === 'en' ? 'Probe all countries (ping + DPI via Rust)' : 'Проверить пинг и DPI всех стран (Rust)'}
                   onClick={handleProbeCountries}
-                  style={{ flexShrink: 0, paddingInline: 10 }}
                 >
                   {probingCountries ? <RefreshCw size={14} className="spin" aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}
                 </button>
               )}
             </div>
             {(countryProbeMeta || blacklistedCount > 0) && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'center', fontSize: 11.5, opacity: 0.82 }}>
+              <div className="home-probe-meta">
                 {countryProbeMeta && (
                   <span>
                     {locale === 'en'
@@ -492,8 +524,7 @@ export function VpnConnection({
                 {blacklistedCount > 0 && (
                   <button
                     type="button"
-                    className="ds-btn ds-btn-ghost sm"
-                    style={{ fontSize: 11, padding: '2px 8px', height: 'auto' }}
+                    className="ds-btn ds-btn-ghost sm home-blacklist-reset"
                     onClick={handleClearBlacklist}
                   >
                     {locale === 'en'
@@ -505,30 +536,14 @@ export function VpnConnection({
             )}
           </div>
         )}
-        {onOpenModeDialog && (
-          <div className="home-mode-wrap">
-            <button
-              type="button"
-              className="ds-btn ds-btn-ghost sm home-mode-chip"
-              disabled={busy}
-              title={canStop ? tr.modeStopToChange : undefined}
-              onClick={onOpenModeDialog}
-            >
-              <span>{modeChipLabel}</span>
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-          </div>
-        )}
       </div>
-
-      <TrafficStrip active={running} externalTraffic={traffic} compact />
 
       {tunPermissionDenied && onFallbackToProxy && (
         <div className="alert err home-inline-alert" role="alert">
           <div className="alert-body">
             <div>{tr.modeTunDeniedTitle}</div>
-            <div className="row-wrap" style={{ marginTop: 6 }}>
-              <button type="button" className="sm primary" disabled={busy} onClick={onFallbackToProxy}>
+            <div className="row-wrap home-fallback-actions">
+              <button type="button" className="ds-btn ds-btn-primary sm" disabled={busy} onClick={onFallbackToProxy}>
                 {tr.modeChooseProxyBtn}
               </button>
             </div>
@@ -537,7 +552,7 @@ export function VpnConnection({
       )}
 
       {!isCombined && !ready && <p className="warn">{tr.connFinishWizardWarn}</p>}
-      {!isCombined && ready && noNodes && <p className="warn">{tr.diagFixNoNodesTitle}</p>}
+      {!isCombined && ready && noNodes && <div className="home-no-nodes"><WizardFigure /><p className="warn">{tr.diagFixNoNodesTitle}</p></div>}
 
       {status?.recovery && (diagOpen || status.recovery.phase === 'stopped') && (
         <RecoveryDetails key={status.recovery.session + status.recovery.phase} report={status.recovery} />
@@ -569,16 +584,15 @@ export function VpnConnection({
           <p className="home-problem-desc">{connectionProblem.description}</p>
           {(checkingCfHealth || cfHealth) && (
             <div
-              className={`alert ${checkingCfHealth ? 'info' : cfHealth?.ok ? 'ok' : 'err'}`}
+              className={`alert home-inline-check-alert ${checkingCfHealth ? 'info' : cfHealth?.ok ? 'ok' : 'err'}`}
               role="status"
-              style={{ margin: '8px 0', display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5 }}
             >
               {checkingCfHealth ? (
-                <RefreshCw size={14} className="spin" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <RefreshCw size={14} className="spin" aria-hidden="true" />
               ) : cfHealth?.ok ? (
-                <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <CheckCircle2 size={14} aria-hidden="true" />
               ) : (
-                <XCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <XCircle size={14} aria-hidden="true" />
               )}
               <div>
                 <strong>{locale === 'en' ? 'Cloudflare account check: ' : 'Проверка аккаунта Cloudflare: '}</strong>
@@ -652,32 +666,10 @@ export function VpnConnection({
         </div>
       )}
 
-      <div className="home-diag-strip">
-        <span className={`home-diag-summary ${stripTone}`} role="status">
-          {stripText}
-        </span>
-        <button
-          type="button"
-          className="ds-btn ds-btn-ghost sm home-diag-toggle"
-          aria-expanded={diagOpen}
-          onClick={handleToggleDiag}
-        >
-          <span>{diagOpen ? tr.homeCheckHideBtn : tr.homeCheckDetailsBtn}</span>
-          {diagOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
-        </button>
-      </div>
-
-      <AnimatePresence initial={false}>
-        {diagOpen && (
-          <motion.div
-            key="home-diag-details"
-            className="home-diag-details"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={MOTION_DISCLOSURE}
-            style={{ overflow: 'hidden' }}
-          >
+      {diagOpen && (
+        <UtilityDialog label={tr.homeCheckDetailsBtn} onDismiss={() => setDiagOpen(false)}>
+          <div className="home-diag-details">
+            {running && stripText === tr.homeHealthy && <p>{stripText}</p>}
             <dl className="home-diag-rows">
               {(directChecks || checkingDiagnostics) && <div>
                 <dt>{tr.diagRowSub}</dt>
@@ -702,7 +694,7 @@ export function VpnConnection({
               {noNodes && onOpenCountrySettings && (
                 <div className="home-diag-fix-row">
                   <span className="warn">{tr.diagFixNoNodesTitle}</span>
-                  <button type="button" className="sm primary" disabled={busy} onClick={onOpenCountrySettings}>
+                  <button type="button" className="ds-btn ds-btn-primary sm" disabled={busy} onClick={onOpenCountrySettings}>
                     {tr.diagFixNoNodesBtn}
                   </button>
                 </div>
@@ -710,7 +702,7 @@ export function VpnConnection({
               {pinnedNodeFailed && onSwitchToAutoNode && (
                 <div className="home-diag-fix-row">
                   <span className="warn">{tr.diagFixPinnedNodeTitle}</span>
-                  <button type="button" className="sm primary" disabled={busy} onClick={onSwitchToAutoNode}>
+                  <button type="button" className="ds-btn ds-btn-primary sm" disabled={busy} onClick={onSwitchToAutoNode}>
                     {tr.diagFixPinnedNodeBtn}
                   </button>
                 </div>
@@ -718,7 +710,7 @@ export function VpnConnection({
               {subFailed && onOpenProfileSetup && (
                 <div className="home-diag-fix-row">
                   <span className="err">{tr.diagFixSubTitle}</span>
-                  <button type="button" className="sm primary" disabled={busy} onClick={onOpenProfileSetup}>
+                  <button type="button" className="ds-btn ds-btn-primary sm" disabled={busy} onClick={onOpenProfileSetup}>
                     {tr.diagFixSubBtn}
                   </button>
                 </div>
@@ -726,13 +718,13 @@ export function VpnConnection({
               {rulesFailedNames.length > 0 && onRetryRules && (
                 <div className="home-diag-fix-row">
                   <span className="warn">{rulesFailedNames.join(', ')}</span>
-                  <button type="button" className="sm" disabled={busy} onClick={onRetryRules}>
+                  <button type="button" className="ds-btn ds-btn-ghost sm" disabled={busy} onClick={onRetryRules}>
                     {tr.diagFixRulesBtn}
                   </button>
                 </div>
               )}
               {tunnelCheck?.ok === false && onExportDiagnostics && (
-                <button type="button" className="sm" disabled={busy} onClick={onExportDiagnostics}>
+                <button type="button" className="ds-btn ds-btn-ghost sm" disabled={busy} onClick={onExportDiagnostics}>
                   {tr.diagSaveReportBtn}
                 </button>
               )}
@@ -740,9 +732,8 @@ export function VpnConnection({
 
             {leakResult && (
               <div
-                className={`alert ${!leakResult.ok ? 'warn' : leakResult.webrtcLeak || leakResult.ipv6Exposed ? 'warn' : 'ok'}`}
+                className={`alert home-leak-alert ${!leakResult.ok ? 'warn' : leakResult.webrtcLeak || leakResult.ipv6Exposed ? 'warn' : 'ok'}`}
                 role="status"
-                style={{ marginBottom: 8, fontSize: 12.5 }}
               >
                 {!leakResult.ok ? (
                   <span>{locale === 'en' ? 'Leak check unavailable.' : 'Проверка утечек недоступна.'}</span>
@@ -761,7 +752,7 @@ export function VpnConnection({
                         ? 'Check that TUN mode and Kill Switch are active.'
                         : 'Проверьте, что режим TUN и Kill Switch активны.'}
                     {leakResult.ipv6Exposed && (
-                      <div style={{ marginTop: 4 }}>
+                      <div className="home-leak-detail">
                         {locale === 'en'
                           ? 'IPv6 route is also exposed directly.'
                           : 'Также обнаружен прямой маршрут IPv6.'}
@@ -822,9 +813,9 @@ export function VpnConnection({
                 </button>
               )}
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </UtilityDialog>
+      )}
     </section>
   );
 }

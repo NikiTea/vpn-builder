@@ -185,6 +185,7 @@ export async function checkPublicIp(
           ok: true,
           ip: parsed.ip,
           country: typeof parsed.country === 'string' && parsed.country ? parsed.country.toUpperCase() : undefined,
+          city: typeof parsed.city === 'string' ? parsed.city.trim() || undefined : undefined,
           countryCode: typeof parsed.country === 'string' ? parsed.country.toUpperCase() : undefined,
           isp: typeof parsed.org === 'string' ? parsed.org : undefined,
           viaProxy,
@@ -209,6 +210,7 @@ export async function checkPublicIp(
         ip?: string;
         country?: string;
         country_code?: string;
+        city?: string;
         connection?: { isp?: string; org?: string };
       };
       if (parsed.success !== false && typeof parsed.ip === 'string' && parsed.ip) {
@@ -216,6 +218,7 @@ export async function checkPublicIp(
           ok: true,
           ip: parsed.ip,
           country: typeof parsed.country === 'string' ? parsed.country : undefined,
+          city: typeof parsed.city === 'string' ? parsed.city.trim() || undefined : undefined,
           countryCode: typeof parsed.country_code === 'string' ? parsed.country_code.toUpperCase() : undefined,
           isp: parsed.connection?.isp || parsed.connection?.org || undefined,
           viaProxy,

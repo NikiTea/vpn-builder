@@ -1,3 +1,4 @@
+import { WizardFigure } from '../components/WizardFigure';
 import { useRef, useState } from 'react';
 import { Cookie } from 'lucide-react';
 import gcoreStartFreeImg from '../assets/guides/gcore-start-free.webp';
@@ -105,9 +106,12 @@ export function GcoreStep({
 }: GcoreStepProps) {
   return (
     <div className="card">
-      <WizardCardTop eyebrow={tr.step3Eyebrow} />
-      <h1>{tr.step3Heading}</h1>
-      <p>{tr.step3Subtitle}</p>
+      <div className="wizard-intro">
+        <WizardCardTop eyebrow={tr.step3Eyebrow} />
+        <h1>{tr.step3Heading}</h1>
+        <p>{tr.step3Subtitle}</p>
+        <WizardFigure step={3} />
+      </div>
       <div className="row-wrap" data-desktop="">
         <button onClick={() => onOpenPage('https://portal.gcore.com/accounts/settings/api-tokens', true)}>
           {tr.step3OpenTokensBtn} <WizardIcon name="external" />

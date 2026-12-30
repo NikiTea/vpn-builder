@@ -264,6 +264,8 @@ function createIndexHarness(options = {}) {
           static getAllWindows() {
             return [];
           }
+          minimize() { options.onControl?.("minimize"); }
+          close() { options.onControl?.("close"); }
           setMenuBarVisibility() {}
           loadFile() {}
           loadURL() {}
@@ -1112,4 +1114,16 @@ test('proxy verification retries a failed endpoint once without stopping the VPN
   assert.equal(h.stats().diagnoseFetchCalls, 2);
   assert.equal(h.stats().diagnoseBodyCanceled, 2);
   assert.equal(h.sysProxyState.singbox.personal.isRunning, true);
+});
+
+test('window controls target only the main window and ignore unsupported actions', async t => {
+  const calls = [];
+  const h = createIndexHarness({ onControl: action => calls.push(action) });
+  t.after(() => h.cleanupTimers());
+  await new Promise(resolve => setImmediate(resolve));
+  const command = h.ipcHandlers.get('app:windowControl');
+  await command(h.getMainEvent(), 'minimize');
+  await command(h.getMainEvent(), 'maximize');
+  await command(h.getMainEvent(), 'close');
+  assert.deepEqual(calls, ['minimize', 'close']);
 });

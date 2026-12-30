@@ -86,6 +86,7 @@ export interface IpcChannels {
   'profiles:listDetailed': { args: []; result: ProfileOverviewItem[] };
   'profiles:buildCombinedSub': { args: []; result: CombinedSubResult };
 
+  'app:windowControl': { args: [action: 'minimize' | 'close']; result: void };
   'app:init': { args: []; result: InitResponse };
   'app:copyText': { args: [text: string]; result: boolean };
   'app:readClipboard': { args: []; result: string };

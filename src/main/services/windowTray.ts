@@ -40,12 +40,14 @@ export function createMainWindow(ctx: MainContext, startHidden = false): void {
   ctx.mainWindow = new BrowserWindow({
     width: 960,
     height: 820,
-    minWidth: 780,
-    minHeight: 640,
+    minWidth: 380,
+    minHeight: 620,
+    frame: false,
+    maximizable: true,
     show: !startHidden,
     ...(initialIcon ? { icon: initialIcon } : {}),
     title: 'VPN Builder — Сборка личного VPN',
-    backgroundColor: '#0f1419',
+    backgroundColor: '#0d1112',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,

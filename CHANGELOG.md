@@ -2,6 +2,15 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.5.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.0) — 2026-12-30
+
+- **Full UI redesign:**
+  - New dark visual theme with animated starfield (`Starfield`), redesigned connection hero card, live download/upload rate sparklines (`SessionRates`), country flags (`CountryFlag`), custom frameless titlebar (`Titlebar`), `Manrope Variable` font, and `@lucasmarkes/hairline` wizard figures.
+  - New MIT-licensed bottom navigation icons sourced via 21st.dev: `home-07`, `users`, `computer-phone-sync`, and `ellipsis`.
+  - Restored comfortable `960 × 820` default desktop window (`maximizable: true`) with consistent `720px` content width across all tabs while keeping compact `< 640px` layouts intact.
+  - Polished interactive controls: segmented Proxy/TUN switch highlight, combined profile badge button, matching-height Rust country-probe button, focus rings, and quick-diagnostics hover lift.
+  - Added build-time Tailwind CSS v4 utility generation (`npm run styles`) and `app:windowControl` IPC handler scoped strictly to the main window.
+
 ## [1.4.9](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.9) — 2026-12-30
 
 - **Native Rust `edge-probe` module (~176 KB, zero dependencies):**

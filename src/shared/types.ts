@@ -239,6 +239,7 @@ export interface GcoreNodeTestResult {
 }
 
 export interface PublicIpInfo {
+  city?: string;
   ok: boolean;
   ip?: string;
   country?: string;
