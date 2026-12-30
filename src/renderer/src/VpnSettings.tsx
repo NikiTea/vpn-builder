@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { DsSelect } from './components/DsSelect';
 import { I18N, resolveLocale } from './lib/i18n';
-import { MOTION_SPRING_NAV, MOTION_TAB } from './lib/motionTokens';
+import { MOTION_TAB } from './lib/motionTokens';
 import { AccessTab } from './settings/AccessTab';
 import { AppTab } from './settings/AppTab';
 import { BackupTab } from './settings/BackupTab';
@@ -102,27 +102,17 @@ export function VpnSettings(props: VpnSettingsProps) {
       >
         <aside className="settings-sidebar" aria-label={tr.settingsSectionsAria}>
           <Tabs.List className="settings-nav" aria-label={tr.settingsNavAria}>
-            {NAV_ITEMS.map(({ id, labelKey, icon: IconComponent }) => {
-              const isActive = activeTab === id;
-              return (
+            {NAV_ITEMS.map(({ id, labelKey, icon: IconComponent }) => (
                 <Tabs.Trigger
                   key={id}
                   value={id}
                   className="settings-nav-item"
                   onClick={() => handleTabChange(id)}
                 >
-                  {isActive && (
-                    <motion.span
-                      layoutId="settings-active-tab"
-                      className="settings-nav-indicator"
-                      transition={MOTION_SPRING_NAV}
-                    />
-                  )}
                   <IconComponent className="settings-nav-icon" size={16} />
                   <span className="settings-nav-label">{tr[labelKey]}</span>
                 </Tabs.Trigger>
-              );
-            })}
+            ))}
           </Tabs.List>
         </aside>
 

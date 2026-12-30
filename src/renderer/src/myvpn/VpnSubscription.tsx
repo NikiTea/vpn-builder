@@ -307,7 +307,7 @@ export function VpnSubscription({
                     {image ? <img src={image} alt={tr.subQrAlt} width={144} height={144} />
                       : <div className="vpn-qr-placeholder" />}
                   </div>
-                  <div style={{ display: 'grid', gap: 6 }}>
+                  <div className="vpn-subscription-info">
                     <p className="muted" style={{ margin: 0 }}>{preset.hint[locale]}</p>
                     <p className="muted" style={{ margin: 0, fontSize: 12 }}>{preset.platforms}</p>
                     <div className="row-wrap">
@@ -322,6 +322,17 @@ export function VpnSubscription({
                           ? tr.copied
                           : en ? `Copy ${preset.name} link` : `Ссылка для ${preset.name}`}
                       </button>
+                      {url && (!isCombined || readyProfilesCount > 0) && (
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-ghost sm"
+                          disabled={disabled}
+                          aria-busy={reissuing}
+                          onClick={() => confirm.current?.showModal()}
+                        >
+                          {reissuing ? tr.reissuingLink : tr.reissueLink}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -338,11 +349,15 @@ export function VpnSubscription({
         </>
       )}
       {url && (!isCombined || readyProfilesCount > 0) && (
-        <div className="row-wrap">
-          <button type="button" className="ds-btn ds-btn-ghost sm" disabled={disabled}
-            aria-busy={reissuing} onClick={() => confirm.current?.showModal()}>
-            {reissuing ? tr.reissuingLink : tr.reissueLink}
-          </button>
+        <>
+          {!qrOpen && (
+            <div className="row-wrap">
+              <button type="button" className="ds-btn ds-btn-ghost sm" disabled={disabled}
+                aria-busy={reissuing} onClick={() => confirm.current?.showModal()}>
+                {reissuing ? tr.reissuingLink : tr.reissueLink}
+              </button>
+            </div>
+          )}
           <dialog ref={confirm} className="confirm-modal" aria-labelledby="reissue-title">
             <div className="card modal-card">
               <h2 id="reissue-title">{tr.reissueLink}</h2>
@@ -359,7 +374,7 @@ export function VpnSubscription({
               </div>
             </div>
           </dialog>
-        </div>
+        </>
       )}
     </section>
   );

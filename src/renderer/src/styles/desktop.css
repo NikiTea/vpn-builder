@@ -23,7 +23,7 @@ button:disabled { cursor: default; }
 }
 .window-bar .home-settings-btn { margin-right: 8px; }
 .window-bar .window-close:hover { background: #bd3232; color: white; }
-.window-content { min-height: 0; flex: 1; overflow: auto; overflow-x: clip; }
+.window-content { min-height: 0; flex: 1; overflow-y: auto; overflow-x: clip; scrollbar-gutter: stable; }
 .window-content main { padding: 16px 0; }
 main.home-main { width: min(440px, 100%); padding: 16px; }
 .window-content main:has(.vpn-connection) { padding: 12px 14px; }
@@ -345,7 +345,7 @@ section.card.tg-home-card {
   font-weight: 700;
 }
 .home-nav .ds-btn:focus-visible, .mode-segments button:focus-visible { outline-offset: -2px; }
-.utility-dialog { width: min(368px, 94vw); }
+.utility-dialog { width: min(440px, 94vw); }
 .utility-dialog header {
   display: flex;
   justify-content: space-between;
@@ -353,10 +353,24 @@ section.card.tg-home-card {
   padding: 6px 8px 6px 14px;
   border-bottom: 1px solid var(--stroke);
 }
-.utility-content { padding: 14px; max-height: 75vh; overflow: auto; }
+.utility-content { padding: 14px; max-height: 75vh; overflow-y: auto; scrollbar-gutter: stable; }
 .utility-content .ds-card { padding: 0; border: 0; box-shadow: none; }
 .utility-content .ds-card-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-.utility-content .home-diag-footer { flex-wrap: wrap; }
+.utility-content .home-diag-details { display: grid; gap: 10px; }
+.utility-content .home-diag-rows { margin: 0; }
+.utility-content .home-diag-rows dd { margin: 0; }
+.utility-content .home-diag-logs .console-drawer { margin-top: 0; }
+.utility-content .home-diag-fixes:empty { display: none; }
+.utility-content .home-diag-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.utility-content .home-diag-footer > button {
+  flex: 1 1 0;
+  white-space: nowrap;
+}
 @media (min-width: 640px) {
   main.home-main { width: min(720px, 100%); padding: 24px 24px 28px; }
   .window-content main:has(.vpn-connection) { padding: 24px 24px 28px; }

@@ -65,8 +65,12 @@
 .vpn-connection .badge.warn .dot { background: currentColor; }
 .vpn-connection .primary { background: var(--action); }
 .vpn-connection .primary:hover:enabled { background: var(--action-hover); }
-.vpn-subscription { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
-.vpn-subscription p { flex: 1 1 140px; min-width: 0; }
+.vpn-subscription { display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 18px; }
+.vpn-subscription-info { flex: 1 1 0; min-width: 0; display: grid; gap: 8px; }
+.vpn-subscription p { min-width: 0; }
+@media (max-width: 520px) {
+  .vpn-subscription { flex-wrap: wrap; }
+}
 .vpn-sub-details { width: 100%; }
 .recovery-details { width: 100%; display: grid; gap: 8px; }
 .tg-proxy-card { width: 100%; }

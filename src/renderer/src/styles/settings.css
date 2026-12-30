@@ -33,7 +33,7 @@
   font-size: 13px;
   font-weight: 500;
   text-align: left;
-  transition: color 0.14s ease, background 0.14s ease;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 .settings-nav-item:hover {
   background: var(--surface-inset);
@@ -41,12 +41,16 @@
   color: var(--text);
 }
 .settings-nav-item:active:enabled {
-  transform: none;
+  transform: scale(0.975) translateY(1px);
 }
 .settings-nav-item[data-state='active'] {
   color: var(--text);
-  background: transparent;
-  border-color: transparent;
+  background: var(--action-soft);
+  border-color: var(--stroke);
+}
+.settings-nav-item[data-state='active']:hover {
+  background: var(--action-soft);
+  border-color: var(--stroke-strong);
 }
 .settings-nav-indicator {
   position: absolute;
@@ -109,6 +113,10 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px 16px;
+}
+.ds-card-header > div:first-child {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 .ds-title {
   margin: 0;

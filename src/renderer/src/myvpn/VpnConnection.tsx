@@ -1,6 +1,6 @@
 import { WizardFigure } from '../components/WizardFigure';
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ArrowUpRight, Signal, Server, Layers, RefreshCw, ShieldAlert, Wand2, X, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ArrowUpRight, Signal, Server, RefreshCw, ShieldAlert, Wand2, X, XCircle, Zap } from 'lucide-react';
 import { UtilityDialog } from '../components/UtilityDialog';
 import type {
   CfAccountHealthResult,
@@ -68,6 +68,7 @@ interface ConnectionProps {
   onRetryRules?: () => void;
   onExportDiagnostics?: () => void;
   onOpenAdvancedDiagnostics?: () => void;
+  onQuickDiagnostics?: () => void;
   logs?: LogEntry[];
   connectionProblem?: VpnProblemDefinition | null;
   fixingProblem?: boolean;
@@ -111,6 +112,7 @@ export function VpnConnection({
   onRetryRules,
   onExportDiagnostics,
   onOpenAdvancedDiagnostics,
+  onQuickDiagnostics,
   logs = [],
   connectionProblem = null,
   fixingProblem = false,
@@ -125,7 +127,6 @@ export function VpnConnection({
   const [checkingCfHealth, setCheckingCfHealth] = useState(false);
   const [nodeRep, setNodeRep] = useState<Record<string, NodeReputationEntry>>({});
   const [probingCountries, setProbingCountries] = useState(false);
-  const [countryProbeMeta, setCountryProbeMeta] = useState<{ engine: string; elapsedMs: number } | null>(null);
   const [leakResult, setLeakResult] = useState<WebRtcLeakResult | null>(null);
   const [checkingLeaks, setCheckingLeaks] = useState(false);
 
@@ -138,12 +139,13 @@ export function VpnConnection({
   }, [selectedTarget, status?.myVpnRunning]);
 
   const handleProbeCountries = async () => {
-    if (probingCountries || typeof window.vpnApi?.probeCountriesFast !== 'function') return;
+    if (probingCountries) return;
+    if (onQuickDiagnostics) onQuickDiagnostics();
+    if (typeof window.vpnApi?.probeCountriesFast !== 'function') return;
     setProbingCountries(true);
     try {
       const res = await window.vpnApi.probeCountriesFast();
       if (res?.reputation) setNodeRep(res.reputation);
-      if (res?.ok) setCountryProbeMeta({ engine: res.engine, elapsedMs: res.elapsedMs });
     } finally {
       setProbingCountries(false);
     }
@@ -412,6 +414,7 @@ export function VpnConnection({
           statusTitle={powerStatusTitle}
           buttonText={buttonText}
           connected={running}
+          kickerLabel={isCombined ? tr.combinedVpnOption : undefined}
           rates={<SessionRates active={running} key={running ? status?.sessionId : 'idle'} externalTraffic={traffic} />}
           location={running && <ConnectionLocation nodeName={active?.name} info={displayIp ? publicIp : null} />}
           busy={toggling}
@@ -453,25 +456,14 @@ export function VpnConnection({
             <div className="home-profile-select-wrap">
               <Server aria-hidden="true" size={16} />
               <DsSelect
-                value={isCombined ? '' : selectedTarget || profileOptions[0].value}
-                placeholder={isCombined ? tr.combinedVpnOption : tr.choosePersonalProfile}
+                value={selectedTarget || profileOptions[0].value}
+                placeholder={tr.choosePersonalProfile}
                 onValueChange={onSelectTarget}
                 disabled={busy}
                 ariaLabel={tr.myVpnsBtn}
                 options={profileOptions}
               />
             </div>
-            {onToggleCombined && (
-              <button type="button" className={`ds-btn home-combined-btn${isCombined ? ' ds-btn-primary' : ''}`}
-                aria-label={`${tr.combinedVpnOption}. ${tr.combinedReadyCount} ${readyProfilesCount}`}
-                aria-pressed={isCombined} disabled={busy} onClick={onToggleCombined}
-                title={`${tr.combinedVpnOption} · ${tr.combinedReadyCount} ${readyProfilesCount}`}>
-                <Layers size={16} aria-hidden="true" />
-                <span className="home-combined-count" aria-hidden="true">
-                  {readyProfilesCount}
-                </span>
-              </button>
-            )}
           </div>
         )}
 
@@ -504,39 +496,31 @@ export function VpnConnection({
                   options={homeNodeOptions}
                 />
               </div>
-              {typeof window.vpnApi?.probeCountriesFast === 'function' && nodes.length > 0 && (
+              {(onQuickDiagnostics || (typeof window.vpnApi?.probeCountriesFast === 'function' && nodes.length > 0)) && (
                 <button
                   type="button"
                   className="ds-btn ds-btn-ghost sm home-node-probe-btn"
                   disabled={busy || probingCountries}
                   aria-busy={probingCountries}
-                  title={locale === 'en' ? 'Probe all countries (ping + DPI via Rust)' : 'Проверить пинг и DPI всех стран (Rust)'}
+                  aria-label={locale === 'en' ? 'Quick diagnostics: ping, DPI and blocking' : 'Быстрая автодиагностика: пинг, DPI и блокировки'}
+                  title={locale === 'en' ? 'Quick diagnostics: ping, DPI and blocking' : 'Быстрая автодиагностика: пинг, DPI и блокировки'}
                   onClick={handleProbeCountries}
                 >
                   {probingCountries ? <RefreshCw size={14} className="spin" aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}
                 </button>
               )}
             </div>
-            {(countryProbeMeta || blacklistedCount > 0) && (
+            {blacklistedCount > 0 && (
               <div className="home-probe-meta">
-                {countryProbeMeta && (
-                  <span>
-                    {locale === 'en'
-                      ? `Checked in ${countryProbeMeta.elapsedMs} ms (${countryProbeMeta.engine === 'rust' ? 'Rust' : 'JS'})`
-                      : `Проверено за ${countryProbeMeta.elapsedMs} мс (${countryProbeMeta.engine === 'rust' ? 'Rust' : 'JS'})`}
-                  </span>
-                )}
-                {blacklistedCount > 0 && (
-                  <button
-                    type="button"
-                    className="ds-btn ds-btn-ghost sm home-blacklist-reset"
-                    onClick={handleClearBlacklist}
-                  >
-                    {locale === 'en'
-                      ? `16KB blacklist: ${blacklistedCount} (reset)`
-                      : `16 КБ бан-лист: ${blacklistedCount} (сбросить)`}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="ds-btn ds-btn-ghost sm home-blacklist-reset"
+                  onClick={handleClearBlacklist}
+                >
+                  {locale === 'en'
+                    ? `16KB blacklist: ${blacklistedCount} (reset)`
+                    : `16 КБ бан-лист: ${blacklistedCount} (сбросить)`}
+                </button>
               </div>
             )}
           </div>
@@ -742,27 +726,66 @@ export function VpnConnection({
               >
                 {!leakResult.ok ? (
                   <span>{locale === 'en' ? 'Leak check unavailable.' : 'Проверка утечек недоступна.'}</span>
-                ) : leakResult.webrtcLeak ? (
-                  <div>
-                    <strong>
-                      {locale === 'en' ? 'WebRTC IP leak detected: ' : 'Обнаружена утечка WebRTC: '}
-                    </strong>
-                    <code>{leakResult.webrtcIp}</code>
-                    {leakResult.stunRttMs != null ? ` (${leakResult.stunRttMs} ${tr.msUnit})` : ''}.{' '}
-                    {leakResult.connectionMode === 'proxy'
-                      ? locale === 'en'
-                        ? 'In Proxy mode browsers bypass proxy for UDP WebRTC. Switch to TUN mode or disable WebRTC in browser.'
-                        : 'В режиме Прокси браузеры шлют UDP WebRTC напрямую. Переключитесь в режим TUN или отключите WebRTC в браузере.'
-                      : locale === 'en'
-                        ? 'Check that TUN mode and Kill Switch are active.'
-                        : 'Проверьте, что режим TUN и Kill Switch активны.'}
-                    {leakResult.ipv6Exposed && (
-                      <div className="home-leak-detail">
-                        {locale === 'en'
-                          ? 'IPv6 route is also exposed directly.'
-                          : 'Также обнаружен прямой маршрут IPv6.'}
-                      </div>
-                    )}
+                ) : leakResult.webrtcLeak || leakResult.ipv6Exposed ? (
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    <div>
+                      {leakResult.webrtcLeak ? (
+                        <>
+                          <strong>
+                            {locale === 'en' ? 'WebRTC IP leak detected: ' : 'Обнаружена утечка WebRTC: '}
+                          </strong>
+                          <code>{leakResult.webrtcIp}</code>
+                          {leakResult.stunRttMs != null ? ` (${leakResult.stunRttMs} ${tr.msUnit})` : ''}.{' '}
+                          {leakResult.connectionMode === 'proxy'
+                            ? locale === 'en'
+                              ? 'In Proxy mode browsers bypass proxy for UDP WebRTC. Switch to TUN mode or disable WebRTC in browser.'
+                              : 'В режиме Прокси браузеры шлют UDP WebRTC напрямую. Переключитесь в режим TUN или отключите WebRTC в браузере.'
+                            : locale === 'en'
+                              ? 'Check that TUN mode and Kill Switch are active.'
+                              : 'Проверьте, что режим TUN и Kill Switch активны.'}
+                        </>
+                      ) : (
+                        <strong>
+                          {locale === 'en' ? 'Direct IPv6 route detected.' : 'Обнаружен прямой маршрут IPv6.'}
+                        </strong>
+                      )}
+                      {leakResult.webrtcLeak && leakResult.ipv6Exposed && (
+                        <div className="home-leak-detail">
+                          {locale === 'en'
+                            ? 'IPv6 route is also exposed directly.'
+                            : 'Также обнаружен прямой маршрут IPv6.'}
+                        </div>
+                      )}
+                    </div>
+                    <div className="row-wrap" style={{ gap: 6 }}>
+                      {leakResult.connectionMode === 'proxy' && onChangeMode ? (
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-primary sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setLeakResult(null);
+                            onChangeMode('tun');
+                          }}
+                        >
+                          <Wand2 size={13} aria-hidden="true" />
+                          {locale === 'en' ? 'Auto-fix (switch to TUN)' : 'Исправить автоматически (TUN)'}
+                        </button>
+                      ) : onProblemAction ? (
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-primary sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setDiagOpen(false);
+                            onProblemAction('security');
+                          }}
+                        >
+                          <Wand2 size={13} aria-hidden="true" />
+                          {locale === 'en' ? 'Open Kill Switch settings' : 'Открыть Kill Switch в Защите'}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 ) : (
                   <div>
@@ -770,12 +793,6 @@ export function VpnConnection({
                       {locale === 'en' ? 'No WebRTC leak detected' : 'Утечек WebRTC не обнаружено'}
                     </strong>
                     {leakResult.stunRttMs != null ? ` (Rust STUN · ${leakResult.stunRttMs} ${tr.msUnit})` : ''}
-                    {leakResult.ipv6Exposed && (
-                      <span>
-                        {' · '}
-                        {locale === 'en' ? 'Direct IPv6 route present' : 'Есть прямой маршрут IPv6'}
-                      </span>
-                    )}
                   </div>
                 )}
               </div>
@@ -815,6 +832,7 @@ export function VpnConnection({
               {onOpenAdvancedDiagnostics && (
                 <button type="button" className="ds-btn ds-btn-ghost sm" onClick={onOpenAdvancedDiagnostics}>
                   {tr.diagAdvancedBtn}
+                  <ArrowUpRight size={14} aria-hidden="true" />
                 </button>
               )}
             </div>

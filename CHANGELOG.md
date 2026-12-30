@@ -4,16 +4,21 @@ Dates below are publication dates (UTC) from GitHub Releases. Each numbered rele
 
 ## [1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1) — 2026-12-30
 
-- **Navigation & profiles polish:**
+- **Cleaner home screen, navigation & profiles:**
+  - Moved **Combined VPN** directly into the Profile selector dropdown (removing the separate layers button) and displayed it in the hero card kicker when active.
+  - Unified the routing lightning-bolt button (`⚡`) with Quick Diagnostics (ping, DPI, subscription & blocking check) and removed the redundant bottom banner.
   - Replaced the 4th bottom navigation tab ("More") with direct **Settings** (`settings-0-1` MIT icon via 21st.dev) while keeping the bottom navigation bar visible in Settings.
   - Moved **"Delete VPN from cloud"** into a compact red button at the bottom of the **Profiles** card opening a confirmation modal.
-  - Refined the **Telegram proxy** card height and button sizing in the Devices tab.
-- **UI, dropdown & animation fixes:**
+  - Placed subscription client link & reissue actions beside the QR code in Devices and refined the **Telegram proxy** card proportions.
+- **UI, scrollbar, dropdown & animation fixes:**
+  - Eliminated horizontal layout shift across all screens via `scrollbar-gutter: stable`.
   - Fixed power button turning dark gray on hover / active states (`VpnPowerButton.css` specificity over `base.css` `button:hover:enabled`).
   - Fixed country selector dropdown (`DsSelect`) overflow and clipping in Settings with viewport collision padding and smooth internal scrolling.
-  - Simplified tab and settings-section transitions to a clean opacity fade (removed vertical upward jump and double-tap color flash on Proxy/TUN and bottom nav) and added subtle tactile button elevation shadows.
-- **Silent DPI auto-tune cleanup:**
-  - If VPN was disconnected before running DPI auto-tune (`myvpn:autoTuneDpi`), VPN Builder now automatically stops the test VPN session immediately after saving the winning DPI mode.
+  - Fixed excess spacing and single-row footer buttons in the "Details" modal, Telegram status pill wrapping in App settings, and stale diagnostics modal reopening on tab return.
+  - Simplified tab transitions and settings sidebar press animation (removed overlapping `layoutId` slider and vertical jump).
+- **Isolated DPI auto-tune & WebRTC/IPv6 one-click auto-fix:**
+  - Reworked `myvpn:autoTuneDpi` to test 4 proven DPI modes via an isolated local `sing-box` instance with a 10s per-mode timeout — never touching the OS system proxy, TUN, or Kill Switch while testing, and dropping the Windows-hanging `tlsFragment: 'fragment'` candidate.
+  - Added one-click **"Auto-fix (switch to TUN)"** (or Kill Switch shortcut when already in TUN) directly inside the WebRTC / IPv6 leak alert.
 
 ## [1.5.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.0) — 2026-12-30
 

@@ -1,6 +1,6 @@
 import type { DpiAutoTuneAttempt, TlsFragmentMode, UtlsFingerprint } from '../../shared/types';
 import { diagnoseConnectionPath } from '../gcoreTest';
-import { inspectConnections } from '../netTests';
+import { inspectConnections, verifyTunnelTransfer } from '../netTests';
 import { buildPersonalSingboxConfig, previewRoute, redactSingboxConfigForPreview } from '../singbox';
 import { getActiveProfileId, loadState, updateState } from '../store';
 import type { MainContext, TypedIpcHandle } from '../services/context';
@@ -117,84 +117,115 @@ export function registerVpnIpc(handle: TypedIpcHandle, ctx: MainContext): void {
       strictTls13: boolean;
     }> = [
       { label: 'Record + Chrome + TLS 1.3', tlsFragment: 'record', utlsFingerprint: 'chrome', strictTls13: true },
-      { label: 'Fragment + Firefox + TLS 1.3', tlsFragment: 'fragment', utlsFingerprint: 'firefox', strictTls13: true },
-      { label: 'Record + Safari + TLS 1.2/1.3', tlsFragment: 'record', utlsFingerprint: 'safari', strictTls13: false },
       { label: 'Off + Chrome + TLS 1.3', tlsFragment: 'off', utlsFingerprint: 'chrome', strictTls13: true },
+      { label: 'Record + Firefox + TLS 1.2/1.3', tlsFragment: 'record', utlsFingerprint: 'firefox', strictTls13: false },
+      { label: 'Off + Safari + TLS 1.2/1.3', tlsFragment: 'off', utlsFingerprint: 'safari', strictTls13: false },
     ];
 
     const wasRunning = Boolean(ctx.singbox.personal.isRunning || ctx.sysProxy.enabled || ctx.tunActive);
     const attempts: DpiAutoTuneAttempt[] = [];
-    ctx.emitLog('myvpn', 'Автоподбор DPI: начинаем проверку 4 режимов (с тестом 1 МБ)…', 'info');
+    ctx.emitLog('myvpn', 'Автоподбор DPI: изолированная проверка 4 режимов (без изменения системного прокси)…', 'info');
 
-    for (const candidate of candidates) {
-      if (ctx.cleanupPromise || ctx.cleanupDone) break;
-      ctx.emitLog('myvpn', `Автоподбор DPI: пробуем ${candidate.label}…`, 'info');
-      await updateState({
+    if (wasRunning) {
+      await ctx.stopMyVpnInternal().catch(() => {});
+    }
+
+    let winner: {
+      candidate: (typeof candidates)[number];
+      latencyMs?: number;
+    } | null = null;
+
+    try {
+      for (const candidate of candidates) {
+        if (ctx.cleanupPromise || ctx.cleanupDone) break;
+        ctx.emitLog('myvpn', `Автоподбор DPI: пробуем ${candidate.label}…`, 'info');
+        const testState = {
+          ...initial,
+          tlsFragment: candidate.tlsFragment,
+          utlsFingerprint: candidate.utlsFingerprint,
+          strictTls13: candidate.strictTls13,
+          connectionMode: 'proxy' as const,
+          killSwitch: false,
+        };
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 10_000);
+        try {
+          await ctx.singbox.stopPersonal().catch(() => {});
+          const port = await ctx.singbox.startPersonal(testState);
+          const check = await verifyTunnelTransfer(port, ac.signal);
+          if (check.ok) {
+            attempts.push({
+              ...candidate,
+              ok: true,
+              latencyMs: check.latencyMs,
+            });
+            winner = { candidate, latencyMs: check.latencyMs };
+            break;
+          }
+          attempts.push({
+            ...candidate,
+            ok: false,
+            latencyMs: check.latencyMs,
+            error: check.error || 'Проверка передачи 1 МБ не прошла.',
+          });
+        } catch (err) {
+          attempts.push({
+            ...candidate,
+            ok: false,
+            error: ac.signal.aborted
+              ? 'Таймаут проверки (10 с).'
+              : err instanceof Error
+                ? err.message
+                : String(err),
+          });
+        } finally {
+          clearTimeout(timer);
+          await ctx.singbox.stopPersonal().catch(() => {});
+        }
+      }
+    } finally {
+      await ctx.singbox.stopPersonal().catch(() => {});
+    }
+
+    if (winner) {
+      const { candidate, latencyMs } = winner;
+      const finalState = await updateState({
         tlsFragment: candidate.tlsFragment,
         utlsFingerprint: candidate.utlsFingerprint,
         strictTls13: candidate.strictTls13,
       });
-      await ctx.stopMyVpnInternal().catch(() => {});
-      const started = await ctx.startMyVpnInternal();
-      if (!started.ok) {
-        attempts.push({
-          ...candidate,
-          ok: false,
-          error: started.error || 'Не удалось запустить VPN.',
-        });
-        continue;
+      if (wasRunning) {
+        await ctx.startMyVpnInternal().catch(() => {});
       }
-      const check = await ctx.verifyTransfer(false);
-      if (check.ok) {
-        const finalState = await loadState();
-        if (!wasRunning) {
-          await ctx.stopMyVpnInternal().catch(() => {});
-        }
-        ctx.emitLog(
-          'myvpn',
-          `Автоподбор DPI: найден рабочий режим — ${candidate.label} (${check.latencyMs ?? 0} мс).`,
-          'info'
-        );
-        attempts.push({
-          ...candidate,
-          ok: true,
-          latencyMs: check.latencyMs,
-        });
-        return {
-          ok: true,
-          applied: {
-            tlsFragment: candidate.tlsFragment,
-            utlsFingerprint: candidate.utlsFingerprint,
-            strictTls13: candidate.strictTls13,
-          },
-          latencyMs: check.latencyMs,
-          testedCount: attempts.length,
-          attempts,
-          state: finalState,
-          status: ctx.getProxyStatus(),
-        };
-      }
-      attempts.push({
-        ...candidate,
-        ok: false,
-        latencyMs: check.latencyMs,
-        error: check.error || 'Проверка передачи 1 МБ не прошла.',
-      });
+      ctx.emitLog(
+        'myvpn',
+        `Автоподбор DPI: найден рабочий режим — ${candidate.label} (${latencyMs ?? 0} мс).`,
+        'info'
+      );
+      return {
+        ok: true,
+        applied: {
+          tlsFragment: candidate.tlsFragment,
+          utlsFingerprint: candidate.utlsFingerprint,
+          strictTls13: candidate.strictTls13,
+        },
+        latencyMs,
+        testedCount: attempts.length,
+        attempts,
+        state: finalState,
+        status: ctx.getProxyStatus(),
+      };
     }
 
-    // Restore original settings if none passed
-    const restored = await updateState({
-      tlsFragment: initial.tlsFragment ?? 'record',
-      utlsFingerprint: initial.utlsFingerprint ?? 'chrome',
-      strictTls13: initial.strictTls13 ?? true,
-    });
-    await ctx.stopMyVpnInternal().catch(() => {});
-    ctx.emitLog('myvpn', 'Автоподбор DPI: ни один из 4 режимов не прошёл тест 1 МБ, настройки восстановлены.', 'warn');
+    if (wasRunning) {
+      await ctx.startMyVpnInternal().catch(() => {});
+    }
+    ctx.emitLog('myvpn', 'Автоподбор DPI: ни один из 4 режимов не прошёл тест 1 МБ, настройки сохранены без изменений.', 'warn');
     return {
       ok: false,
       testedCount: attempts.length,
       attempts,
-      state: restored,
+      state: await loadState(),
       status: ctx.getProxyStatus(),
       error: 'Ни один из режимов не прошёл проверку 1 МБ. Попробуйте сменить Clean IP или проверить Gcore.',
     };

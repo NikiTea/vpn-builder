@@ -313,7 +313,7 @@ async function checkRenderer() {
   checkOverflow('home initial');
   const content = document.querySelector('.window-content');
   if (content.scrollHeight > content.clientHeight) throw new Error('Home scrolls while disconnected');
-  document.querySelector('.home-quick-check button').click();
+  document.querySelector('.home-node-probe-btn').click();
   await waitFor(() => document.querySelector('.utility-dialog[open] .check-results'), 'quick diagnostics');
   if (document.querySelector('.check-results').textContent.includes('undefined')) throw new Error('Missing node label');
   document.querySelector('.utility-dialog header button').click();
@@ -460,19 +460,15 @@ async function checkRenderer() {
 
   // 5. Combined VPN selector (no auto-publish, error + retry publish -> Hiddify & QR)
   await click('Главная');
-  await waitFor(() => document.querySelector('.home-combined-count')?.textContent === '1', 'count only ready profiles');
   const profileCombo = document.querySelector('.home-profile-select-wrap [role="combobox"]');
   if (!profileCombo.textContent.includes('Очень длинное')) throw new Error('Empty current profile');
-  const combined = document.querySelector('.home-combined-btn');
-  if (combined.getAttribute('aria-pressed') !== 'false') throw new Error('Combined unexpectedly selected');
-  combined.click();
-  await waitFor(() => combined.getAttribute('aria-pressed') === 'true' && hasText('Сейчас работает личный VPN'), 'combined selected');
-  if (!profileCombo.textContent.includes('Общий VPN')) throw new Error('Missing combined target');
+  profileCombo.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  await waitFor(() => document.querySelector('[role="listbox"]'), 'profile listbox');
+  const combinedOpt = [...document.querySelectorAll('[role="option"]')].find(o => o.textContent.includes('Общий VPN'));
+  if (!combinedOpt || !combinedOpt.textContent.includes('(1)')) throw new Error('Missing combined option with ready count');
+  combinedOpt.click();
+  await waitFor(() => profileCombo.textContent.includes('Общий VPN') && hasText('Сейчас работает личный VPN'), 'combined selected');
   checkOverflow('combined selected');
-  combined.click();
-  await waitFor(() => combined.getAttribute('aria-pressed') === 'false', 'personal selected');
-  combined.click();
-  await waitFor(() => combined.getAttribute('aria-pressed') === 'true', 'combined selected again');
   await click('Устройства');
   await waitFor(() => hasText('Общая подписка'), 'combined view');
   if (document.querySelector('.guest-access')) throw new Error('Guest scope leaked into combined view');

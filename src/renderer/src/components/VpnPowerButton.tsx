@@ -13,6 +13,7 @@ export interface VpnPowerButtonProps {
   statusTitle: string;
   buttonText: string;
   connected: boolean;
+  kickerLabel?: string;
   rates: React.ReactNode;
   location: React.ReactNode;
   children: React.ReactNode;
@@ -36,6 +37,7 @@ export function VpnPowerButton({
   statusTitle,
   buttonText,
   connected,
+  kickerLabel,
   rates,
   location,
   children,
@@ -66,7 +68,7 @@ export function VpnPowerButton({
       <div className="vpn-orb-caption">
         <div className="connection-kicker">
           {location}
-          <span className="connection-default">{locale === 'en' ? 'VPN connection' : 'VPN-соединение'}</span>
+          <span className="connection-default">{kickerLabel || (locale === 'en' ? 'VPN connection' : 'VPN-соединение')}</span>
         </div>
         <span className="connection-state" role="status">{statusTitle}</span>
         <div className="connection-readings">{children}</div>

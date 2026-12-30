@@ -1,6 +1,6 @@
 import { UtilityDialog } from './UtilityDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, AlertTriangle, XCircle, RefreshCw, Sparkles, Activity, ArrowUpRight, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, XCircle, RefreshCw, Sparkles, Activity, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BuilderState, CfAccountHealthResult } from '../../../shared/types';
 import { evaluateProfileAutoDiag, type AutoDiagSummary } from '../lib/autoDiag';
@@ -13,6 +13,7 @@ interface ProfileAutoDiagCardProps {
   busy: boolean;
   vpnRunning: boolean;
   autoRunToken: number;
+  manualRunToken?: number;
   onSelectNode: (tag: string) => void;
 }
 
@@ -23,6 +24,7 @@ export function ProfileAutoDiagCard({
   busy,
   vpnRunning,
   autoRunToken,
+  manualRunToken = 0,
   onSelectNode,
 }: ProfileAutoDiagCardProps) {
   const { locale } = useI18n();
@@ -34,7 +36,8 @@ export function ProfileAutoDiagCard({
   const [accountHealth, setAccountHealth] = useState<CfAccountHealthResult | null>(null);
   const [summary, setSummary] = useState<AutoDiagSummary | null>(null);
   const runIdRef = useRef(0);
-  const lastAutoTokenRef = useRef(0);
+  const lastAutoTokenRef = useRef(autoRunToken);
+  const lastManualTokenRef = useRef(manualRunToken);
 
   const gcoreDomain = state?.gcoreDomain?.trim() || '';
   const securePath = state?.securePath?.trim() || '';
@@ -95,7 +98,12 @@ export function ProfileAutoDiagCard({
     setAccountHealth(null);
   }, [profileId, gcoreDomain]);
 
-  // Auto-run once right after completing setup of a new profile (wizard step 1..3 -> step 4)
+  useEffect(() => {
+    if (manualRunToken <= 0 || manualRunToken === lastManualTokenRef.current) return;
+    if (!ready || !gcoreDomain || !securePath || nodes.length === 0) return;
+    lastManualTokenRef.current = manualRunToken;
+    void runCheck();
+  }, [manualRunToken, ready, gcoreDomain, securePath, nodes.length, runCheck]);
   useEffect(() => {
     if (autoRunToken <= 0 || autoRunToken === lastAutoTokenRef.current) return;
     if (!ready || !gcoreDomain || !securePath || nodes.length === 0) return;
@@ -127,26 +135,10 @@ export function ProfileAutoDiagCard({
     }
   };
 
-  if (!ready || !gcoreDomain || !securePath) return null;
+  if (!ready || !gcoreDomain || !securePath || !visible) return null;
 
   return (
-    <>
-      <div className="row-wrap home-quick-check">
-        <button
-          type="button"
-          className="ds-btn ds-btn-ghost sm"
-          disabled={busy || running || !nodes.length} aria-haspopup="dialog"
-          onClick={() => void runCheck()}
-        >
-          <span className="check-symbol"><Activity size={18} aria-hidden="true" /></span>
-          <span>
-            {en ? 'Quick diagnostics' : 'Быстрая автодиагностика'}
-            <small>{en ? 'Ping, DPI and blocking' : 'Пинг, DPI и блокировки'}</small>
-          </span>
-          <ArrowUpRight className="tw:ml-auto" size={16} aria-hidden="true" />
-        </button>
-      </div>
-      {visible && <UtilityDialog label={en ? 'Quick diagnostics' : 'Быстрая автодиагностика'} onDismiss={() => setVisible(false)}>
+      <UtilityDialog label={en ? 'Quick diagnostics' : 'Быстрая автодиагностика'} onDismiss={() => setVisible(false)}>
     <section
       className="ds-card profile-check"
       aria-labelledby="profile-autodiag-title"
@@ -261,7 +253,6 @@ export function ProfileAutoDiagCard({
         </div>
       )}
     </section>
-      </UtilityDialog>}
-    </>
+      </UtilityDialog>
   );
 }

@@ -39,6 +39,7 @@ export default function App() {
   const prevStepRef = useRef(core.step);
   const initializedRef = useRef(false);
   const [autoDiagToken, setAutoDiagToken] = useState(0);
+  const [manualDiagToken, setManualDiagToken] = useState(0);
   useEffect(() => {
     if (!core.state) return;
     if (!initializedRef.current) {
@@ -74,8 +75,14 @@ export default function App() {
             label: p.id === core.activeProfileId ? core.activeProfileLabel || p.label : p.label,
           }))
         : [{ value: core.activeProfileId, label: core.activeProfileLabel || 'VPN 1' }];
-    return base;
-  }, [core.profiles, core.activeProfileId, core.activeProfileLabel]);
+    return [
+      ...base,
+      {
+        value: COMBINED_TARGET_ID,
+        label: readyProfilesCount > 0 ? `${tr.combinedVpnOption} (${readyProfilesCount})` : tr.combinedVpnOption,
+      },
+    ];
+  }, [core.profiles, core.activeProfileId, core.activeProfileLabel, readyProfilesCount, tr.combinedVpnOption]);
 
   const handleSelectTarget = (value: string) => {
     if (value === COMBINED_TARGET_ID) {
@@ -442,7 +449,6 @@ export default function App() {
                             profileOptions={profileSelectorOptions}
                             selectedTarget={core.selectedTarget}
                             isCombined={isCombinedSelected}
-                            onToggleCombined={() => handleSelectTarget(isCombinedSelected ? core.activeProfileId : COMBINED_TARGET_ID)}
                             readyProfilesCount={readyProfilesCount}
                             onSelectTarget={handleSelectTarget}
                             onChangeMode={(mode) => void dash.handleSecuritySetting({ connectionMode: mode, connectionModeConfirmed: true }, true)}
@@ -459,6 +465,7 @@ export default function App() {
                             onRetryRules={() => void dash.retryRules()}
                             onExportDiagnostics={() => void dash.handleExportDiagnostics()}
                             onOpenAdvancedDiagnostics={() => core.openSettings('diagnostics')}
+                            onQuickDiagnostics={!isCombinedSelected ? () => setManualDiagToken((n) => n + 1) : undefined}
                             onToggle={() => void dash.handlePowerClick()}
                             logs={core.logs}
                             connectionProblem={dash.connectionProblem}
@@ -484,6 +491,7 @@ export default function App() {
                               busy={core.busy}
                               vpnRunning={Boolean(core.status?.myVpnRunning)}
                               autoRunToken={autoDiagToken}
+                              manualRunToken={manualDiagToken}
                               onSelectNode={(tag) => void dash.handleSelectNode(tag)}
                             />
                           )}
