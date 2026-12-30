@@ -250,7 +250,7 @@ export async function deleteInactiveProfile(id: string): Promise<boolean> {
     const dir = getUserDataDir(id);
     // The original profile shares its directory with Electron and all other profiles.
     const sources = id === LEGACY_PROFILE
-      ? ['state.json', 'cf-auth', 'clean-browser-profile'].map(name => path.join(root, name))
+      ? ['state.json', 'cf-auth', 'clean-browser-profile', 'created-resources.json'].map(name => path.join(root, name))
       : [dir];
     if (id !== LEGACY_PROFILE && fs.lstatSync(path.dirname(dir)).isSymbolicLink()) {
       throw new Error('Недопустимый каталог профилей.');
@@ -300,7 +300,7 @@ export function createInitialState(): BuilderState {
     tgProxyLan: false,
     tgProxyUser: `tg${randomChars('abcdefghijklmnopqrstuvwxyz0123456789', 6)}`,
     tgProxyPass: randomChars('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', 14),
-    dnsUpstream: 'cloudflare',
+    dnsUpstream: 'quad9',
     strictTls13: true,
     utlsFingerprint: 'chrome',
     tlsFragment: 'off',
@@ -484,7 +484,7 @@ export function normalizeDirectDomains(raw: unknown): string[] {
 }
 
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, key);
+  return  Object.hasOwn(obj, key);
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -900,4 +900,38 @@ export async function restoreStateBackup(file: string): Promise<BuilderState> {
     await saveStateUnlocked(restored, id);
     return restored;
   });
+}
+
+// Local creation receipts are never imported from portable backups or renderer state.
+export interface OwnedResources {
+  pages?: { account: string; project: string; id: string };
+  kv?: { account: string; id: string; title: string; detached?: boolean };
+  cdn?: { id: number; group: number; cname: string; origin: string };
+}
+export function createdResources(): OwnedResources {
+  const file = path.join(getUserDataDir(), 'created-resources.json');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+}
+export function recordResources(patch: Partial<OwnedResources>) {
+  const file = path.join(getUserDataDir(), 'created-resources.json');
+  const temp = makeUniqueTmpPath(file);
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ ...createdResources(), ...patch }), { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally { safeRemoveFile(temp); }
+}
+
+export async function assertExclusiveResources(state: BuilderState) {
+  const index = readProfileIndex();
+  for (const id of index.ids) {
+    if (id === index.activeId || !fs.existsSync(getStatePath(id))) continue;
+    const other = (await decodeState(readDiskState(getStatePath(id)))).data as Partial<BuilderState>;
+    if (!other || typeof other !== 'object' ||
+        (state.kvNamespaceId && other.kvNamespaceId === state.kvNamespaceId) ||
+        (state.mainDomain && other.mainDomain === state.mainDomain) ||
+        (other.projectName && other.projectName === state.projectName) ||
+        (state.gcoreDomain && [other.gcoreDomain, other.pendingGcoreDomain].includes(state.gcoreDomain))) {
+      throw new Error('Shared or unreadable profile');
+    }
+  }
 }

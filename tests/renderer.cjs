@@ -21,10 +21,11 @@ function setup() {
       ['185.48.136.150', '🇵🇱 Польша 2 (Варшава)'],
       ['192.0.2.3', 'Custom Node'],
     ],
+    projectName: 'demo-test',
     mainDomain: 'pages.example.org',
     gcoreDomain: 'cdn.example.org',
     securePath: 'test',
-    guestWorkerVersion: '1',
+    guestWorkerVersion: '2',
     connectionMode: 'proxy',
     connectionModeConfirmed: false,
     showTelegramOnHome: false,
@@ -59,6 +60,21 @@ function setup() {
     onPromptConnectionMode: callback => { notifyPromptMode = callback; return () => {}; },
     onProxyStatus: callback => { notifyProxyStatus = callback; return () => {}; },
     downloadUpdate: () => new Promise(resolve => { window.finishDownload = resolve; }),
+    autoTuneDpi: async () => ({
+      ok: true,
+      applied: { tlsFragment: 'record', utlsFingerprint: 'chrome', strictTls13: true },
+      latencyMs: 95,
+      testedCount: 1,
+      attempts: [{ label: 'Record + Chrome + TLS 1.3', tlsFragment: 'record', utlsFingerprint: 'chrome', strictTls13: true, ok: true, latencyMs: 95 }],
+      state,
+      status,
+    }),
+    checkCfAccountHealth: async () => ({
+      ok: true,
+      status: 'ok',
+      testWorkerOk: true,
+      detail: 'Аккаунт Cloudflare активен.',
+    }),
     init: async () => ({
       status,
       oauthLoggedIn: true,
@@ -87,6 +103,10 @@ function setup() {
       callback({ downBps: 1048576, upBps: 2048, totalDown: 0, totalUp: 0 });
       return () => {};
     },
+    cleanupProfile: async (id, name) => {
+      if (name || id !== 'default') throw new Error('Unexpected delete');
+      return { ok: true, items: ['Pages · demo-test'], skipped: ['Gcore'], needsToken: false };
+    },
     manageGuests: async (id, action) => {
       if (id !== 'default') throw new Error('Wrong profile');
       if (action.type === 'list') return { ok: true, keys: [] };
@@ -103,6 +123,8 @@ function setup() {
         };
         return { ok: true, created, keys: [created] };
       }
+      if (action.type === 'pause') return { ok: true, keys: [{ id: action.id, name: 'Телефон', paused: action.paused,
+        expiresAt: Number.MAX_SAFE_INTEGER, activity: false, metered: true, used: 100, limit: 1048576 }] };
       if (action.type === 'revoke' && action.id === 'a'.repeat(32)) return { ok: true, keys: [] };
       throw new Error('Unexpected guest request');
     },
@@ -360,6 +382,11 @@ async function checkRenderer() {
   checkOverflow('personal devices');
   await click('Показать QR');
   await waitFor(() => document.querySelector('img[alt="QR-код подписки VPN"]'), 'personal QR visible');
+  await waitFor(() => button('Happ') && button('v2rayNG'), 'mobile client presets in QR panel');
+  await click('Happ');
+  await waitFor(() => button('Ссылка для Happ'), 'Happ deeplink copy button');
+  await click('Проверить без VPN');
+  await waitFor(() => hasText('Открывается напрямую без VPN'), 'direct subscription reachability result');
   await click('Скрыть QR');
   await waitFor(() => Boolean(button('Показать QR')) && button('Показать QR').getAttribute('aria-expanded') === 'false', 'personal QR toggled closed');
 
@@ -369,7 +396,7 @@ async function checkRenderer() {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(nameInput, 'Телефон');
   nameInput.dispatchEvent(new Event('input', { bubbles: true }));
   document.querySelector('.guest-form input[type=checkbox]').click();
-  await click('Создать гостевой ключ');
+  await click('Создать ключ');
   await waitFor(() => document.querySelector('.cf-reconnect[open]') &&
     document.activeElement?.textContent === 'Переподключить Cloudflare', 'reconnect focused');
   checkOverflow('reconnect dialog');
@@ -379,14 +406,27 @@ async function checkRenderer() {
   window.finishReconnect();
   await waitFor(() => hasText('Узел Cloudflare AMS') && button('Копировать гостевую ссылку'), 'guest created');
   await click('Копировать гостевую ссылку');
-  await waitFor(() => window.lastCopy === 'https://cdn.example.org/guest/' + 'a'.repeat(32) + '/sub', 'guest copied without owner key');
+  await waitFor(() => window.lastCopy === 'https://cdn.example.org/guest/' + 'a'.repeat(32) + '/sub#' + encodeURIComponent('Телефон'), 'guest copied without owner key');
   await click('QR-код гостя');
   await waitFor(() => document.querySelector('img[alt="QR-код гостя"]'), 'guest QR');
   checkOverflow('guest details');
+  await click('Приостановить');
+  await waitFor(() => hasText('На паузе') && button('Возобновить'), 'device pause');
+  await click('Возобновить');
+  await waitFor(() => hasText('До отзыва') && document.querySelector('.guest-key progress'), 'metered device');
+  checkOverflow('metered device');
   await click('Отозвать доступ');
   await waitFor(() => document.querySelector('.confirm-modal[open]'), 'revoke guest confirm');
   await click('Отозвать доступ', document.querySelector('.confirm-modal[open]'));
   await waitFor(() => !document.querySelector('.guest-key') && hasText('Ключ удалён.'), 'guest revoked');
+
+  await click('Ещё');
+  await waitFor(() => document.querySelector('.remove-vpn summary'), 'personal cleanup');
+  document.querySelector('.remove-vpn summary').click();
+  await click('Показать план удаления');
+  await waitFor(() => hasText('Pages · demo-test'), 'preview only');
+  if (!button('Проверить и подтвердить удаление…').disabled) throw Error('Deletion unlocked without confirmation');
+  checkOverflow('delete preview');
 
   // 5. Combined VPN selector (no auto-publish, error + retry publish -> Hiddify & QR)
   await click('Главная');
@@ -539,7 +579,7 @@ buildSync({
   outfile: path.join(dir, 'ui.js'),
   bundle: true,
   jsx: 'automatic',
-  loader: { '.jpg': 'empty', '.png': 'empty' },
+  loader: { '.jpg': 'empty', '.png': 'empty', '.webp': 'empty' },
   define: { 'process.env.NODE_ENV': '"production"' },
 });
 const file = path.join(dir, 'test.html');

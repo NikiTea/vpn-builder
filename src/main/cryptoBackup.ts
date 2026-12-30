@@ -71,7 +71,7 @@ function validateKdfParams(raw: unknown): PortableBackupKdfParams {
     throw new Error('Некорректные параметры шифрования в резервной копии.');
   }
   const params = raw as Record<string, unknown>;
-  const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(params, k);
+  const hasOwn = (k: string) => Object.hasOwn(params, k);
   const N = hasOwn('N') ? params.N : undefined;
   const r = hasOwn('r') ? params.r : undefined;
   const p = hasOwn('p') ? params.p : undefined;
@@ -101,7 +101,7 @@ function validateKdfParams(raw: unknown): PortableBackupKdfParams {
 }
 
 function hasOwnProp(obj: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, key);
+  return  Object.hasOwn(obj, key);
 }
 
 function isValidBuilderState(value: unknown): value is BuilderState {

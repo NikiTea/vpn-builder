@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
 import type { AppLogEvent } from '../../shared/types';
 import { MOTION_DISCLOSURE } from './lib/motionTokens';
 import { explainError, stripAnsi } from './lib/errorHints';
+import { useI18n } from './lib/i18nContext';
 
 export type LogEntry = AppLogEvent & { id?: number };
 
@@ -15,9 +16,12 @@ interface ConsoleDrawerProps {
 
 export const ConsoleDrawer = React.memo(function ConsoleDrawer({
   logs,
-  title = 'Лог работы',
+  title,
   defaultOpen = false,
 }: ConsoleDrawerProps) {
+  const { locale } = useI18n();
+  const resolvedTitle = title ?? (locale === 'en' ? 'Activity log' : 'Лог работы');
+  const emptyLogsText = locale === 'en' ? 'Operation logs will appear here...' : 'Логи операций появятся здесь...';
   const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
     if (defaultOpen) setOpen(true);
@@ -40,7 +44,7 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({
   };
 
   return (
-    <section className="console-drawer" aria-label={title}>
+    <section className="console-drawer" aria-label={resolvedTitle}>
       <button
         type="button"
         className="console-drawer-toggle"
@@ -49,7 +53,7 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({
       >
         <span className="console-drawer-left">
           <Terminal size={15} className="console-drawer-icon" />
-          <span className="console-drawer-title">{title}</span>
+          <span className="console-drawer-title">{resolvedTitle}</span>
           <span className={`console-pill ${errorCount > 0 ? 'console-pill-err' : ''}`}>
             {logs.length}
           </span>
@@ -76,7 +80,7 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({
           >
             <div ref={bodyRef} className="console-drawer-body ds-mono" onScroll={handleScroll}>
               {logs.length === 0 ? (
-                <div className="muted">Логи операций появятся здесь...</div>
+                <div className="muted">{emptyLogsText}</div>
               ) : (
                 logs.map((l, idx) => {
                   const cleanMsg = stripAnsi(l.message);

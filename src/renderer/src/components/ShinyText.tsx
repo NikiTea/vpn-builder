@@ -53,7 +53,7 @@ interface ResolvedSettings {
 const EASINGS: Record<ShinyTextEasing, (t: number) => number> = {
   linear: (t) => t,
   smooth: (t) => 0.5 - Math.cos(Math.PI * t) / 2,
-  snappy: (t) => (t < 0.5 ? 16 * Math.pow(t, 5) : 1 - Math.pow(-2 * t + 2, 5) / 2),
+  snappy: (t) => (t < 0.5 ? 16 * t ** 5 : 1 - (-2 * t + 2) ** 5 / 2),
 };
 
 const TRIGGERS: readonly ShinyTextTrigger[] = ['loop', 'hover', 'view'];
@@ -85,7 +85,7 @@ const parseColor = (value: string): RGBA | null => {
 
 const blend = (from: RGBA, to: RGBA, amount: number): string => {
   const channel = (a: number, b: number) =>
-    Math.round(Math.pow(Math.pow(a / 255, 2.2) * (1 - amount) + Math.pow(b / 255, 2.2) * amount, 1 / 2.2) * 255);
+    Math.round(((a / 255) ** 2.2 * (1 - amount) + (b / 255) ** 2.2 * amount) ** (1 / 2.2) * 255);
   const alpha = from[3] * (1 - amount) + to[3] * amount;
   if (alpha <= 0) return 'rgba(0, 0, 0, 0)';
   const weigh = (a: number, b: number) => (a * from[3] * (1 - amount) + b * to[3] * amount) / alpha;

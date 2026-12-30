@@ -21,6 +21,10 @@ function fixture(t, options = {}) {
   const fetch = async (url, request) => {
     assert.equal(request.headers.Authorization, 'Bearer control-secret');
     assert.equal(request.redirect, 'error');
+    if (request.method === 'DELETE') {
+      assert.equal(url, 'http://127.0.0.1:18090/connections');
+      return { ok: true };
+    }
     if (request.method === 'PUT') {
       assert.equal(url, 'http://127.0.0.1:18090/proxies/proxy');
       const { name } = JSON.parse(request.body);

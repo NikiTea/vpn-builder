@@ -1,6 +1,6 @@
 import { autoSetupGcoreCdn } from '../gcoreApi';
 import { probeGcoreNodes, testDirectSubscription } from '../gcoreTest';
-import { loadState, updateState } from '../store';
+import { loadState, recordResources, updateState } from '../store';
 import type { MainContext, TypedIpcHandle } from '../services/context';
 
 export function registerGcoreIpc(handle: TypedIpcHandle, ctx: MainContext): void {
@@ -60,6 +60,9 @@ export function registerGcoreIpc(handle: TypedIpcHandle, ctx: MainContext): void
         ctx.emitLog('app', msg, lvl)
       );
       if (result.ok && result.gcoreDomain) {
+        if (result.created && result.resourceId && result.originGroupId) {
+          recordResources({ cdn: { id: result.resourceId, group: result.originGroupId, cname: result.gcoreDomain, origin: state.mainDomain } });
+        }
         const updated = await updateState({ pendingGcoreDomain: result.gcoreDomain });
         ctx.syncLogSecrets(updated);
       }

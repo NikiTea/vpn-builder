@@ -4,6 +4,7 @@ import type {
   AppsSplitMode,
   BpbUpgradeResult,
   BuilderState,
+  CfAccountHealthResult,
   CleanIpScanResult,
   CloudflareAccountInfo,
   CombinedSubResult,
@@ -11,6 +12,7 @@ import type {
   DiagnosticBundleResult,
   DiagnosticStep,
   DnsUpstream,
+  DpiAutoTuneResult,
   GcoreNodeTestResult,
   LeakTestReport,
   NodeDelayInfo,
@@ -96,6 +98,17 @@ export interface IpcChannels {
   'browser:openExternal': { args: [url: string]; result: { ok: boolean; error?: string } };
   'browser:clearCookies': { args: []; result: { ok: boolean; error?: string } };
 
+  'profiles:cleanup': {
+    args: [id: string, confirmation?: string, gcoreToken?: string];
+    result: {
+      ok: boolean;
+      items: string[];
+      skipped: string[];
+      needsToken: boolean;
+      error?: string;
+      completed?: boolean;
+    };
+  };
   'guests:manage': { args: [profileId: string, action: GuestAction]; result: GuestResult };
   'subscription:reissue': {
     args: [target: 'personal' | 'combined', profileId: string];
@@ -119,6 +132,7 @@ export interface IpcChannels {
     args: [accountId: string];
     result: { ok: boolean; accountId?: string; accountName?: string; error?: string };
   };
+  'cf:checkAccountHealth': { args: []; result: CfAccountHealthResult };
 
   'state:update': { args: [patch: Partial<BuilderState>]; result: BuilderState };
   'state:restore': { args: []; result: { ok: boolean; canceled?: boolean; state?: BuilderState; error?: string } };
@@ -144,6 +158,7 @@ export interface IpcChannels {
   'myvpn:serviceNode': { args: [goal: ServiceGoal]; result: { ok: boolean; results?: ServiceNodeResult[]; error?: string } };
   'myvpn:diagnose': { args: []; result: { ok: boolean; latencyMs?: number; error?: string } };
   'myvpn:verifyTransfer': { args: [autoDisconnect?: boolean]; result: TransferCheckResult };
+  'myvpn:autoTuneDpi': { args: []; result: DpiAutoTuneResult };
   'myvpn:selectNode': {
     args: [tag: string];
     result: { ok: boolean; selectedNodeTag?: string; appliedLive?: boolean; state?: BuilderState; error?: string };

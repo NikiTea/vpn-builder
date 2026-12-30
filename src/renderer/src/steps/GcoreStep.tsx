@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { Cookie } from 'lucide-react';
-import gcoreStartFreeImg from '../assets/guides/gcore-start-free.jpg';
-import gcoreCreateResourceImg from '../assets/guides/gcore-create-resource.png';
-import gcoreCreatedImg from '../assets/guides/gcore-created.jpg';
-import gcoreMenuWebsocketsImg from '../assets/guides/gcore-menu-websockets.png';
-import gcoreWebsocketsOnImg from '../assets/guides/gcore-websockets-on.png';
-import gcoreWaapDisableImg from '../assets/guides/gcore-waap-disable.png';
+import gcoreStartFreeImg from '../assets/guides/gcore-start-free.webp';
+import gcoreCreateResourceImg from '../assets/guides/gcore-create-resource.webp';
+import gcoreCreatedImg from '../assets/guides/gcore-created.webp';
+import gcoreMenuWebsocketsImg from '../assets/guides/gcore-menu-websockets.webp';
+import gcoreWebsocketsOnImg from '../assets/guides/gcore-websockets-on.webp';
+import gcoreWaapDisableImg from '../assets/guides/gcore-waap-disable.webp';
 import type { BuilderState, ProxyStatus } from '../../../shared/types';
 import type { I18nStrings } from '../lib/i18n';
 import { WizardCardTop, WizardIcon } from './WizardIcons';

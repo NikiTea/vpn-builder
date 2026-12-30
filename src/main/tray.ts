@@ -118,6 +118,7 @@ export class TrayController {
     this.tray.setToolTip(this.lastTooltip);
     this.tray.on('click', () => this.callbacks.onShow());
     this.tray.on('double-click', () => this.callbacks.onShow());
+    this.tray.on('balloon-click', () => this.callbacks.onShow());
     this.update(snapshot);
   }
 
@@ -193,6 +194,15 @@ export class TrayController {
 
     const menu = Menu.buildFromTemplate(menuItems);
     this.tray.setContextMenu(menu);
+  }
+
+  displayBalloon(title: string, content: string, iconType: 'info' | 'warning' | 'error' = 'warning'): void {
+    if (!this.tray || typeof this.tray.displayBalloon !== 'function') return;
+    try {
+      this.tray.displayBalloon({ title, content, iconType });
+    } catch {
+      // Non-fatal on platforms without tray balloon support
+    }
   }
 
   destroy(): void {

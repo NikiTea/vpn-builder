@@ -132,12 +132,12 @@ function parseAuthority(authority: string): { host: string; port: number } | nul
   }
   const colonIdx = authority.lastIndexOf(':');
   if (colonIdx === -1) {
-    if (/[\[\]/?#@\\]/.test(authority)) return null;
+    if (/[[\]/?#@\\]/.test(authority)) return null;
     return { host: authority, port: 443 };
   }
   const host = authority.slice(0, colonIdx);
   const port = parsePortStrict(authority.slice(colonIdx + 1));
-  if (!host || /[:\[\]/?#@\\]/.test(host) || port === null) return null;
+  if (!host || /[:[\]/?#@\\]/.test(host) || port === null) return null;
   return { host, port };
 }
 

@@ -264,7 +264,7 @@ function isPreSendConnectionError(err: unknown): boolean {
   );
 }
 
-async function gcoreApi<T = unknown>(
+export async function gcoreApi<T = unknown>(
   token: string,
   method: string,
   apiPath: string,
@@ -447,6 +447,7 @@ export async function autoSetupGcoreCdn(
 ): Promise<{
   ok: boolean;
   gcoreDomain?: string;
+  created?: boolean;
   resourceId?: number;
   originGroupId?: number;
   error?: string;
@@ -592,6 +593,7 @@ export async function autoSetupGcoreCdn(
     return {
       ok: true,
       gcoreDomain: finalCname,
+      created: true,
       resourceId: createResp.data?.id,
       originGroupId: createdOriginGroupId,
     };

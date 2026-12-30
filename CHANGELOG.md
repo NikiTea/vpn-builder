@@ -2,6 +2,17 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.4.8](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.8) — 2026-12-30
+
+- **Device & guest management (`guestWorkerVersion: 2`):** permanent ("Until revoked") and timed keys, individual names and QR codes, optional bidirectional traffic metering & MiB limits with a styled gradient progress bar, pause/resume without reissuing, active-device count, multi-server device subscriptions, and custom `Profile-Title` + `#name` support in Hiddify/Happ/Streisand (replacing `sub 1 2 3`).
+- **Delete my VPN with preview ("More → Delete my VPN"):** previews removal of Cloudflare Pages, KV, Gcore CDN, and the local profile, while protecting older or shared resources via local creation receipts (`created-resources.json`).
+- **Failover, DNS & DPI reliability:**
+  - Switched default DNS upstream from `1.1.1.1` to **Quad9 (`9.9.9.9`)** to avoid Cloudflare Worker CF-to-CF loop blocks during `geoip-ru`, ad-blocking, and TUN DNS lookups.
+  - Migrated health/1 MB transfer probes to non-Cloudflare endpoints (`connectivitycheck.gstatic.com`, `ajax.googleapis.com`, `proof.ovh.net`, `httpbin.org`); auto mode now probes all remaining unbanned nodes in parallel in 1 round and terminates hung sockets via Clash API `DELETE /connections` on failover.
+  - Auto-fix avoids Windows/Gcore-hanging TCP `tlsFragment: 'fragment'` and automatically resets it to `record`.
+  - Auto-disconnects after 25s of unresponsive nodes and sends clickable Windows tray/desktop notifications even when minimized to tray.
+- **Diagnostics, DPI auto-tune, mobile presets & performance:** added profile auto-diagnostics, 4-mode DPI auto-tune, manual on-demand Cloudflare account health probe, mobile presets (Hiddify/Happ/v2rayNG/Streisand/sing-box) with inline Hiddify title editor and direct-reachability check, stability history sparkline, `asar: true`, WebP guides, `React.lazy` screen splitting, WebGL blur pause, and optional SignPath Foundation Windows signing workflow.
+
 ## [1.4.7](https://github.com/NikiTea/vpn-builder/releases/tag/v1.4.7) — 2026-12-29
 
 - **Home & country picker:** added a direct country / "Auto · lowest ping" selector on the home screen (works before connect and live for both personal and combined VPN). Subscription links, QR codes, and Telegram proxy controls moved to Devices.

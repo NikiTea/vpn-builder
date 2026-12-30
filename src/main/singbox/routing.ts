@@ -37,11 +37,11 @@ export function buildDnsConfig(
   }
 ): Record<string, unknown> {
   const { server, serverName } =
-    upstream === 'quad9'
-      ? { server: '9.9.9.9', serverName: 'dns.quad9.net' }
+    upstream === 'cloudflare'
+      ? { server: '1.1.1.1', serverName: 'cloudflare-dns.com' }
       : upstream === 'adguard'
         ? { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' }
-        : { server: '1.1.1.1', serverName: 'cloudflare-dns.com' };
+        : { server: '9.9.9.9', serverName: 'dns.quad9.net' };
 
   const dnsRules: Array<Record<string, unknown>> = [];
   if (opts?.adBlockRuleSet) {

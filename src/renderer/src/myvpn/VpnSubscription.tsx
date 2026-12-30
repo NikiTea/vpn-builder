@@ -1,7 +1,14 @@
-import { useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, Eye, EyeOff, QrCode } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Eye, EyeOff, QrCode, ShieldCheck, Smartphone } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import QRCode from 'qrcode';
 import { useI18n } from '../lib/i18nContext';
+import {
+  getMobileClientPreset,
+  MOBILE_CLIENT_PRESETS,
+  type MobileClientId,
+  parseSubscriptionDirectTarget,
+} from '../lib/mobileClients';
 import { MOTION_DISCLOSURE } from '../lib/motionTokens';
 
 interface SubscriptionProps {
@@ -23,6 +30,8 @@ interface SubscriptionProps {
   onPublishCombined?: () => void;
   onCopyCombinedList?: () => void;
   onCopyCombinedPublished?: () => void;
+  subscriptionTitle?: string;
+  onSaveSubscriptionTitle?: (title: string) => Promise<void> | void;
 }
 
 export function VpnSubscription({
@@ -43,13 +52,27 @@ export function VpnSubscription({
   onPublishCombined,
   onCopyCombinedList,
   onCopyCombinedPublished,
+  subscriptionTitle = '',
+  onSaveSubscriptionTitle,
 }: SubscriptionProps) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const en = locale === 'en';
   const confirm = useRef<HTMLDialogElement>(null);
   const [revealed, setRevealed] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [opening, setOpening] = useState(false);
   const [message, setMessage] = useState('');
+  const [mobileClient, setMobileClient] = useState<MobileClientId>('hiddify');
+  const [clientQr, setClientQr] = useState<string>('');
+  const [copiedDeepLink, setCopiedDeepLink] = useState(false);
+  const [checkingDirect, setCheckingDirect] = useState(false);
+  const [directCheckMsg, setDirectCheckMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [titleDraft, setTitleDraft] = useState(subscriptionTitle);
+  const [savingTitle, setSavingTitle] = useState(false);
+
+  useEffect(() => {
+    setTitleDraft(subscriptionTitle);
+  }, [subscriptionTitle]);
 
   async function openHiddify(target?: 'personal' | 'combined') {
     setOpening(true);
@@ -65,7 +88,87 @@ export function VpnSubscription({
   }
 
   const link = isCombined ? combinedPublishedUrl : url;
-  const image = isCombined ? combinedQrDataUrl : qr;
+  const effectiveTitle = (titleDraft.trim() || subscriptionTitle.trim() || 'VPN Builder').slice(0, 80);
+  const preset = getMobileClientPreset(mobileClient);
+  const clientDeepLink = link ? preset.buildDeepLink(link, effectiveTitle) : '';
+
+  async function saveTitle() {
+    if (!onSaveSubscriptionTitle || savingTitle) return;
+    const clean = titleDraft.trim().slice(0, 80);
+    setSavingTitle(true);
+    try {
+      await onSaveSubscriptionTitle(clean);
+      setMessage(en ? `Subscription name saved: ${clean || 'default'}` : `Название в Hiddify сохранено: ${clean || 'по умолчанию'}`);
+    } finally {
+      setSavingTitle(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    if (!qrOpen || !clientDeepLink || mobileClient === 'hiddify') {
+      setClientQr('');
+      return;
+    }
+    void QRCode.toDataURL(clientDeepLink, { width: 168, margin: 1 })
+      .then((data) => {
+        if (active) setClientQr(data);
+      })
+      .catch(() => {
+        if (active) setClientQr('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrOpen, clientDeepLink, mobileClient]);
+
+  async function copyMobileDeepLink() {
+    if (!clientDeepLink) return;
+    const ok = await window.vpnApi.copyText(clientDeepLink).catch(() => false);
+    if (ok) {
+      setCopiedDeepLink(true);
+      setTimeout(() => setCopiedDeepLink(false), 1800);
+    }
+  }
+
+  async function checkDirectAccess() {
+    if (!link || checkingDirect) return;
+    const target = parseSubscriptionDirectTarget(link);
+    if (!target) {
+      setDirectCheckMsg({
+        ok: false,
+        text: en ? 'Cannot parse subscription host/path.' : 'Не удалось разобрать адрес подписки.',
+      });
+      return;
+    }
+    setCheckingDirect(true);
+    setDirectCheckMsg(null);
+    try {
+      const res = await window.vpnApi.testSub(target.gcoreDomain, target.securePath);
+      if (res.ok) {
+        setDirectCheckMsg({
+          ok: true,
+          text: en
+            ? `Reachable directly without VPN (HTTP ${res.status ?? 200}${res.latencyMs ? ` · ${res.latencyMs} ms` : ''})`
+            : `Открывается напрямую без VPN (HTTP ${res.status ?? 200}${res.latencyMs ? ` · ${res.latencyMs} мс` : ''})`,
+        });
+      } else {
+        setDirectCheckMsg({
+          ok: false,
+          text: res.error || (en ? 'Subscription link is unreachable directly.' : 'Ссылка подписки недоступна напрямую.'),
+        });
+      }
+    } catch (err) {
+      setDirectCheckMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCheckingDirect(false);
+    }
+  }
+
+  const image = mobileClient !== 'hiddify' && clientQr ? clientQr : isCombined ? combinedQrDataUrl : qr;
   const disabled = busy || opening || publishingCombined;
   return (
     <section className="card home-sub-card" aria-labelledby="vpn-subscription-title">
@@ -133,19 +236,94 @@ export function VpnSubscription({
               {revealed ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
               {revealed ? tr.hideLink : tr.showLink}
             </button>
+            <button
+              type="button"
+              className="ds-btn"
+              disabled={disabled || checkingDirect}
+              aria-busy={checkingDirect}
+              onClick={() => void checkDirectAccess()}
+            >
+              <ShieldCheck size={15} aria-hidden="true" />
+              {checkingDirect
+                ? en ? 'Checking…' : 'Проверяем…'
+                : en ? 'Check without VPN' : 'Проверить без VPN'}
+            </button>
           </div>
+          {directCheckMsg && (
+            <div className={`alert ${directCheckMsg.ok ? 'ok' : 'err'}`} role="status" style={{ marginTop: 8 }}>
+              {directCheckMsg.text}
+            </div>
+          )}
+          {!isCombined && onSaveSubscriptionTitle && (
+            <div className="row-wrap" style={{ marginTop: 10, gap: 8, alignItems: 'center' }}>
+              <input
+                type="text"
+                className="ds-input"
+                style={{ flex: '1 1 180px', minWidth: 140 }}
+                maxLength={80}
+                disabled={disabled || savingTitle}
+                value={titleDraft}
+                placeholder={en ? 'Name in Hiddify (e.g. My VPN)' : 'Название в Hiddify (напр. Мой VPN)'}
+                aria-label={en ? 'Subscription name in Hiddify' : 'Название подписки в Hiddify'}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void saveTitle();
+                }}
+              />
+              <button
+                type="button"
+                className="ds-btn sm"
+                disabled={disabled || savingTitle || titleDraft.trim() === subscriptionTitle.trim()}
+                onClick={() => void saveTitle()}
+              >
+                {savingTitle ? (en ? 'Saving…' : 'Сохраняем…') : en ? 'Save name' : 'Сохранить название'}
+              </button>
+            </div>
+          )}
           {message && <p className="muted" role="status">{message}</p>}
           <AnimatePresence initial={false}>
             {qrOpen && (
               <motion.div className="home-qr-panel" initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
                 transition={MOTION_DISCLOSURE} style={{ overflow: 'hidden' }}>
+                <div className="row-wrap" style={{ marginBottom: 10, gap: 6 }}>
+                  <span className="muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                    <Smartphone size={13} aria-hidden="true" />
+                    {en ? 'Client:' : 'Клиент:'}
+                  </span>
+                  {MOBILE_CLIENT_PRESETS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`ds-btn sm ${mobileClient === c.id ? 'ds-btn-primary' : 'ds-btn-ghost'}`}
+                      onClick={() => setMobileClient(c.id)}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
                 <div className="vpn-subscription">
                   <div className="qr-wrap" aria-busy={image == null}>
                     {image ? <img src={image} alt={tr.subQrAlt} width={144} height={144} />
                       : <div className="vpn-qr-placeholder" />}
                   </div>
-                  <p className="muted">{image === '' ? tr.subCopyHint : tr.subQrHint}</p>
+                  <div style={{ display: 'grid', gap: 6 }}>
+                    <p className="muted" style={{ margin: 0 }}>{preset.hint[locale]}</p>
+                    <p className="muted" style={{ margin: 0, fontSize: 12 }}>{preset.platforms}</p>
+                    <div className="row-wrap">
+                      <button
+                        type="button"
+                        className="ds-btn sm"
+                        disabled={disabled}
+                        onClick={() => void copyMobileDeepLink()}
+                      >
+                        {copiedDeepLink ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                        {copiedDeepLink
+                          ? tr.copied
+                          : en ? `Copy ${preset.name} link` : `Ссылка для ${preset.name}`}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </motion.div>
             )}

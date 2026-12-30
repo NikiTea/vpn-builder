@@ -109,6 +109,44 @@ jobs:
           7z e "$check/app-64.7z" 'resources/bin/sing-box.exe' "-o$check" -y
           if ($LASTEXITCODE -or (Get-FileHash "$check/sing-box.exe" -ErrorAction Stop).Hash -ne $expected) { throw 'Installer is missing the expected VPN engine' }
 
+      - name: Sign Windows installers via SignPath Foundation (optional)
+        if: ${{ matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' }}
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exes = Get-ChildItem release\VPN-Builder-*.exe
+          foreach ($exe in $exes) {
+            Write-Host "Submitting $($exe.Name) to SignPath Foundation..."
+            $url = "https://app.signpath.io/API/v1/$env:SIGNPATH_ORG_ID/SigningRequests"
+            $resp = curl.exe -sS -f -X POST $url `
+              -H "Authorization: Bearer $env:SIGNPATH_API_TOKEN" `
+              -F "ProjectSlug=$env:SIGNPATH_PROJECT_SLUG" `
+              -F "SigningPolicySlug=$env:SIGNPATH_SIGNING_POLICY_SLUG" `
+              -F "Artifact=@$($exe.FullName)" `
+              -F "Description=VPN Builder $($env:GITHUB_REF_NAME) $($exe.Name)"
+            $parsed = $resp | ConvertFrom-Json
+            if (-not $parsed.signingRequestId) { throw "SignPath did not return signingRequestId for $($exe.Name)" }
+            $reqUrl = "https://app.signpath.io/API/v1/$env:SIGNPATH_ORG_ID/SigningRequests/$($parsed.signingRequestId)"
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 5
+              $st = (curl.exe -sS -f -H "Authorization: Bearer $env:SIGNPATH_API_TOKEN" $reqUrl) | ConvertFrom-Json
+              if ($st.status -eq 'Completed') {
+                curl.exe -sS -f -L -H "Authorization: Bearer $env:SIGNPATH_API_TOKEN" $st.signedArtifactLink -o "$($exe.FullName).signed"
+                Move-Item -Force "$($exe.FullName).signed" $exe.FullName
+                Write-Host "Signed $($exe.Name) successfully."
+                break
+              }
+              if ($st.status -in @('Failed', 'Denied', 'Canceled')) {
+                throw "SignPath request $($parsed.signingRequestId) ended with status $($st.status)"
+              }
+            }
+          }
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -13,7 +13,7 @@ import {
   type ReconnectCloudflare,
 } from './cloudflare';
 import { guestWorkerSource } from './guestWorker';
-import { loadState, updateState } from './store';
+import { loadState, recordResources, updateState } from './store';
 
 const COMPAT_DATE = '2026-06-03';
 const ALLOWED_UTLS_FINGERPRINTS: ReadonlySet<string> = new Set([
@@ -323,6 +323,7 @@ export async function deployBpbPages(
       }
     );
     kvNs = unwrapCf(createKvResp, 'Create KV namespace');
+    recordResources({ kv: { account: accId, id: kvNs.id, title: kvTitle } });
   }
   await updateState({ kvNamespaceId: kvNs.id });
 
@@ -357,7 +358,7 @@ export async function deployBpbPages(
     }
   }
   if (getProjResp.status === 404) {
-    const createProjResp = await cfRequest<{ subdomain?: string }>(
+    const createProjResp = await cfRequest<{ id?: string; subdomain?: string }>(
       token,
       `/accounts/${encodedAccId}/pages/projects`,
       {
@@ -372,7 +373,9 @@ export async function deployBpbPages(
         },
       }
     );
-    project = unwrapCf(createProjResp, 'Create Pages project');
+    const created = unwrapCf(createProjResp, 'Create Pages project');
+    project = created;
+    if (created.id) recordResources({ pages: { account: accId, project: state.projectName, id: created.id } });
   } else {
     unwrapCf(getProjResp, 'Get Pages project');
     const patchProjResp = await cfRequest<{ subdomain?: string }>(
@@ -425,8 +428,12 @@ export async function deployBpbPages(
   const nodesJson = safeJsonForScript(normalizedNodes);
   const selectedMatch = /^node-(\d+)$/.exec(state.selectedNodeTag || '');
   const preferredIdx = selectedMatch ? Number(selectedMatch[1]) - 1 : 0;
-  const guestNode = normalizedNodes[preferredIdx] ?? normalizedNodes[0];
-  const guestNodesJson = safeJsonForScript(guestNode ? [guestNode] : []);
+  const preferredNode = normalizedNodes[preferredIdx];
+  const orderedGuestNodes =
+    preferredNode && preferredIdx > 0
+      ? [preferredNode, ...normalizedNodes.filter((_, idx) => idx !== preferredIdx)]
+      : normalizedNodes;
+  const guestNodesJson = safeJsonForScript(orderedGuestNodes);
 
   const gcoreWrapper = `
 ${guestWorkerSource}
@@ -603,7 +610,7 @@ export { __gcoreSubWrapper as default };
   return await updateState({
     ...(reissue ? { securePath: state.securePath } : {}),
     mainDomain,
-    guestWorkerVersion: '1',
+    guestWorkerVersion: '2',
     gcoreDomain: normalizedGcoreDomain,
     pendingGcoreDomain: undefined,
   });

@@ -79,7 +79,7 @@ function worker() {
   const owner = randomUUID();
   const guest = { uuid: randomUUID(), expiresAt: Date.now() + 600000, activity: true };
   const id = 'x'.repeat(32);
-  let live = guest;
+  let live = guest, paused = false, fail = false;
   let received, upstream, timer;
   const marks = [];
   class Socket {
@@ -92,7 +92,7 @@ function worker() {
     close() { this.closed = true; }
   }
   const route = runInNewContext(guestWorkerSource + '\n__guestRequest;', {
-    EMBEDED_SETTINGS: { vlUUID: owner }, Uint8Array, URL, Request, Headers, btoa, atob,
+    crypto: { randomUUID }, EMBEDED_SETTINGS: { vlUUID: owner }, TextEncoder, Uint8Array, URL, Request, Headers, btoa, atob,
     Response: class {
       constructor(body, init = {}) { this.body = body; Object.assign(this, init); this.status ??= 200; }
     },
@@ -108,11 +108,12 @@ function worker() {
     const url = new URL('https://edge.example.org/guest/' + id + '/' + suffix);
     const headers = new Headers(suffix === 'ws' ? { upgrade: 'websocket' } : {});
     return route({ method: 'GET', headers, cf: { colo: 'AMS' } },
-      { kv: { get: async key => key === 'vb-guest-key-' + id ? live : null, put: async (...args) => marks.push(args) } },
+      { kv: { get: async key => key === 'vb-guest-key-' + id ? live : paused ? '1' : null,
+        list: async () => { if (fail) throw Error(); return { keys: [], list_complete: true }; }, put: async (...args) => marks.push(args) } },
       { waitUntil: () => {} }, url, url.hostname, [['192.0.2.1', 'DE 2'], ['192.0.2.2', 'NL'], ['192.0.2.3', 'UK']], 'chrome');
   };
   return {
-    owner, guest, marks, request, tick: () => timer(), revoke: () => { live = null; },
+    owner, guest, marks, request, pause: () => { paused = true; }, failMeter: () => { fail = true; }, tick: () => timer(), revoke: () => { live = null; },
     server: () => received, peer: () => upstream,
     connect(uuid) {
       const data = Buffer.alloc(32);
@@ -127,9 +128,9 @@ test('guest subscriptions omit owner credentials and expired keys cannot downloa
   const sub = await f.request('sub');
   const links = Buffer.from(sub.body, 'base64').toString();
   const lines = links.trim().split('\n');
-  assert.equal(lines.length, 1, 'guest subscription must contain strictly one profile');
+  assert.equal(lines.length, 3, 'guest subscription should include all profile servers for failover');
   assert.ok(links.includes(f.guest.uuid) && !links.includes(f.owner) && !links.includes('warp://'));
-  assert.ok(new URL(links).searchParams.get('path').endsWith('/ws'));
+  assert.ok(lines.every((line) => new URL(line).searchParams.get('path').endsWith('/ws')));
   f.guest.expiresAt = Date.now() - 1;
   assert.equal((await f.request('sub')).status, 403);
   assert.equal((await f.request('ws')).status, 403);
@@ -155,4 +156,49 @@ test('guest bridge fails closed, ends live sessions on revoke and records only o
     assert.ok(f.server().closed && f.peer().closed);
     assert.equal((await f.request('ws')).status, 403);
   }
+});
+
+test('permanent device, optional usage, pause and resume preserve the same grant', async () => {
+  const m = manager();
+  m.state.guestWorkerVersion = '2';
+  const create = { ...invite, minutes: 0, metered: true, limit: 1048576 };
+  assert.equal((await m.perform({ ...create, limit: -1 })).ok, false);
+  const { created } = await m.perform(create);
+  const row = m.values.get('vb-guest-key-' + created.id);
+  assert.equal(row.expiration, undefined);
+  assert.equal(JSON.parse(row.value).limit, 1048576);
+  for (const [suffix, bytes] of [['one', 42], ['two', 10]]) {
+    m.values.set('vb-guest-usage-' + created.id + '-' + suffix, { metadata: { bytes } });
+  }
+  for (const paused of [true, false]) {
+    const result = await m.perform({ type: 'pause', id: created.id, paused });
+    assert.equal(result.keys[0].paused, paused);
+    assert.equal(result.keys[0].used, 52);
+    assert.equal(m.values.get('vb-guest-key-' + created.id), row);
+    assert.equal(m.values.has('vb-guest-pause-' + created.id), paused);
+  }
+  assert.equal((await m.perform({ type: 'pause', id: '../invalid', paused: true })).ok, false);
+});
+
+test('server counts both directions, enforces allowance, checks pause and denies on meter read failure', async () => {
+  const f = worker();
+  f.guest.metered = true;
+  f.guest.limit = 40;
+  f.guest.expiresAt = Number.MAX_SAFE_INTEGER;
+  assert.equal((await f.request('ws')).status, 101);
+  f.connect(f.guest.uuid);
+  f.peer().listeners.message({ data: new Uint8Array(8) });
+  assert.equal(f.server().sent.length, 1);
+  f.peer().listeners.message({ data: new Uint8Array(1) });
+  assert.equal(f.server().closed, true);
+  assert.equal((await f.request('sub')).status, 403);
+  const g = worker();
+  g.pause();
+  assert.equal((await g.request('sub')).status, 403);
+  assert.equal((await g.request('ws')).status, 403);
+  const h = worker();
+  h.guest.metered = true;
+  h.guest.limit = 1024;
+  h.failMeter();
+  assert.equal((await h.request('ws')).status, 503);
 });

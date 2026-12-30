@@ -27,6 +27,8 @@ function invokeNetwork<C extends IpcChannelName>(channel: C, ...args: IpcArgs<C>
     'updates:download': 'app',
     'bpb:upgrade': 'app',
     'gcore:autoSetup': 'app',
+    'myvpn:autoTuneDpi': 'myvpn',
+    'cf:checkAccountHealth': 'cf',
   };
   return new Promise((resolve, reject) => {
     let timeout: ReturnType<typeof setTimeout>;
@@ -75,6 +77,7 @@ const api = {
   stopBootstrap: () => invoke('bootstrap:stop'),
 
   openUrl: (url: string, useProxy = true) => invoke('browser:openUrl', url, useProxy),
+  cleanupProfile: (...args: IpcArgs<'profiles:cleanup'>) => invoke('profiles:cleanup', ...args),
   manageGuests: (...args: IpcArgs<'guests:manage'>) => invokeNetwork('guests:manage', ...args),
   reissueSubscription: (target: 'personal' | 'combined', profileId: string) =>
     invokeNetwork('subscription:reissue', target, profileId),
@@ -97,6 +100,7 @@ const api = {
   cfDeployBpb: (gcoreDomain?: string) => invokeNetwork('cf:deployBpb', gcoreDomain),
   listCfAccounts: () => invoke('cf:listAccounts'),
   selectCfAccount: (accountId: string) => invoke('cf:selectAccount', accountId),
+  checkCfAccountHealth: () => invokeNetwork('cf:checkAccountHealth'),
 
   updateState: (patch: Partial<BuilderState>) => invoke('state:update', patch),
 
@@ -108,6 +112,7 @@ const api = {
   serviceNode: (goal: ServiceGoal) => invokeNetwork('myvpn:serviceNode', goal),
   diagnoseMyVpn: () => invokeNetwork('myvpn:diagnose'),
   verifyVpnTransfer: (autoDisconnect = true) => invokeNetwork('myvpn:verifyTransfer', autoDisconnect),
+  autoTuneDpi: () => invokeNetwork('myvpn:autoTuneDpi'),
   selectMyVpnNode: (tag: string) => invoke('myvpn:selectNode', tag),
   getMyVpnNodeDelays: () => invokeNetwork('myvpn:getNodeDelays'),
   checkPublicIp: () => invokeNetwork('myvpn:checkPublicIp'),

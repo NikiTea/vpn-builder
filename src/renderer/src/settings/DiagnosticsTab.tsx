@@ -8,6 +8,8 @@ import type {
 } from '../../../shared/types';
 import { Connections } from '../Connections';
 import { ConsoleDrawer, type LogEntry } from '../ConsoleDrawer';
+import { DpiAutoTuneCard } from '../components/DpiAutoTuneCard';
+import { StabilityHistoryCard } from '../components/StabilityHistoryCard';
 import { useI18n } from '../lib/i18nContext';
 import { getAllVpnProblems } from '../lib/vpnProblems';
 import { VpnDiagnostics, VpnLeakTest, VpnRules, VpnSpeedTest } from '../MyVpn';
@@ -79,6 +81,10 @@ export function DiagnosticsTab({
       />
 
       {status && <VpnRules status={status} busy={busy} onRetry={onRetryRules} />}
+
+      <StabilityHistoryCard health={status?.nodeHealth} />
+
+      <DpiAutoTuneCard ready={ready} busy={busy} />
 
       <Connections key={status?.sessionId} status={status} onEdit={onEditRuleFromConnections} />
 

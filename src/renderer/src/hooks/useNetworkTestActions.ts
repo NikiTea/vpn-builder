@@ -56,7 +56,7 @@ export function useNetworkTestActions(
     if (includeProxy) setProxyCheck(null);
     try {
       const [direct, proxy] = await Promise.all([
-        checkDirectVpn(window.vpnApi, state),
+        checkDirectVpn(window.vpnApi, state, core.locale),
         includeProxy && status?.myVpnRunning && !status.reconnecting
           ? Promise.resolve()
               .then(() => window.vpnApi.diagnoseMyVpn())

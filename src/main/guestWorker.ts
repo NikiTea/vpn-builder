@@ -2,6 +2,57 @@
 // path, UUID, WARP credentials or panel. KV is authoritative for each grant.
 export const guestWorkerSource = String.raw`
 const __guestSeen = new Map();
+// Each isolate owns one monotonically increasing shard per metered key.
+// KV is eventually consistent: a concurrent session may overshoot the allowance.
+const __meters = new Map();
+async function __meter(env, ctx, id, grant) {
+  const prefix = "vb-guest-usage-" + id + "-";
+  let m = __meters.get(id);
+  if (!m) {
+    if (__meters.size >= 256) __meters.delete(__meters.keys().next().value);
+    m = { key: prefix + crypto.randomUUID(), local: 0, remote: 0, last: 0, pending: false };
+    __meters.set(id, m);
+  }
+  const refresh = async () => {
+    if (!grant.limit || Date.now() - m.last < 30000) return;
+    let other = 0, cursor;
+    do {
+      const page = await env.kv.list({ prefix, cursor });
+      for (const item of page.keys) {
+        if (item.name !== m.key) other += item.metadata.bytes;
+      }
+      if (!Number.isSafeInteger(other) || (!page.list_complete && !page.cursor)) throw Error("meter");
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    m.remote = other;
+    m.last = Date.now();
+  };
+  await refresh();
+  const allow = n => !grant.limit || m.remote + m.local + n <= grant.limit;
+  const count = n => {
+    if (!Number.isSafeInteger(n) || !allow(n)) return false;
+    m.local += n;
+    if (!m.pending) {
+      m.pending = true;
+      ctx.waitUntil((async () => {
+        try {
+          let snapshot;
+          do {
+            await new Promise(resolve => setTimeout(resolve, 15000));
+            snapshot = m.local;
+            const expiry = grant.expiresAt === Number.MAX_SAFE_INTEGER ? {} :
+              { expiration: Math.max(Math.ceil(grant.expiresAt / 1000), Math.ceil(Date.now()/1000) + 65) };
+            await env.kv.put(m.key, "1", { ...expiry, metadata: { bytes: snapshot } });
+          } while (m.local !== snapshot);
+          m.failed = false;
+        } catch { m.failed = true; }
+        finally { m.pending = false; }
+      })());
+    }
+    return !m.failed || !grant.limit;
+  };
+  return { count, refresh, full: () => !allow(1) };
+}
 async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
   const match = /^[/]guest[/]([A-Za-z0-9_-]{32})[/](sub|ws)$/.exec(url.pathname);
   const deny = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } });
@@ -10,22 +61,35 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
   const upgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
   if ((route === "ws") !== upgrade) return deny(404);
   const key = "vb-guest-key-" + id;
-  const read = () => env.kv.get(key, "json");
+  const read = async () => {
+    const value = await env.kv.get(key, "json");
+    if (value && await env.kv.get("vb-guest-pause-" + id)) return null;
+    return value;
+  };
   let grant;
   try { grant = await read(); } catch { return deny(503); }
   if (!grant || !Number.isSafeInteger(grant.expiresAt) || Date.now() >= grant.expiresAt ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(grant.uuid)) return deny();
+  let meter;
+  try {
+    if (grant.metered) meter = await __meter(env, ctx, id, grant);
+    if (meter?.full()) return deny();
+  } catch { return deny(503); }
   if (route === "sub") {
-    const primary = Array.isArray(nodes) && nodes.length > 0 ? nodes[0] : null;
-    if (!primary) return deny(503);
-    const [addr, name] = primary;
+    const list = Array.isArray(nodes) ? nodes.filter(item => Array.isArray(item) && item[0]) : [];
+    if (!list.length) return deny(503);
     const path = encodeURIComponent("/guest/" + id + "/ws");
-    const link = "vless://" + grant.uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host +
-      "&fp=" + fp + "&alpn=http%2F1.1&type=ws&host=" + host + "&path=" + path + "#" + encodeURIComponent(name || host);
-    return new Response(btoa(link), { headers: {
+    const links = list.map(([addr, name]) =>
+      "vless://" + grant.uuid + "@" + addr + ":443?encryption=none&security=tls&sni=" + host +
+      "&fp=" + fp + "&alpn=http%2F1.1&type=ws&host=" + host + "&path=" + path + "#" + encodeURIComponent(name || host)
+    );
+    const title = String(grant.name || "VPN Builder").replace(/[\r\n\0]/g, " ").trim().slice(0, 64) || "VPN Builder";
+    const titleB64 = btoa(String.fromCharCode(...new TextEncoder().encode(title)));
+    return new Response(btoa(links.join("\n")), { headers: {
       "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store",
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
-      "subscription-userinfo": "expire=" + Math.floor(grant.expiresAt / 1000)
+      "profile-title": "base64:" + titleB64,
+      ...(grant.expiresAt === Number.MAX_SAFE_INTEGER ? {} : { "subscription-userinfo": "expire=" + Math.floor(grant.expiresAt / 1000) })
     }});
   }
 
@@ -73,6 +137,7 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
       if (expired() || !authenticated) return close();
       try {
         const latest = await read();
+        if (meter) { await meter.refresh(); if (meter.full()) return close(); }
         if (!latest || latest.uuid !== grant.uuid || latest.expiresAt !== grant.expiresAt) return close();
         watch();
       } catch { close(); }
@@ -92,18 +157,18 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
         clearTimeout(timer);
         watch();
       }
+      if (meter && !meter.count(data.byteLength)) return close();
       peer.send(data);
     } catch { close(); }
   };
   server.addEventListener("message", event => send(event.data));
-  let seen = false;
   peer.addEventListener("message", event => {
     if (!authenticated || expired()) return close();
+    if (meter && !meter.count(event.data.byteLength)) return close();
     try { server.send(event.data); } catch { return close(); }
-    if (seen || !grant.activity) return;
-    seen = true;
+    if (!grant.activity) return;
     const at = Date.now();
-    if (at - (__guestSeen.get(id) || 0) < 600000) return;
+    if (at - (__guestSeen.get(id) || 0) < 60000) return;
     if (__guestSeen.size >= 256) __guestSeen.delete(__guestSeen.keys().next().value);
     __guestSeen.set(id, at);
     // Only the Cloudflare PoP is known behind the CDN. Never store client IP or destinations.

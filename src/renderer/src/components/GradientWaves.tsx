@@ -236,15 +236,17 @@ function GradientWaves({
       ctx.restore();
     };
 
+    let focused = document.hasFocus();
+
     const tick = (ts: number) => {
       rafId = 0;
-      if (!visible || paused || document.hidden || reducedMotion) return;
+      if (!visible || !focused || paused || document.hidden || reducedMotion) return;
       drawFrame(ts, true);
       rafId = requestAnimationFrame(tick);
     };
 
     const start = () => {
-      if (rafId || !visible || paused || document.hidden) return;
+      if (rafId || !visible || !focused || paused || document.hidden) return;
       if (reducedMotion) {
         drawFrame(performance.now(), false);
         return;
@@ -253,13 +255,26 @@ function GradientWaves({
       rafId = requestAnimationFrame(tick);
     };
 
-    const onVisibility = () => {
-      if (document.hidden && rafId) {
+    const stopLoop = () => {
+      if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
-      } else {
-        start();
       }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else start();
+    };
+
+    const onBlur = () => {
+      focused = false;
+      stopLoop();
+    };
+
+    const onFocus = () => {
+      focused = true;
+      start();
     };
 
     const onMove = (e: PointerEvent) => {
@@ -291,13 +306,15 @@ function GradientWaves({
     io.observe(container);
 
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     if (mouseInteraction) {
       window.addEventListener('pointermove', onMove, { passive: true });
       document.documentElement.addEventListener('pointerleave', onLeave);
     }
 
     resize();
-    if (reducedMotion || paused) {
+    if (reducedMotion || paused || !focused) {
       drawFrame(performance.now(), false);
     } else {
       start();
@@ -305,10 +322,12 @@ function GradientWaves({
 
     return () => {
       visible = false;
-      if (rafId) cancelAnimationFrame(rafId);
+      stopLoop();
       resizeObs.disconnect();
       io.disconnect();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       if (mouseInteraction) {
         window.removeEventListener('pointermove', onMove);
         document.documentElement.removeEventListener('pointerleave', onLeave);

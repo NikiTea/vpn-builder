@@ -97,7 +97,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 test('singbox config generation uses encrypted DoH with detour, local only as default_domain_resolver, strictTls13, and utlsFingerprint', () => {
   const sb = loadSingboxModule();
 
-  // Bootstrap config: cloudflare default + strictTls13 default + chrome default
+  // Bootstrap config: quad9 default + strictTls13 default + chrome default
   const bootstrapCf = sb.buildBootstrapSingboxConfig(10809, {
     enabled: true,
     server: '92.223.84.84',
@@ -111,11 +111,11 @@ test('singbox config generation uses encrypted DoH with detour, local only as de
   assert.deepEqual(plain(bootstrapCf.dns.servers[0]), {
     type: 'https',
     tag: 'remote',
-    server: '1.1.1.1',
+    server: '9.9.9.9',
     path: '/dns-query',
     tls: {
       enabled: true,
-      server_name: 'cloudflare-dns.com',
+      server_name: 'dns.quad9.net',
     },
     detour: 'bootstrap-proxy',
   });
@@ -354,7 +354,7 @@ test('store rotateProfileSecrets rotates all secrets while preserving projectNam
   });
 
   const initial = await store.loadState();
-  assert.equal(initial.dnsUpstream, 'cloudflare');
+  assert.equal(initial.dnsUpstream, 'quad9');
   assert.equal(initial.strictTls13, true);
   assert.equal(initial.utlsFingerprint, 'chrome');
 
@@ -382,9 +382,9 @@ test('store rotateProfileSecrets rotates all secrets while preserving projectNam
 
   // Verify portable backup export/import + same-account check
   const exported = await store.exportPortableBackup('BackupPass123!');
-  await store.updateState({ dnsUpstream: 'quad9' });
+  await store.updateState({ dnsUpstream: 'adguard' });
   const imported = await store.importPortableBackup(exported, 'BackupPass123!');
-  assert.equal(imported.dnsUpstream, 'cloudflare');
+  assert.equal(imported.dnsUpstream, 'quad9');
   assert.equal(imported.vlUUID, after.vlUUID);
 
   const otherAccountRaw = cryptoBackup.encryptPortableBackup(

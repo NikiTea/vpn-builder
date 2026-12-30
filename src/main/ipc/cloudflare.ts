@@ -5,6 +5,7 @@ import { upgradeBpbWorker } from '../bpbUpdate';
 import {
   CF_API_TOKEN_CREATION_URL,
   cancelWranglerLogin,
+  checkCloudflareAccountHealth,
   listCloudflareAccounts,
   normalizeCfApiToken,
   selectCloudflareAccount,
@@ -357,6 +358,29 @@ export function registerCloudflareIpc(handle: TypedIpcHandle, ctx: MainContext):
     } catch (err) {
       const error = redactLogMessage(err instanceof Error ? err.message : String(err), ctx.getDynamicSecretValues());
       return { ok: false, error };
+    }
+  });
+
+  handle('cf:checkAccountHealth', async () => {
+    try {
+      const state = await loadState();
+      const port =
+        ctx.singbox.bootstrap.port ??
+        (ctx.singbox.personal.isRunning && !ctx.tunActive ? ctx.singbox.personal.port : null);
+      const res = await checkCloudflareAccountHealth({
+        token: state.cfApiToken,
+        accountId: state.accId || state.cfAccountId,
+        projectName: state.projectName,
+        bootstrapPort: port,
+        onLog: (msg, lvl = 'info') => ctx.emitLog('cf', msg, lvl),
+      });
+      return {
+        ...res,
+        detail: redactLogMessage(res.detail, ctx.getDynamicSecretValues()),
+      };
+    } catch (err) {
+      const detail = redactLogMessage(err instanceof Error ? err.message : String(err), ctx.getDynamicSecretValues());
+      return { ok: false, status: 'error' as const, detail };
     }
   });
 

@@ -160,6 +160,20 @@ export interface DiagnosticStep {
   detail: string;
 }
 
+export interface NodePingPoint {
+  at: number;
+  latencyMs: number | null;
+  tag: string;
+}
+
+export interface NodeStabilityEvent {
+  at: number;
+  kind: 'switch' | 'stall' | 'recover' | 'outage';
+  fromTag?: string;
+  toTag?: string;
+  reason: string;
+}
+
 export interface NodeHealthStatus {
   serviceGoal?: ServiceGoal;
   mode: string;
@@ -169,6 +183,8 @@ export interface NodeHealthStatus {
   reserves: number;
   delays: Record<string, number | null>;
   nodes: VpnNode[];
+  history?: NodePingPoint[];
+  events?: NodeStabilityEvent[];
 }
 
 export interface VpnSession {
@@ -328,4 +344,47 @@ export interface TransferCheckResult {
   recentLogs?: string[];
   autoDisconnected?: boolean;
   status?: ProxyStatus;
+}
+
+export interface DpiAutoTuneAttempt {
+  label: string;
+  tlsFragment: TlsFragmentMode;
+  utlsFingerprint: UtlsFingerprint;
+  strictTls13: boolean;
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface DpiAutoTuneResult {
+  ok: boolean;
+  applied?: {
+    tlsFragment: TlsFragmentMode;
+    utlsFingerprint: UtlsFingerprint;
+    strictTls13: boolean;
+  };
+  latencyMs?: number;
+  testedCount: number;
+  attempts: DpiAutoTuneAttempt[];
+  state?: BuilderState;
+  status?: ProxyStatus;
+  error?: string;
+}
+
+export type CfAccountHealthStatus =
+  | 'ok'
+  | 'banned'
+  | 'token-expired'
+  | 'project-missing'
+  | 'no-credentials'
+  | 'error';
+
+export interface CfAccountHealthResult {
+  ok: boolean;
+  status: CfAccountHealthStatus;
+  accountId?: string;
+  projectExists?: boolean;
+  testWorkerOk?: boolean;
+  code?: number;
+  detail: string;
 }

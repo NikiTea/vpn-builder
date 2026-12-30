@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, Layers, RefreshCw, Wand2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Layers, RefreshCw, Wand2, X, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { ConnectionMode, ProxyStatus, PublicIpInfo, TrafficStats } from '../../../shared/types';
+import type { CfAccountHealthResult, ConnectionMode, ProxyStatus, PublicIpInfo, TrafficStats } from '../../../shared/types';
 import { DsSelect } from '../components/DsSelect';
 import { RecoveryDetails } from '../components/RecoveryDetails';
 import { VpnPowerButton } from '../components/VpnPowerButton';
@@ -110,6 +110,42 @@ export function VpnConnection({
   const { tr, locale } = useI18n();
   const [diagOpen, setDiagOpen] = useState(false);
   const [openLogs, setOpenLogs] = useState(false);
+  const [cfHealth, setCfHealth] = useState<CfAccountHealthResult | null>(null);
+  const [checkingCfHealth, setCheckingCfHealth] = useState(false);
+
+  const shouldAutoCheckCfAccount = Boolean(
+    connectionProblem &&
+      !isCombined &&
+      (connectionProblem.id === 'node-unreachable-timeout' ||
+        connectionProblem.id === 'gcore-vhost-502-503' ||
+        connectionProblem.id === 'vless-eof-reset' ||
+        connectionProblem.id === 'dpi-stall-wsarecv' ||
+        connectionProblem.id === 'upload-blocked-asymmetric' ||
+        connectionProblem.id === 'unknown-transfer-failed')
+  );
+
+  // Reset cached Cloudflare account check result when switching profile or dismissing error
+  useEffect(() => {
+    setCfHealth(null);
+    setCheckingCfHealth(false);
+  }, [selectedTarget, connectionProblem?.id]);
+
+  const handleCheckCfAccount = async () => {
+    if (checkingCfHealth || typeof window.vpnApi?.checkCfAccountHealth !== 'function') return;
+    setCheckingCfHealth(true);
+    try {
+      const res = await window.vpnApi.checkCfAccountHealth();
+      setCfHealth(res);
+    } catch (err) {
+      setCfHealth({
+        ok: false,
+        status: 'error',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCheckingCfHealth(false);
+    }
+  };
   const showLogs = () => {
     setOpenLogs(true);
     setDiagOpen(true);
@@ -415,6 +451,31 @@ export function VpnConnection({
             )}
           </div>
           <p className="home-problem-desc">{connectionProblem.description}</p>
+          {(checkingCfHealth || cfHealth) && (
+            <div
+              className={`alert ${checkingCfHealth ? 'info' : cfHealth?.ok ? 'ok' : 'err'}`}
+              role="status"
+              style={{ margin: '8px 0', display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5 }}
+            >
+              {checkingCfHealth ? (
+                <RefreshCw size={14} className="spin" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              ) : cfHealth?.ok ? (
+                <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              ) : (
+                <XCircle size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+              )}
+              <div>
+                <strong>{locale === 'en' ? 'Cloudflare account check: ' : 'Проверка аккаунта Cloudflare: '}</strong>
+                {checkingCfHealth
+                  ? locale === 'en'
+                    ? 'Deploying & removing empty test worker…'
+                    : 'Создаём и удаляем пустой тестовый воркер…'
+                  : cfHealth?.status === 'banned'
+                    ? `${locale === 'en' ? 'ACCOUNT BANNED / RESTRICTED — ' : 'АККАУНТ ЗАБЛОКИРОВАН / ОГРАНИЧЕН — '}${cfHealth.detail}`
+                    : cfHealth?.detail}
+              </div>
+            </div>
+          )}
           <div className="home-problem-fixes">
             <div className="home-problem-fixes-label">{tr.problemHowToFixTitle}</div>
             <ol className="home-problem-fixes-list">
@@ -449,6 +510,19 @@ export function VpnConnection({
                 }}
               >
                 {connectionProblem.actionLabel}
+              </button>
+            )}
+            {shouldAutoCheckCfAccount && typeof window.vpnApi?.checkCfAccountHealth === 'function' && (
+              <button
+                type="button"
+                className="ds-btn sm"
+                disabled={busy || fixingProblem || checkingCfHealth}
+                aria-busy={checkingCfHealth}
+                onClick={() => void handleCheckCfAccount()}
+              >
+                {checkingCfHealth
+                  ? locale === 'en' ? 'Checking Cloudflare…' : 'Проверяем Cloudflare…'
+                  : locale === 'en' ? 'Check Cloudflare account' : 'Проверить аккаунт Cloudflare'}
               </button>
             )}
             <button

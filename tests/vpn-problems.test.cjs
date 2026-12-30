@@ -239,7 +239,17 @@ test('error matrix: all 22 real-world failure signatures map to exact problem ID
         state: BASE_STATE,
       },
       expectedId: 'system-proxy-conflict',
-      autoFix: false,
+      autoFix: true,
+    },
+    {
+      name: 'Auto-disconnect on 25s unresponsive nodes is NOT misclassified as system proxy conflict',
+      input: {
+        error: 'Узлы VPN не отвечают более 25 с — VPN автоматически отключён, чтобы не блокировать интернет.',
+        recentLogs: ['Системный прокси включён (127.0.0.1:10809)', 'Системный прокси выключен'],
+        state: BASE_STATE,
+      },
+      expectedId: 'node-unreachable-timeout',
+      autoFix: true,
     },
     {
       name: 'Chain proxy unreachable',

@@ -7,6 +7,7 @@ import { registerBrowserIpc } from './ipc/browser';
 import { registerCloudflareIpc } from './ipc/cloudflare';
 import { registerGcoreIpc } from './ipc/gcore';
 import { registerNetworkIpc } from './ipc/network';
+import { cleanupProfile } from './cleanupProfile';
 import { registerProfilesIpc } from './ipc/profiles';
 import { registerStateSecurityIpc } from './ipc/stateSecurity';
 import { registerSystemIpc } from './ipc/system';
@@ -40,6 +41,7 @@ function registerIpcHandlers(): void {
   };
 
   registerProfilesIpc(handle, ctx);
+  handle('profiles:cleanup', (_e, id, confirmation, token) => cleanupProfile(ctx, id, confirmation, token));
   registerBrowserIpc(handle, ctx);
   registerCloudflareIpc(handle, ctx);
   registerGcoreIpc(handle, ctx);
@@ -213,6 +215,9 @@ function registerIpcHandlers(): void {
 }
 
 const gotLock = app.requestSingleInstanceLock();
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.nikitea.vpnbuilder');
+}
 if (!gotLock) {
   if (typeof app.exit === 'function') {
     app.exit(0);

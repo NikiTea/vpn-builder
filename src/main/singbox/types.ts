@@ -32,5 +32,5 @@ export interface ActivePool {
 
 export const NODE_CHECK_URLS = [
   'https://www.gstatic.com/generate_204',
-  'https://cp.cloudflare.com/generate_204',
+  'https://connectivitycheck.gstatic.com/generate_204',
 ] as const;

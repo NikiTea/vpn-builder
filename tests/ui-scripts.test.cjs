@@ -156,7 +156,7 @@ test('renderer main.tsx bundles cleanly via esbuild', () => {
     bundle: true,
     jsx: 'automatic',
     write: false,
-    loader: { '.jpg': 'empty', '.png': 'empty', '.css': 'empty' },
+    loader: { '.jpg': 'empty', '.png': 'empty', '.webp': 'empty', '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"production"' },
   });
   assert.ok(result.outputFiles.length > 0 && result.outputFiles[0].contents.length > 1000);

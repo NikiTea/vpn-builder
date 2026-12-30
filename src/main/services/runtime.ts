@@ -26,7 +26,7 @@ import {
   startMyVpnInternal,
   stopMyVpnInternal,
 } from './vpnLifecycle';
-import { toggleVpnFromSystem } from './windowTray';
+import { showMainWindow, toggleVpnFromSystem } from './windowTray';
 import {
   attemptTunnelFailover,
   diagnoseConnection,
@@ -283,12 +283,24 @@ export function createMainContext(): MainContext {
 
     notifyUser(title: string, body: string, silent = false): void {
       if (!ctx.cachedNotifications) return;
+      const canBalloon =
+        process.platform === 'win32' && typeof ctx.trayController?.displayBalloon === 'function';
+      if (canBalloon && !app.isPackaged) {
+        ctx.trayController?.displayBalloon?.(title, body, 'warning');
+        return;
+      }
       try {
         if (typeof Notification?.isSupported === 'function' && Notification.isSupported()) {
-          new Notification({ title, body, silent }).show();
+          const n = new Notification({ title, body, silent });
+          n.on('click', () => showMainWindow(ctx));
+          n.show();
+          return;
         }
       } catch {
-        // Non-fatal in headless environments
+        // Fall back to tray balloon below
+      }
+      if (canBalloon) {
+        ctx.trayController?.displayBalloon?.(title, body, 'warning');
       }
     },
 

@@ -1,41 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-const { transformSync } = require('esbuild');
-
-function loadTsModule(relPath, { mocks = {} } = {}) {
-  const fullPath = path.join(__dirname, '..', relPath);
-  const source = fs.readFileSync(fullPath, 'utf8');
-  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
-  const mod = { exports: {} };
-  const defaults = {
-    'node:http': require('node:http'),
-    'node:https': require('node:https'),
-    'node:tls': require('node:tls'),
-  };
-  vm.runInNewContext(code, {
-    module: mod,
-    exports: mod.exports,
-    __dirname: path.dirname(fullPath),
-    __filename: fullPath,
-    require(id) {
-      if (id in mocks) return mocks[id];
-      if (id in defaults) return defaults[id];
-      if (id === 'node:crypto' || id === 'node:fs' || id === 'node:path') return require(id);
-      throw new Error(`Missing mock for ${id} in ${relPath}`);
-    },
-    process,
-    Buffer,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    console,
-  });
-  return mod.exports;
-}
+const { loadTsModule } = require('./_loadTsModule.cjs');
 
 test('updates.ts parses repo slug from package homepage with fallback', () => {
   const updates = loadTsModule('src/main/updates.ts');

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
-import type { CloudflareAccountInfo } from '../shared/types';
+import type { CfAccountHealthResult, CfAccountHealthStatus, CloudflareAccountInfo } from '../shared/types';
 import {
   clearOAuthVault,
   extractOAuthTokenFromToml,
@@ -842,4 +842,213 @@ export async function resolveCloudflareAccount(
     accounts,
     multiple: accounts.length > 1,
   };
+}
+
+const TEST_WORKER_NAME = 'vpnb-healthcheck-probe';
+const TEST_WORKER_SOURCE = 'export default { fetch() { return new Response("ok"); } };';
+
+export function classifyCfHealthError(
+  httpStatus: number,
+  errors?: Array<{ code?: number; message?: string }>
+): { status: CfAccountHealthStatus; code?: number; detail: string } {
+  const list = Array.isArray(errors) ? errors : [];
+  const firstCode = list.find((e) => typeof e.code === 'number')?.code;
+  const text = list.map((e) => `${e.code ?? ''}: ${e.message ?? ''}`.trim()).filter(Boolean).join('; ');
+  const low = text.toLowerCase();
+
+  if (
+    /suspend|banned|abuse|disabled|blocked|not allowed|terms of service|violation|trust and safety/.test(low) ||
+    firstCode === 10014 ||
+    firstCode === 10023 ||
+    firstCode === 10035 ||
+    firstCode === 8000018
+  ) {
+    return {
+      status: 'banned',
+      code: firstCode,
+      detail: text || `Аккаунт Cloudflare заблокирован или ограничен (HTTP ${httpStatus}).`,
+    };
+  }
+  if (
+    httpStatus === 401 ||
+    firstCode === 9109 ||
+    firstCode === 6003 ||
+    /invalid access token|expired|authentication error|unauthorized/.test(low)
+  ) {
+    return {
+      status: 'token-expired',
+      code: firstCode,
+      detail: text || `Токен или сессия Cloudflare истекли (HTTP ${httpStatus}).`,
+    };
+  }
+  if (httpStatus === 403 || firstCode === 10000) {
+    return {
+      status: 'banned',
+      code: firstCode,
+      detail: text || 'Доступ к Workers/Pages запрещён (HTTP 403 — возможен бан аккаунта или нехватка прав токена).',
+    };
+  }
+  return {
+    status: 'error',
+    code: firstCode,
+    detail: text || `Ошибка Cloudflare API (HTTP ${httpStatus}).`,
+  };
+}
+
+/**
+ * Verifies Cloudflare account health: checks account access, Pages project existence,
+ * and deploys + immediately deletes a minimal empty test Worker to detect silent bans/restrictions.
+ */
+export async function checkCloudflareAccountHealth(opts: {
+  token?: string;
+  accountId?: string;
+  projectName?: string;
+  bootstrapPort?: number | null;
+  onLog?: (msg: string, lvl?: 'info' | 'warn' | 'error') => void;
+}): Promise<CfAccountHealthResult> {
+  const explicitToken = opts.token?.trim() || '';
+  const useExplicitToken = Boolean(explicitToken);
+  let effectiveToken = explicitToken;
+  if (!useExplicitToken) {
+    try {
+      effectiveToken = readOAuthToken();
+    } catch {
+      return {
+        ok: false,
+        status: 'no-credentials',
+        detail: 'Нет активного токена или OAuth-сессии Cloudflare. Переподключите аккаунт на Шаге 1.',
+      };
+    }
+  }
+
+  let accId = opts.accountId?.trim() || '';
+  const reqOpts: CfRequestOptions = {
+    bootstrapPort: opts.bootstrapPort ?? null,
+    useExplicitToken,
+    timeoutMs: 15_000,
+  };
+
+  try {
+    if (!accId) {
+      const accounts = await listCloudflareAccounts({
+        token: effectiveToken,
+        useExplicitToken,
+        bootstrapPort: opts.bootstrapPort ?? null,
+      });
+      accId = accounts[0]?.id || '';
+    }
+    if (!accId) {
+      return {
+        ok: false,
+        status: 'error',
+        detail: 'Не удалось определить ID аккаунта Cloudflare.',
+      };
+    }
+
+    // 1. Verify account access
+    const accResp = await cfRequest(effectiveToken, `/accounts/${encodeURIComponent(accId)}`, reqOpts);
+    if (!accResp.ok || !accResp.data?.success) {
+      const classified = classifyCfHealthError(accResp.status, accResp.data?.errors);
+      return { ok: false, accountId: accId, ...classified };
+    }
+
+    // 2. Verify Pages project existence (if configured)
+    let projectExists: boolean | undefined;
+    if (opts.projectName?.trim()) {
+      const projResp = await cfRequest(
+        effectiveToken,
+        `/accounts/${encodeURIComponent(accId)}/pages/projects/${encodeURIComponent(opts.projectName.trim())}`,
+        reqOpts
+      );
+      if (projResp.status === 404) {
+        return {
+          ok: false,
+          status: 'project-missing',
+          accountId: accId,
+          projectExists: false,
+          detail: `Проект Pages «${opts.projectName.trim()}» не найден в аккаунте (возможно удалён). Переустановите на Шаге 2.`,
+        };
+      }
+      if (!projResp.ok || !projResp.data?.success) {
+        const classified = classifyCfHealthError(projResp.status, projResp.data?.errors);
+        return { ok: false, accountId: accId, projectExists: false, ...classified };
+      }
+      projectExists = true;
+    }
+
+    // 3. Deploy minimal empty test worker and immediately delete it
+    opts.onLog?.('Проверка аккаунта Cloudflare: пробный деплой тестового воркера…', 'info');
+    const mp = buildMultipartFormData([
+      {
+        name: 'metadata',
+        contentType: 'application/json',
+        value: JSON.stringify({ main_module: 'worker.js', compatibility_date: '2024-01-01' }),
+      },
+      {
+        name: 'worker.js',
+        filename: 'worker.js',
+        contentType: 'application/javascript+module',
+        value: TEST_WORKER_SOURCE,
+      },
+    ]);
+
+    let created = false;
+    try {
+      const putResp = await cfRequest(
+        effectiveToken,
+        `/accounts/${encodeURIComponent(accId)}/workers/scripts/${TEST_WORKER_NAME}`,
+        {
+          ...reqOpts,
+          method: 'PUT',
+          rawBody: mp.payload,
+          contentType: mp.contentType,
+        }
+      );
+      if (!putResp.ok || !putResp.data?.success) {
+        const classified = classifyCfHealthError(putResp.status, putResp.data?.errors);
+        opts.onLog?.(`Проверка аккаунта Cloudflare: тестовый воркер отклонён (${classified.status}) — ${classified.detail}`, 'error');
+        return {
+          ok: false,
+          accountId: accId,
+          projectExists,
+          testWorkerOk: false,
+          ...classified,
+        };
+      }
+      created = true;
+      opts.onLog?.('Проверка аккаунта Cloudflare: тестовый воркер создан успешно, удаляем…', 'info');
+      return {
+        ok: true,
+        status: 'ok',
+        accountId: accId,
+        projectExists,
+        testWorkerOk: true,
+        detail: 'Аккаунт Cloudflare активен, проект на месте, тестовый воркер создался без ошибок (бана нет).',
+      };
+    } finally {
+      if (created) {
+        await cfRequest(
+          effectiveToken,
+          `/accounts/${encodeURIComponent(accId)}/workers/scripts/${TEST_WORKER_NAME}`,
+          { ...reqOpts, method: 'DELETE' }
+        ).catch(() => {});
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (err instanceof OAuthExpired || /OAuth|истекла|expired/i.test(msg)) {
+      return {
+        ok: false,
+        status: 'token-expired',
+        accountId: accId || undefined,
+        detail: msg,
+      };
+    }
+    return {
+      ok: false,
+      status: 'error',
+      accountId: accId || undefined,
+      detail: msg,
+    };
+  }
 }

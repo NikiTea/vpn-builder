@@ -690,6 +690,7 @@ export const AUTO_FIXABLE_PROBLEM_IDS = new Set<string>([
   'kill-switch-firewall-failed',
   'port-busy-conflict',
   'chain-proxy-failed',
+  'system-proxy-conflict',
   'unknown-transfer-failed',
 ]);
 
@@ -783,7 +784,11 @@ export function diagnoseVpnProblem(input: DiagnoseProblemInput): VpnProblemDefin
   if (/network is unreachable|no route to host|enetunreach|ehostunreach|err_internet_disconnected/.test(clean)) {
     return pick('offline-no-internet');
   }
-  if (/127\.0\.0\.1.*econnrefused|системный прокси|system proxy/.test(clean)) {
+  if (
+    /127\.0\.0\.1.*econnrefused|(?:не удалось|ошибка|конфликт|перезаписан|failed|conflict|blocked).*(?:системн\S*\s+прокси|system proxy)|(?:системн\S*\s+прокси|system proxy).*(?:не удалось|ошибка|конфликт|перезаписан|заблокирован|отклон|failed|conflict|blocked|overwritten|error)/.test(
+      clean
+    )
+  ) {
     return pick('system-proxy-conflict');
   }
   if (
@@ -795,7 +800,7 @@ export function diagnoseVpnProblem(input: DiagnoseProblemInput): VpnProblemDefin
   ) {
     return pick('pinned-node-dead');
   }
-  if (/i\/o timeout|context deadline exceeded|etimedout|timeout|таймаут|econnrefused/.test(clean)) {
+  if (/i\/o timeout|context deadline exceeded|etimedout|timeout|таймаут|econnrefused|узлы vpn не отвечают|nodes did not respond|не отвечают/.test(clean)) {
     return pick('node-unreachable-timeout');
   }
   return pick('unknown-transfer-failed');

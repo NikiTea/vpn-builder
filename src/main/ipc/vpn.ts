@@ -1,3 +1,4 @@
+import type { DpiAutoTuneAttempt, TlsFragmentMode, UtlsFingerprint } from '../../shared/types';
 import { diagnoseConnectionPath } from '../gcoreTest';
 import { inspectConnections } from '../netTests';
 import { buildPersonalSingboxConfig, previewRoute, redactSingboxConfigForPreview } from '../singbox';
@@ -97,6 +98,103 @@ export function registerVpnIpc(handle: TypedIpcHandle, ctx: MainContext): void {
   handle('myvpn:verifyTransfer', (_e, autoDisconnect?: unknown) =>
     ctx.verifyTransfer(autoDisconnect === undefined ? true : Boolean(autoDisconnect))
   );
+
+  handle('myvpn:autoTuneDpi', async () => {
+    const initial = await loadState();
+    if (!initial.gcoreDomain || !initial.securePath || !initial.nodes?.length) {
+      return {
+        ok: false,
+        testedCount: 0,
+        attempts: [],
+        error: 'Сначала завершите настройку профиля (Cloudflare + Gcore + узлы).',
+      };
+    }
+
+    const candidates: Array<{
+      label: string;
+      tlsFragment: TlsFragmentMode;
+      utlsFingerprint: UtlsFingerprint;
+      strictTls13: boolean;
+    }> = [
+      { label: 'Record + Chrome + TLS 1.3', tlsFragment: 'record', utlsFingerprint: 'chrome', strictTls13: true },
+      { label: 'Fragment + Firefox + TLS 1.3', tlsFragment: 'fragment', utlsFingerprint: 'firefox', strictTls13: true },
+      { label: 'Record + Safari + TLS 1.2/1.3', tlsFragment: 'record', utlsFingerprint: 'safari', strictTls13: false },
+      { label: 'Off + Chrome + TLS 1.3', tlsFragment: 'off', utlsFingerprint: 'chrome', strictTls13: true },
+    ];
+
+    const attempts: DpiAutoTuneAttempt[] = [];
+    ctx.emitLog('myvpn', 'Автоподбор DPI: начинаем проверку 4 режимов (с тестом 1 МБ)…', 'info');
+
+    for (const candidate of candidates) {
+      if (ctx.cleanupPromise || ctx.cleanupDone) break;
+      ctx.emitLog('myvpn', `Автоподбор DPI: пробуем ${candidate.label}…`, 'info');
+      await updateState({
+        tlsFragment: candidate.tlsFragment,
+        utlsFingerprint: candidate.utlsFingerprint,
+        strictTls13: candidate.strictTls13,
+      });
+      await ctx.stopMyVpnInternal().catch(() => {});
+      const started = await ctx.startMyVpnInternal();
+      if (!started.ok) {
+        attempts.push({
+          ...candidate,
+          ok: false,
+          error: started.error || 'Не удалось запустить VPN.',
+        });
+        continue;
+      }
+      const check = await ctx.verifyTransfer(false);
+      if (check.ok) {
+        const finalState = await loadState();
+        ctx.emitLog(
+          'myvpn',
+          `Автоподбор DPI: найден рабочий режим — ${candidate.label} (${check.latencyMs ?? 0} мс).`,
+          'info'
+        );
+        attempts.push({
+          ...candidate,
+          ok: true,
+          latencyMs: check.latencyMs,
+        });
+        return {
+          ok: true,
+          applied: {
+            tlsFragment: candidate.tlsFragment,
+            utlsFingerprint: candidate.utlsFingerprint,
+            strictTls13: candidate.strictTls13,
+          },
+          latencyMs: check.latencyMs,
+          testedCount: attempts.length,
+          attempts,
+          state: finalState,
+          status: ctx.getProxyStatus(),
+        };
+      }
+      attempts.push({
+        ...candidate,
+        ok: false,
+        latencyMs: check.latencyMs,
+        error: check.error || 'Проверка передачи 1 МБ не прошла.',
+      });
+    }
+
+    // Restore original settings if none passed
+    const restored = await updateState({
+      tlsFragment: initial.tlsFragment ?? 'record',
+      utlsFingerprint: initial.utlsFingerprint ?? 'chrome',
+      strictTls13: initial.strictTls13 ?? true,
+    });
+    await ctx.stopMyVpnInternal().catch(() => {});
+    ctx.emitLog('myvpn', 'Автоподбор DPI: ни один из 4 режимов не прошёл тест 1 МБ, настройки восстановлены.', 'warn');
+    return {
+      ok: false,
+      testedCount: attempts.length,
+      attempts,
+      state: restored,
+      status: ctx.getProxyStatus(),
+      error: 'Ни один из режимов не прошёл проверку 1 МБ. Попробуйте сменить Clean IP или проверить Gcore.',
+    };
+  });
 
   handle('myvpn:previewRoute', async (_event, domain: unknown, application: unknown, draft: unknown) => {
     if (

@@ -9,16 +9,28 @@ const KEY = 'vb-guest-key-';
 const ID = /^[A-Za-z0-9_-]{32}$/;
 interface Entry {
   name: string;
-  metadata?: { name?: string; activity?: boolean; expiresAt?: number; at?: number; edge?: string };
+  metadata?: {
+    name?: string;
+    activity?: boolean;
+    metered?: boolean;
+    limit?: number;
+    bytes?: number;
+    expiresAt?: number;
+    at?: number;
+    edge?: string;
+  };
 }
 
 function valid(action: GuestAction): boolean {
   if (!action || typeof action !== 'object') return false;
   if (action.type === 'list') return true;
+  if (action.type === 'pause') return typeof action.id === 'string' && ID.test(action.id) && typeof action.paused === 'boolean';
   if (action.type === 'revoke') return typeof action.id === 'string' && ID.test(action.id);
   return action.type === 'create' && typeof action.name === 'string' && action.name.trim().length > 0 &&
     action.name.length <= 48 && !/[\u0000-\u001f\u007f]/.test(action.name) &&
-    [10, 60, 1440, 10080, 43200].includes(action.minutes) && typeof action.activity === 'boolean';
+    (action.metered === undefined || typeof action.metered === 'boolean') &&
+    (action.limit === undefined || (action.metered === true && Number.isSafeInteger(action.limit) && action.limit >= 1048576 && action.limit <= 1099511627776)) &&
+    [0, 10, 60, 1440, 10080, 43200].includes(action.minutes) && typeof action.activity === 'boolean';
 }
 
 export async function guestAccess(ctx: MainContext, profileId: string, action: GuestAction, reconnect?: ReconnectCloudflare): Promise<GuestResult> {
@@ -33,7 +45,8 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
   try {
     const state = await loadState();
     if (!state.kvNamespaceId || !state.accId || !state.mainDomain || state.pendingGcoreDomain ||
-        !state.gcoreDomain || state.guestWorkerVersion !== '1') {
+        !state.gcoreDomain || (state.guestWorkerVersion !== '2' && (state.guestWorkerVersion !== '1' || action.type === 'pause' ||
+          (action.type === 'create' && (!action.minutes || action.metered))))) {
       return { ok: false, error: en ? 'Update the profile Worker first.' : 'Сначала обновите Worker профиля.' };
     }
     const bootstrapPort = ctx.singbox.bootstrap.port ?? (ctx.singbox.personal.isRunning ? ctx.singbox.personal.port : null);
@@ -54,6 +67,12 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
       if (cursor && (entries.size === count || entries.size >= 10000)) throw new Error('Incomplete guest list');
     } while (cursor);
 
+    const totals = new Map<string, number>();
+    for (const [key, row] of entries) {
+      const match = /^vb-guest-usage-([A-Za-z0-9_-]{32})-/.exec(key);
+      const bytes = row.metadata?.bytes;
+      if (match && bytes && Number.isSafeInteger(bytes) && bytes > 0) totals.set(match[1], (totals.get(match[1]) || 0) + bytes);
+    }
     const keys: GuestKey[] = [];
     for (const [key, { metadata }] of entries) {
       const id = key.slice(KEY.length);
@@ -63,29 +82,54 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
       const seen = activity ? entries.get('vb-guest-seen-' + id)?.metadata : undefined;
       keys.push({
         id, name: typeof metadata.name === 'string' ? metadata.name.slice(0, 48) : 'Guest',
-        expiresAt: metadata.expiresAt, activity,
+        expiresAt: metadata.expiresAt, activity, paused: entries.has('vb-guest-pause-' + id),
+        metered: metadata.metered === true, used: totals.get(id) || 0, limit: metadata.limit,
         lastSeen: seen?.at && Number.isSafeInteger(seen.at) && seen.at <= Date.now() ? seen.at : undefined,
         edge: typeof seen?.edge === 'string' && /^[A-Z]{3}$/.test(seen.edge) ? seen.edge : undefined,
       });
     }
     keys.sort((a, b) => a.expiresAt - b.expiresAt);
     if (action.type === 'list') return { ok: true, keys };
+    if (action.type === 'pause') {
+      const grant = keys.find(k => k.id === action.id);
+      if (!grant) throw new Error('Refresh');
+      const key = 'vb-guest-pause-' + action.id;
+      if (action.paused) {
+        const result = unwrapCf(await cfRequest<{ successful_key_count: number }>(token, base + '/bulk', {
+          ...opts, method: 'PUT', body: [{ key, value: '1', ...(grant.expiresAt === Number.MAX_SAFE_INTEGER ? {} :
+            { expiration: Math.max(Math.ceil(grant.expiresAt / 1000), Math.ceil(Date.now() / 1000) + 65) }) }],
+        }), 'Pause');
+        if (result?.successful_key_count !== 1) throw new Error('Pause failed');
+      } else {
+        const res = await cfRequest(token, base + '/values/' + key, { ...opts, method: 'DELETE' });
+        if (!res.ok || !res.data?.success) throw new Error('Resume failed');
+      }
+      grant.paused = action.paused;
+      return { ok: true, keys };
+    }
     if (action.type === 'revoke') {
       // Do not rely on a potentially stale listing to decide if the grant still exists.
       const res = await cfRequest(token, base + '/values/' + KEY + action.id, { ...opts, method: 'DELETE' });
       if (!res.ok || !res.data?.success) throw new Error('Revoke failed');
+      // Only remove side records after the credential itself has been revoked.
+      const auxiliary = Array.from(entries.keys()).filter(name =>
+        name === 'vb-guest-pause-' + action.id || name === 'vb-guest-seen-' + action.id ||
+        name.startsWith('vb-guest-usage-' + action.id + '-'));
+      if (auxiliary.length) {
+        await cfRequest(token, base + '/bulk/delete', { ...opts, method: 'POST', body: auxiliary }).catch(() => undefined);
+      }
       return { ok: true, keys: keys.filter(k => k.id !== action.id) };
     }
 
     const id = randomBytes(24).toString('base64url');
-    const expiresAt = Date.now() + action.minutes * 60000;
-    const metadata = { name: action.name.trim(), activity: action.activity, expiresAt };
+    const expiresAt = action.minutes ? Date.now() + action.minutes * 60000 : Number.MAX_SAFE_INTEGER;
+    const metadata = { name: action.name.trim(), activity: action.activity, metered: !!action.metered, limit: action.limit, expiresAt };
     const result = unwrapCf(await cfRequest<{ successful_key_count: number; unsuccessful_keys?: string[] }>(
       token, base + '/bulk', {
         ...opts, method: 'PUT',
         body: [{
-          key: KEY + id, expiration: Math.ceil(expiresAt / 1000), metadata,
-          value: JSON.stringify({ uuid: randomUUID(), expiresAt, activity: action.activity }),
+          key: KEY + id, ...(action.minutes ? { expiration: Math.ceil(expiresAt / 1000) } : {}), metadata,
+          value: JSON.stringify({ uuid: randomUUID(), name: action.name.trim(), expiresAt, activity: action.activity, metered: !!action.metered, limit: action.limit, version: 2 }),
         }],
       }), 'Create guest');
     if (result?.successful_key_count !== 1 || result.unsuccessful_keys?.length) throw new Error('Write failed');

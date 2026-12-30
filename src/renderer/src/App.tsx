@@ -1,12 +1,12 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
 import { Settings, X } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { BUILD_ID } from '../../shared/buildId';
 import type { WizardStep } from '../../shared/types';
-import { AllVpnTab } from './AllVpnTab';
 import ElectricLogo from './components/ElectricLogo';
 import GradientWaves from './components/GradientWaves';
+import { ProfileAutoDiagCard } from './components/ProfileAutoDiagCard';
 import { useDashboardActions } from './hooks/useDashboardActions';
 import { COMBINED_TARGET_ID, useVpnCore } from './hooks/useVpnCore';
 import { useWizardActions } from './hooks/useWizardActions';
@@ -14,23 +14,42 @@ import { explainError, stripAnsi } from './lib/errorHints';
 import { I18nContext } from './lib/i18nContext';
 import { MOTION_ENTER, MOTION_SPRING_NAV, MOTION_TAB } from './lib/motionTokens';
 import { GuestAccess } from './myvpn/GuestAccess';
+import { RemoveVpn } from './myvpn/RemoveVpn';
 import { VpnConnection, VpnSubscription } from './MyVpn';
 import { ClearCookiesDialog, ModeChoiceDialog, ProxyDialog, UpdateBanner } from './steps/AppDialogs';
-import { BpbDeployStep } from './steps/BpbDeployStep';
 import { CloudflareReconnectDialog } from './steps/CloudflareReconnectDialog';
-import { CloudflareStep } from './steps/CloudflareStep';
 import { DashboardNav } from './steps/DashboardHeader';
-import { GcoreStep } from './steps/GcoreStep';
 import { HomeGuideRow, type HomeGuideItem } from './steps/HomeGuideRow';
 import { TelegramProxyCard } from './steps/TelegramProxyCard';
 import { WizardIcon } from './steps/WizardIcons';
-import { VpnSettings } from './VpnSettings';
+
+const AllVpnTab = lazy(() => import('./AllVpnTab').then((m) => ({ default: m.AllVpnTab })));
+const VpnSettings = lazy(() => import('./VpnSettings').then((m) => ({ default: m.VpnSettings })));
+const CloudflareStep = lazy(() => import('./steps/CloudflareStep').then((m) => ({ default: m.CloudflareStep })));
+const BpbDeployStep = lazy(() => import('./steps/BpbDeployStep').then((m) => ({ default: m.BpbDeployStep })));
+const GcoreStep = lazy(() => import('./steps/GcoreStep').then((m) => ({ default: m.GcoreStep })));
 
 export default function App() {
   const core = useVpnCore();
   const wizard = useWizardActions(core);
   const dash = useDashboardActions(core, wizard.deploy);
   const { locale, tr } = core;
+
+  const prevStepRef = useRef(core.step);
+  const initializedRef = useRef(false);
+  const [autoDiagToken, setAutoDiagToken] = useState(0);
+  useEffect(() => {
+    if (!core.state) return;
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      prevStepRef.current = core.step;
+      return;
+    }
+    if (prevStepRef.current < 4 && core.step === 4 && core.vpnReady) {
+      setAutoDiagToken((n) => n + 1);
+    }
+    prevStepRef.current = core.step;
+  }, [core.state, core.step, core.vpnReady]);
 
   const stepLabels: Array<{ id: WizardStep; title: string }> = [
     { id: 1, title: tr.step1Title },
@@ -213,7 +232,8 @@ export default function App() {
             onChooseProxyFallback={() => void dash.handleFallbackToProxy()}
           />
 
-          <main className={core.step === 4 ? (core.finalTab === 'settings' ? 'wide vpn-dashboard' : 'home-main vpn-dashboard') : ''}>
+          <Suspense fallback={null}>
+        <main className={core.step === 4 ? (core.finalTab === 'settings' ? 'wide vpn-dashboard' : 'home-main vpn-dashboard') : ''}>
             {core.initializing ? (
               <div className="card vpn-loading" role="status">
                 <h1>{tr.loadingSettings}</h1>
@@ -473,6 +493,18 @@ export default function App() {
                               else if (act === 'retry-check') void dash.runTunnelCheck();
                             }}
                           />
+
+                          {!isCombinedSelected && (
+                            <ProfileAutoDiagCard
+                              profileId={core.activeProfileId}
+                              state={core.state}
+                              ready={core.vpnReady}
+                              busy={core.busy}
+                              vpnRunning={Boolean(core.status?.myVpnRunning)}
+                              autoRunToken={autoDiagToken}
+                              onSelectNode={(tag) => void dash.handleSelectNode(tag)}
+                            />
+                          )}
                         </>
                       ) : core.finalTab === 'devices' ? (
                         <>
@@ -488,7 +520,18 @@ export default function App() {
                             qr={core.subscriptionQr?.url === core.subUrl ? core.subscriptionQr.data : null}
                             busy={core.busy}
                             copied={isCombinedSelected ? core.copiedKey === 'combined-url' : core.copiedKey === 'sub'}
-                            onCopy={() => void core.copy('sub', core.subUrl)}
+                            onCopy={() => {
+                              const title = (core.state?.subscriptionTitle || core.state?.projectName || '').trim();
+                              const copyUrl = title && core.subUrl && !core.subUrl.includes('#')
+                                ? `${core.subUrl}#${encodeURIComponent(title)}`
+                                : core.subUrl;
+                              void core.copy('sub', copyUrl);
+                            }}
+                            subscriptionTitle={core.state?.subscriptionTitle || core.state?.projectName || ''}
+                            onSaveSubscriptionTitle={async (title) => {
+                              const updated = await window.vpnApi.updateState({ subscriptionTitle: title });
+                              core.setState(updated);
+                            }}
                             isCombined={isCombinedSelected}
                             readyProfilesCount={readyProfilesCount}
                             combinedPublishedUrl={dash.combinedPublishedUrl}
@@ -505,7 +548,7 @@ export default function App() {
 
                           {!isCombinedSelected && core.vpnReady && core.state?.gcoreDomain && (
                             <GuestAccess key={core.activeProfileId} profileId={core.activeProfileId}
-                              host={core.state.gcoreDomain} enabled={core.state.guestWorkerVersion === '1'}
+                              host={core.state.gcoreDomain} enabled={core.state.guestWorkerVersion === '2'}
                               busy={core.busy} setBusy={core.setBusy} enable={() => void wizard.handleDeployBpb()}
                               copy={core.copy} copiedKey={core.copiedKey} />
                           )}
@@ -542,6 +585,15 @@ export default function App() {
                               <button onClick={() => core.openSettings('updates')}>{tr.navSecUpdates}</button>
                             </div>
                           </section>
+                          {!isCombinedSelected && core.state?.projectName && (
+                            <RemoveVpn
+                              key={core.activeProfileId}
+                              id={core.activeProfileId}
+                              project={core.state.projectName}
+                              busy={core.busy}
+                              setBusy={core.setBusy}
+                            />
+                          )}
                           {!core.guideDismissed && guideItems.length > 0 && (
                             <HomeGuideRow
                               title={tr.guideTitle}
@@ -693,6 +745,7 @@ export default function App() {
               </>
             )}
           </main>
+        </Suspense>
 
           <Toaster
             theme={core.resolvedTheme}

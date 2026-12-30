@@ -1048,24 +1048,37 @@ function ElectricLogo({
         s.onRender?.(canvas);
       }
 
-      if (visible && !document.hidden) raf = requestAnimationFrame(frame);
+      if (visible && focused && !document.hidden) raf = requestAnimationFrame(frame);
     };
 
+    let focused = document.hasFocus();
+
     const start = () => {
-      if (raf || !visible || document.hidden) return;
+      if (raf || !visible || !focused || document.hidden) return;
       last = performance.now();
       raf = requestAnimationFrame(frame);
     };
 
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        if (raf) {
-          cancelAnimationFrame(raf);
-          raf = 0;
-        }
-      } else {
-        start();
+    const stopLoop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
       }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) stopLoop();
+      else start();
+    };
+
+    const onBlur = () => {
+      focused = false;
+      stopLoop();
+    };
+
+    const onFocus = () => {
+      focused = true;
+      start();
     };
 
     const onContextLost = (e: Event) => {
@@ -1091,6 +1104,8 @@ function ElectricLogo({
     container.addEventListener('pointerleave', onLeave);
     container.addEventListener('pointercancel', onLeave);
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     canvas.addEventListener('webglcontextlost', onContextLost);
 
     const resizeObserver = new ResizeObserver(resize);
@@ -1102,14 +1117,21 @@ function ElectricLogo({
     intersectionObserver.observe(container);
 
     resize();
-    start();
+    if (!focused) {
+      // Draw initial static frame even if window starts unfocused
+      frame(performance.now());
+    } else {
+      start();
+    }
 
     return () => {
       visible = false;
-      cancelAnimationFrame(raf);
+      stopLoop();
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       container.removeEventListener('pointermove', onMove);
       container.removeEventListener('pointerleave', onLeave);

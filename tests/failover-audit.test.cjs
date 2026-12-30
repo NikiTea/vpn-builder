@@ -235,7 +235,7 @@ function createIndexHarness({
 test('audit fix #1: cloudflare, gcoreApi, and netTests do not combine agent:false with createConnection', () => {
   const cfSrc = fs.readFileSync(path.join(__dirname, '..', 'src/main/cloudflare.ts'), 'utf8');
   const gcoreSrc = fs.readFileSync(path.join(__dirname, '..', 'src/main/gcoreApi.ts'), 'utf8');
-  const netTestsSrc = fs.readFileSync(path.join(__dirname, '..', 'src/main/netTests.ts'), 'utf8');
+  const netTestsSrc = fs.readFileSync(path.join(__dirname, '..', 'src/main/netTests/httpClient.ts'), 'utf8');
 
   // Verify no https.request options block sets both agent: false and createConnection unconditionally
   for (const [name, src] of [['cloudflare.ts', cfSrc], ['gcoreApi.ts', gcoreSrc]]) {

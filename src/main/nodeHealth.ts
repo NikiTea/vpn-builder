@@ -1,4 +1,11 @@
-import type { NodeHealthStatus, VpnNode, ServiceGoal, ServiceNodeResult } from '../shared/types';
+import type {
+  NodeHealthStatus,
+  NodePingPoint,
+  NodeStabilityEvent,
+  ServiceGoal,
+  ServiceNodeResult,
+  VpnNode,
+} from '../shared/types';
 import type { ActivePool } from './singbox';
 
 const ACTIVE_INTERVAL = 15_000;
@@ -8,6 +15,8 @@ const SWITCH_BUDGET = 300;
 const RECOVERY_DELAY = 60_000;
 const STALL_COOLDOWN_MS = 15 * 60_000;
 const PAYLOAD_FRESH_FOR = 5 * 60_000;
+const MAX_HISTORY_POINTS = 30;
+const MAX_STABILITY_EVENTS = 15;
 
 interface HealthOptions {
   pool: ActivePool;
@@ -61,10 +70,26 @@ export class NodeHealth {
   private mode: string;
   private phase: NodeHealthStatus['phase'] = 'checking';
   private checkedAt?: number;
+  private readonly history: NodePingPoint[] = [];
+  private readonly events: NodeStabilityEvent[] = [];
 
   constructor(private readonly options: HealthOptions) {
     this.pool = options.pool;
     this.mode = this.pool.mode;
+  }
+
+  private pushHistory(point: NodePingPoint): void {
+    this.history.push(point);
+    if (this.history.length > MAX_HISTORY_POINTS) {
+      this.history.splice(0, this.history.length - MAX_HISTORY_POINTS);
+    }
+  }
+
+  private pushEvent(event: NodeStabilityEvent): void {
+    this.events.push(event);
+    if (this.events.length > MAX_STABILITY_EVENTS) {
+      this.events.splice(0, this.events.length - MAX_STABILITY_EVENTS);
+    }
   }
 
   get status(): NodeHealthStatus {
@@ -78,6 +103,8 @@ export class NodeHealth {
     return {
       serviceGoal: this.serviceGoal, mode: this.mode, active: this.selection?.active, phase: this.phase, checkedAt: this.checkedAt,
       reserves, delays, nodes: this.pool.nodes,
+      history: this.history.slice(),
+      events: this.events.slice(),
     };
   }
 
@@ -154,6 +181,15 @@ export class NodeHealth {
     return { selected, active };
   }
 
+  private async closeAllConnections(signal: AbortSignal): Promise<void> {
+    await fetch('http://127.0.0.1:' + this.options.clashPort + '/connections', {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ' + this.options.clashSecret },
+      redirect: 'error',
+      signal,
+    }).catch(() => {});
+  }
+
   private async change(name: string, signal: AbortSignal): Promise<Selection> {
     await this.request('/proxies/proxy', signal, name);
     const result = await this.readSelection(signal);
@@ -213,10 +249,21 @@ export class NodeHealth {
       if (this.selection?.active.tag === node.tag) activeAffected = true;
     }
     if (!activeAffected) return;
+    this.pushEvent({
+      at: now,
+      kind: 'stall',
+      fromTag: this.selection?.active.tag,
+      reason: failedIp ? `16KB DPI stall (${failedIp})` : '16KB DPI stall',
+    });
     this.failed = true;
     this.phase = 'degraded';
     this.options.publish();
-    if (!this.cycle) this.schedule(0);
+    // Abort any in-flight cycle that may be stuck probing the stalled IP so failover starts immediately.
+    if (this.cycle) {
+      this.cycle.abort();
+      this.cycle = undefined;
+    }
+    this.schedule(0);
   }
 
   private async probe(node: VpnNode, signal: AbortSignal, generic = false): Promise<number | null> {
@@ -227,7 +274,7 @@ export class NodeHealth {
       if (signal.aborted) break;
       try {
         const deadline = index === 0 && this.options.urls.length > 1
-          ? AbortSignal.any([signal, AbortSignal.timeout(1100)]) : signal;
+          ? AbortSignal.any([signal, AbortSignal.timeout(2400)]) : signal;
         const delay = await this.options.probe(port, node.tag, password, url, deadline);
         if (!deadline.aborted && delay !== null && delay > 0) {
           if (this.options.payloadProbe && Date.now() - (this.payloadVerifiedAt.get(node.tag) ?? 0) > PAYLOAD_FRESH_FOR) {
@@ -309,6 +356,20 @@ export class NodeHealth {
     return fresh;
   }
 
+  private extraReservesForFailover(active: VpnNode, primary?: VpnNode, maxCount = 3): VpnNode[] {
+    const now = Date.now();
+    const candidates = this.pool.nodes.filter(
+      (node) =>
+        node.tag !== active.tag &&
+        node.tag !== primary?.tag &&
+        (this.stalledUntil.get(node.tag) ?? 0) <= now
+    );
+    if (candidates.length === 0) return [];
+    const start = primary ? Math.max(0, candidates.findIndex((n) => n.tag === this.lastReserve?.tag) + 1) : 0;
+    const ordered = [...candidates.slice(start), ...candidates.slice(0, start)];
+    return ordered.slice(0, maxCount);
+  }
+
   private async run(): Promise<void> {
     const cycle = new AbortController();
     this.cycle = cycle;
@@ -326,7 +387,7 @@ export class NodeHealth {
       }
       const signal = AbortSignal.any([
         cycle.signal,
-        AbortSignal.timeout(this.serviceGoal ? 6000 : this.options.payloadProbe ? 5500 : 1700),
+        AbortSignal.timeout(this.serviceGoal ? 6500 : this.options.payloadProbe ? 6500 : 3000),
       ]);
       let selection = await this.readSelection(signal);
       if (!valid()) return;
@@ -343,12 +404,40 @@ export class NodeHealth {
       }
       this.selection = selection;
       const { active } = selection;
-      const reserve = this.reserveFor(active);
-      const [current, backup] = await Promise.all([
+      let reserve = this.reserveFor(active);
+      let [current, backup] = await Promise.all([
         this.probe(active, signal),
         reserve ? this.probe(reserve, signal) : null,
       ]);
       if (!valid()) return;
+      // Fast parallel failover burst in auto mode: if active and primary reserve both failed,
+      // probe all remaining non-stalled nodes in parallel with a fresh timeout budget so any unbanned IP is found in 1 round.
+      const automatic = this.mode === 'auto' || this.mode === 'priority';
+      if (current === null && backup === null && this.mode === 'auto' && this.options.canFailover()) {
+        const extras = this.extraReservesForFailover(active, reserve, Math.max(16, this.pool.nodes.length));
+        if (extras.length > 0) {
+          const burstSignal = AbortSignal.any([
+            cycle.signal,
+            AbortSignal.timeout(this.serviceGoal ? 6500 : this.options.payloadProbe ? 6500 : 3200),
+          ]);
+          const burstResults = await Promise.all(
+            extras.map(async (node) => ({ node, delay: await this.probe(node, burstSignal) }))
+          );
+          if (!valid()) return;
+          const nowTs = Date.now();
+          let best: { node: VpnNode; delay: number } | undefined;
+          for (const item of burstResults) {
+            this.samples.set(item.node.tag, { delay: item.delay, at: nowTs });
+            if (item.delay !== null && (!best || item.delay < best.delay)) {
+              best = { node: item.node, delay: item.delay };
+            }
+          }
+          if (best) {
+            reserve = best.node;
+            backup = best.delay;
+          }
+        }
+      }
       if (!this.options.online()) {
         this.phase = 'offline';
         this.samples.clear();
@@ -359,12 +448,15 @@ export class NodeHealth {
       }
       this.checkedAt = Date.now();
       this.samples.set(active.tag, { delay: current, at: this.checkedAt });
+      this.pushHistory({ at: this.checkedAt, latencyMs: current, tag: active.tag });
       if (reserve) this.samples.set(reserve.tag, { delay: backup, at: this.checkedAt });
       this.phase = current !== null ? 'ready' : backup !== null ? 'degraded' : 'unavailable';
+      if (this.phase === 'unavailable' && this.events[this.events.length - 1]?.kind !== 'outage') {
+        this.pushEvent({ at: this.checkedAt, kind: 'outage', fromTag: active.tag, reason: 'nodes-unavailable' });
+      }
       this.failed = current === null;
       this.lastReserve = reserve;
       if (current !== null) this.retryCount = 0;
-      const automatic = this.mode === 'auto' || this.mode === 'priority';
       if (!automatic || !this.options.canFailover()) return;
 
       const failover = current === null && reserve !== undefined && backup !== null;
@@ -395,7 +487,26 @@ export class NodeHealth {
         this.recoveryCount = 0;
         this.failed = false;
         this.retryCount = 0;
-        if (failover && confirmed.active.tag !== active.tag) this.options.switched(confirmed.active);
+        if (failover && confirmed.active.tag !== active.tag) {
+          // Immediately terminate hung sockets stuck on the failed/16KB-stalled IP so apps reconnect over the new node right away.
+          await this.closeAllConnections(limit);
+          this.pushEvent({
+            at: this.lastSwitch,
+            kind: 'switch',
+            fromTag: active.tag,
+            toTag: confirmed.active.tag,
+            reason: activeWasStalled ? '16KB DPI stall' : 'node-timeout',
+          });
+          this.options.switched(confirmed.active);
+        } else if (!failover && confirmed.active.tag !== active.tag) {
+          this.pushEvent({
+            at: this.lastSwitch,
+            kind: 'recover',
+            fromTag: active.tag,
+            toTag: confirmed.active.tag,
+            reason: 'primary-recovered',
+          });
+        }
       });
     } catch {
       if (valid()) {

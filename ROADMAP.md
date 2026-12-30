@@ -1,7 +1,10 @@
 # Roadmap
 
-## Implemented (up to v1.4.7)
+## Implemented (up to v1.4.8)
 
+- [x] Device & guest access management (permanent & timed keys, optional traffic metering & MiB limits, pause/resume, multi-server device subscriptions, custom Hiddify titles)
+- [x] Safe cloud VPN deletion preview ("More → Delete my VPN") with local resource ownership receipts
+- [x] Quad9 default DNS, full-pool parallel auto-failover with instant hung-socket cleanup, DPI auto-tune, profile auto-diagnostics, stability history sparkline, and Windows tray disconnect notifications
 - [x] Compact home screen, automatic retry after network interruptions and on-demand transfer testing
 - [x] Timed, revocable guest keys with optional edge activity and profile subscription link reissue
 

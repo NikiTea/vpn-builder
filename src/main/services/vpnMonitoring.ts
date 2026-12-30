@@ -1,6 +1,7 @@
 import { app, net as electronNet, session } from 'electron';
 import type { TransferCheckResult, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream } from '../externalBrowser';
+import { diagnoseConnectionPath } from '../gcoreTest';
 import { probeVpnNode, probeVpnNodePayload, scanCleanIps, verifyTunnelTransfer } from '../netTests';
 import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox/types';
 import { getActiveProfileId, listProfiles, loadState, updateState } from '../store';
@@ -18,6 +19,7 @@ const TUNNEL_EOF_RE = /outbound\/(?:vless|trojan)[^\n]*:\s*EOF/i;
 const TUNNEL_STALL_RE = /wsarecv:.*did not properly respond|connection download closed/i;
 const TUNNEL_UPLOAD_STALL_RE = /connection upload handshake:.*(?:context deadline exceeded|i\/o timeout)/i;
 const TUNNEL_UPLOAD_STALL_THRESHOLD = 3;
+const UNAVAILABLE_AUTO_STOP_MS = 25_000;
 const REMOTE_IPV4_RE = /->(\d{1,3}(?:\.\d{1,3}){3}):\d+/;
 
 function extractRemoteIp(msg: string): string | undefined {
@@ -131,10 +133,11 @@ export async function verifyTransferConnection(
   ctx.emitLog('myvpn', 'Проверка туннеля: 1 МБ туда и обратно…', 'info');
 
   const finalizeFailure = async (failure: TransferCheckResult): Promise<TransferCheckResult> => {
-    const recentLogs = ctx.logBuffer.slice(-16);
     if (failure.failedStage === 'download' || failure.failedStage === 'upload') {
       ctx.nodeHealth?.reportStall();
     }
+    let stoppedStatus = ctx.getProxyStatus();
+    let autoDisconnected = false;
     if (
       autoDisconnect &&
       !controller.signal.aborted &&
@@ -142,22 +145,48 @@ export async function verifyTransferConnection(
       (ctx.singbox.personal.isRunning || ctx.sysProxy.enabled || ctx.tunActive)
     ) {
       ctx.emitLog('myvpn', 'Автоотключение VPN: проверка 1 МБ не пройдена', 'warn');
+      ctx.notifyUser(
+        ctx.cachedLocale === 'en' ? 'VPN disconnected' : 'VPN автоматически отключён',
+        failure.error ||
+          (ctx.cachedLocale === 'en'
+            ? '1 MB tunnel check failed — VPN was stopped so internet stays available.'
+            : 'Проверка туннеля 1 МБ не пройдена — VPN отключён, чтобы не блокировать интернет.'),
+        false
+      );
       try {
-        const stoppedStatus = await ctx.stopMyVpnInternal(epoch, failure.error);
-        const autoDisconnected =
+        stoppedStatus = await ctx.stopMyVpnInternal(epoch, failure.error);
+        autoDisconnected =
           !stoppedStatus.myVpnRunning && !stoppedStatus.systemProxyEnabled && !stoppedStatus.reconnecting;
-        return { ...failure, recentLogs, autoDisconnected, status: stoppedStatus };
       } catch {
-        const cur = ctx.getProxyStatus();
-        return {
-          ...failure,
-          recentLogs,
-          autoDisconnected: !cur.myVpnRunning && !cur.systemProxyEnabled,
-          status: cur,
-        };
+        stoppedStatus = ctx.getProxyStatus();
+        autoDisconnected = !stoppedStatus.myVpnRunning && !stoppedStatus.systemProxyEnabled;
       }
     }
-    return { ...failure, recentLogs, autoDisconnected: false, status: ctx.getProxyStatus() };
+    // Run direct path diagnostics (DNS -> TLS -> Gcore/BPB HTTP) so the exact root cause appears in logs & problem classifier
+    try {
+      const st = await loadState();
+      if (st.tlsFragment === 'fragment') {
+        ctx.emitLog(
+          'myvpn',
+          'Обнаружен режим TLS Fragment = «Fragment» (TCP): на Windows/Gcore он вызывает таймаут рукопожатия. Нажмите «Исправить автоматически» или выберите «Record» / «Выкл».',
+          'warn'
+        );
+      }
+      if (st.gcoreDomain) {
+        const steps = await diagnoseConnectionPath(st);
+        for (const step of steps) {
+          if (step.status !== 'ok') {
+            ctx.emitLog('myvpn', `Диагностика пути · ${step.label}: ${step.detail}`, 'error');
+          } else {
+            ctx.emitLog('myvpn', `Диагностика пути · ${step.label}: ${step.detail}`, 'info');
+          }
+        }
+      }
+    } catch {
+      // Best-effort diagnostics
+    }
+    const recentLogs = ctx.logBuffer.slice(-20);
+    return { ...failure, recentLogs, autoDisconnected, status: stoppedStatus };
   };
 
   ctx.transferCheckPromise = (async () => {
@@ -241,6 +270,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
   if (!current()) return;
   ctx.lastTrafficAt = Date.now();
   let exhaustedSince: number | undefined;
+  let unavailableSince: number | undefined;
   let interruptedAt: number | undefined;
   ctx.nodeHealth = new NodeHealth({
     pool,
@@ -262,8 +292,14 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
         interruptedAt ??= Date.now();
         if (ctx.recovery?.phase === 'verified') ctx.recovery = undefined;
       }
+      if (phase === 'unavailable') {
+        unavailableSince ??= Date.now();
+      } else if (phase === 'ready' || phase === 'offline') {
+        unavailableSince = undefined;
+      }
       if (phase === 'ready') {
         ctx.autoStopTriggered = false;
+        unavailableSince = undefined;
         // TUN startup can complete before the first active node is known.
         if (ctx.tunActive && ctx.recovery?.session === epoch && ctx.recovery.phase === 'unconfirmed') {
           ctx.recovery.phase = 'verified';
@@ -280,21 +316,46 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       ctx.emitProxyStatus(false);
       if (!ctx.nodeHealth?.exhausted || ctx.nodeHealth.status.serviceGoal) {
         exhaustedSince = undefined;
-        return;
+      } else {
+        exhaustedSince ??= Date.now();
+        if (
+          Date.now() - exhaustedSince >= 5000 &&
+          ctx.cachedAutoFailoverProfile &&
+          !ctx.combinedActive &&
+          !ctx.failoverInProgress &&
+          !ctx.autoStopTriggered &&
+          !ctx.killSwitch.active &&
+          !ctx.singbox.personal.helperKillSwitchActive
+        ) {
+          ctx.autoStopTriggered = true;
+          exhaustedSince = Date.now();
+          void ctx.attemptTunnelFailover('все узлы недоступны', epoch);
+          return;
+        }
       }
-      exhaustedSince ??= Date.now();
+
       if (
-        Date.now() - exhaustedSince >= 5000 &&
-        ctx.cachedAutoFailoverProfile &&
-        !ctx.combinedActive &&
+        unavailableSince !== undefined &&
+        Date.now() - unavailableSince >= UNAVAILABLE_AUTO_STOP_MS &&
+        (electronNet?.isOnline?.() ?? true) &&
         !ctx.failoverInProgress &&
         !ctx.autoStopTriggered &&
         !ctx.killSwitch.active &&
         !ctx.singbox.personal.helperKillSwitchActive
       ) {
         ctx.autoStopTriggered = true;
-        exhaustedSince = Date.now();
-        void ctx.attemptTunnelFailover('все узлы недоступны', epoch);
+        unavailableSince = undefined;
+        const reason =
+          ctx.cachedLocale === 'en'
+            ? 'VPN nodes did not respond for 25s — VPN was disconnected automatically so internet stays available.'
+            : 'Узлы VPN не отвечают более 25 с — VPN автоматически отключён, чтобы не блокировать интернет.';
+        ctx.emitLog('myvpn', reason, 'error');
+        ctx.notifyUser(
+          ctx.cachedLocale === 'en' ? 'VPN disconnected' : 'VPN автоматически отключён',
+          reason,
+          false
+        );
+        void ctx.stopMyVpnInternal(epoch, reason);
       }
     },
     switched: (node) => {
@@ -466,13 +527,16 @@ export function handleSingboxLog(
       if (stallBucket.length >= threshold) {
         ctx.personalHandshakeErrors.stall = [];
         const failedIp = isStallFail ? extractRemoteIp(msg) : undefined;
-        ctx.emitLog(
-          'myvpn',
-          failedIp
-            ? `Обнаружено зависание передачи на ${failedIp} (>16 КБ) — переключаем узел…`
-            : 'Обнаружено зависание передачи (>16 КБ / upload handshake) — переключаем узел…',
-          'warn'
-        );
+        const activeIp = ctx.nodeHealth.status.active?.ip;
+        if (!failedIp || !activeIp || activeIp === failedIp) {
+          ctx.emitLog(
+            'myvpn',
+            failedIp
+              ? `Обнаружено зависание передачи на ${failedIp} (>16 КБ) — переключаем узел…`
+              : 'Обнаружено зависание передачи (>16 КБ / upload handshake) — переключаем узел…',
+            'warn'
+          );
+        }
         ctx.nodeHealth.reportStall(failedIp);
       }
       return;
@@ -525,6 +589,11 @@ export function handleSingboxUnexpectedExit(
       ? `TUN-режим неожиданно остановился (${reason}). Маршруты Kill Switch сняты — выполняется переподключение.`
       : `Личный VPN неожиданно остановился (${reason})`;
     ctx.emitLog('myvpn', ctx.lastError, 'error');
+    ctx.notifyUser(
+      ctx.cachedLocale === 'en' ? 'VPN disconnected unexpectedly' : 'VPN неожиданно отключился',
+      ctx.lastError,
+      false
+    );
     void ctx
       .serializePersonal(async () => {
         if (!ctx.desiredPersonal || ctx.cleanupPromise || ctx.cleanupDone || ctx.singbox.personal.isRunning) return;
@@ -571,6 +640,11 @@ export function handleSingboxUnexpectedExit(
     ctx.tgProxyLanEnabled = false;
     ctx.lastError = `Telegram SOCKS5-прокси неожиданно остановился (${reason})`;
     ctx.emitLog('myvpn', ctx.lastError, 'error');
+    ctx.notifyUser(
+      ctx.cachedLocale === 'en' ? 'Telegram proxy stopped' : 'Telegram-прокси остановился',
+      ctx.lastError,
+      false
+    );
     ctx.emitProxyStatus();
   }
 }
