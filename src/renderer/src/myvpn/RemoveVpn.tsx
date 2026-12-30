@@ -34,10 +34,10 @@ export function RemoveVpn({ id, project, busy, setBusy }: Props) {
       setBusy(false);
     }
   };
-  return <details className="card remove-vpn" onToggle={event => {
+  return <details className="card remove-vpn remove-vpn-danger" onToggle={event => {
     if (!event.currentTarget.open) { setToken(''); setName(''); setPlan(undefined); setError(''); }
   }}>
-    <summary><Trash2 size={16} aria-hidden="true" /> {en ? 'Delete my VPN' : 'Удалить мой VPN'} · {project}</summary>
+    <summary className="remove-vpn-summary"><Trash2 size={16} aria-hidden="true" /> {en ? 'Delete my VPN' : 'Удалить мой VPN'} · {project}</summary>
     <div className="guest-body" aria-busy={busy}>
       <p className="muted">{en ? 'Disconnect first. Only resources recorded at creation on this PC can be removed. The local profile is removed last. External backups remain.' :
         'Сначала отключите VPN. Можно удалить только ресурсы, создание которых записано на этом ПК. Локальный профиль удаляется последним. Внешние копии сохранятся.'}</p>

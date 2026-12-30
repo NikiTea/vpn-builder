@@ -18,8 +18,8 @@ export const MOTION_ENTER = {
 };
 
 export const MOTION_TAB = {
-  duration: 0.16,
-  ease: MOTION_EASE_OUT,
+  duration: 0.12,
+  ease: 'easeOut' as const,
 };
 
 export const MOTION_DISCLOSURE = {

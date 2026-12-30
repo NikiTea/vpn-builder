@@ -38,7 +38,13 @@ export function DsSelect({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className="ds-select-content" position="popper" sideOffset={6} align="start">
+        <Select.Content
+          className="ds-select-content"
+          position="popper"
+          sideOffset={6}
+          align="start"
+          collisionPadding={12}
+        >
           <Select.Viewport className="ds-select-viewport">
             {options.map((opt) => (
               <Select.Item key={opt.value} value={opt.value} className="ds-select-item">

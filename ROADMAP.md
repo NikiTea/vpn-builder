@@ -1,7 +1,8 @@
 # Roadmap
 
-## Implemented (up to v1.5.0)
+## Implemented (up to v1.5.1)
 
+- [x] v1.5.1 polish: direct Settings bottom tab (`settings-0-1` MIT icon), compact cloud-delete modal in Profiles, fixed power button hover contrast, scrollable viewport-clamped country dropdown, simplified jump-free tab transitions, and silent VPN stop after DPI auto-tune when previously disconnected
 - [x] Full UI redesign: starfield hero card, live session rate sparklines, country flags, custom frameless titlebar, new MIT navigation icons (via 21st.dev), desktop-proportioned `960 × 820` default window (`720px` consistent tab width), polished tactile controls, Tailwind CSS v4 utilities, and `Manrope Variable` typography
 - [x] Rust `edge-probe` v0.2.0: automatic pre-probe & ranking on `auto` connect, TLS `ClientHello` fragmentation DPI detector (`fragmentRecommended`), animated active nav icons, and color-coded ping pill
 

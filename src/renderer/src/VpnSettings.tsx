@@ -59,6 +59,7 @@ export function VpnSettings(props: VpnSettingsProps) {
   const handleTabChange = (next: SettingsSection) => {
     setActiveTab(next);
     props.onSectionChange?.(next);
+    document.querySelector('.window-content')?.scrollTo({ top: 0 });
   };
 
   const vpnActiveLock =
@@ -69,8 +70,8 @@ export function VpnSettings(props: VpnSettingsProps) {
     !!props.status?.proxyProtectionActive;
 
   const paneMotion = {
-    initial: { opacity: 0, y: 4 },
-    animate: { opacity: 1, y: 0 },
+    initial: { opacity: 0 },
+    animate: { opacity: 1 },
     transition: MOTION_TAB,
   };
 

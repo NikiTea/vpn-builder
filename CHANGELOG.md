@@ -2,6 +2,19 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1) — 2026-12-30
+
+- **Navigation & profiles polish:**
+  - Replaced the 4th bottom navigation tab ("More") with direct **Settings** (`settings-0-1` MIT icon via 21st.dev) while keeping the bottom navigation bar visible in Settings.
+  - Moved **"Delete VPN from cloud"** into a compact red button at the bottom of the **Profiles** card opening a confirmation modal.
+  - Refined the **Telegram proxy** card height and button sizing in the Devices tab.
+- **UI, dropdown & animation fixes:**
+  - Fixed power button turning dark gray on hover / active states (`VpnPowerButton.css` specificity over `base.css` `button:hover:enabled`).
+  - Fixed country selector dropdown (`DsSelect`) overflow and clipping in Settings with viewport collision padding and smooth internal scrolling.
+  - Simplified tab and settings-section transitions to a clean opacity fade (removed vertical upward jump and double-tap color flash on Proxy/TUN and bottom nav) and added subtle tactile button elevation shadows.
+- **Silent DPI auto-tune cleanup:**
+  - If VPN was disconnected before running DPI auto-tune (`myvpn:autoTuneDpi`), VPN Builder now automatically stops the test VPN session immediately after saving the winning DPI mode.
+
 ## [1.5.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.0) — 2026-12-30
 
 - **Full UI redesign:**

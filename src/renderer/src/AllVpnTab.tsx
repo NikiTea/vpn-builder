@@ -4,6 +4,7 @@ import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
 import type { ProfileOverviewItem } from '../../shared/types';
 import { useI18n } from './lib/i18nContext';
 import { MOTION_TAB } from './lib/motionTokens';
+import { RemoveVpn } from './myvpn/RemoveVpn';
 
 export interface AllVpnTabProps {
   profiles: ProfileOverviewItem[];
@@ -14,6 +15,9 @@ export interface AllVpnTabProps {
   onEditProfile: (id: string, isActive: boolean) => void;
   onAddProfile: () => void;
   onDeleteProfile: (profile: ProfileOverviewItem) => Promise<void>;
+  activeProject?: string;
+  activeProfileId?: string;
+  setBusy?: (busy: boolean) => void;
 }
 
 export function AllVpnTab({
@@ -25,10 +29,15 @@ export function AllVpnTab({
   onEditProfile,
   onAddProfile,
   onDeleteProfile,
+  activeProject,
+  activeProfileId,
+  setBusy,
 }: AllVpnTabProps) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const confirm = useRef<HTMLDialogElement>(null);
+  const cloudDelete = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<ProfileOverviewItem>();
+  const [cloudOpen, setCloudOpen] = useState(false);
 
   return (
     <motion.div
@@ -121,7 +130,40 @@ export function AllVpnTab({
             </div>
           ))}
         </div>
+        {activeProject && activeProfileId && setBusy && (
+          <div className="profiles-cloud-delete-row">
+            <button
+              type="button"
+              className="ds-btn ds-btn-ghost sm danger profiles-cloud-delete-btn"
+              disabled={busy}
+              onClick={() => {
+                setCloudOpen(true);
+                cloudDelete.current?.showModal();
+              }}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              {locale === 'en' ? 'Delete VPN from cloud' : 'Удалить VPN из облака'}
+            </button>
+          </div>
+        )}
       </section>
+      <dialog ref={cloudDelete} className="confirm-modal remove-vpn-modal"
+        onClose={() => setCloudOpen(false)}>
+        <div className="card modal-card">
+          {cloudOpen && activeProject && activeProfileId && setBusy && (
+            <RemoveVpn
+              key={activeProfileId}
+              id={activeProfileId}
+              project={activeProject}
+              busy={busy}
+              setBusy={setBusy}
+            />
+          )}
+          <div className="row-wrap modal-actions">
+            <button type="button" onClick={() => cloudDelete.current?.close()}>{tr.secCancelBtn}</button>
+          </div>
+        </div>
+      </dialog>
       <dialog ref={confirm} className="confirm-modal" aria-labelledby="delete-profile-title"
         aria-describedby="delete-profile-desc" onClose={() => setSelected(undefined)}>
         <div className="card modal-card">

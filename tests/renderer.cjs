@@ -304,7 +304,7 @@ async function checkRenderer() {
   if (document.querySelector('.dashboard-menu')) throw new Error('Old 6-tab sidebar still visible');
   if (document.querySelector('.theme-switch')) throw new Error('ThemeSwitch must be removed');
   if (!button('Все настройки')) throw new Error('Missing Все настройки button');
-  if (!button('Профили') || !button('Устройства') || !button('Ещё')) throw new Error('Missing navigation');
+  if (!button('Профили') || !button('Устройства') || !button('Настройки')) throw new Error('Missing navigation');
   if (button('Показать QR') || hasText('/test/gcore')) throw new Error('Subscription leaked on home');
   if (hasText('Telegram прокси')) throw new Error('Telegram card must be hidden by default');
   if (window.publishCalls !== 0) throw new Error('Must not auto-publish on home load');
@@ -446,13 +446,17 @@ async function checkRenderer() {
   await click('Отозвать доступ', document.querySelector('.confirm-modal[open]'));
   await waitFor(() => !document.querySelector('.guest-key') && hasText('Ключ удалён.'), 'guest revoked');
 
-  await click('Ещё');
+  await click('Профили');
+  await waitFor(() => button('Удалить VPN из облака'), 'cloud delete button in profiles');
+  await click('Удалить VPN из облака');
   await waitFor(() => document.querySelector('.remove-vpn summary'), 'personal cleanup');
   document.querySelector('.remove-vpn summary').click();
   await click('Показать план удаления');
   await waitFor(() => hasText('Pages · demo-test'), 'preview only');
   if (!button('Проверить и подтвердить удаление…').disabled) throw Error('Deletion unlocked without confirmation');
   checkOverflow('delete preview');
+  await click('Отмена', document.querySelector('.remove-vpn-modal[open]'));
+  await waitFor(() => !document.querySelector('.remove-vpn-modal[open]'), 'cloud delete modal closed');
 
   // 5. Combined VPN selector (no auto-publish, error + retry publish -> Hiddify & QR)
   await click('Главная');
@@ -536,8 +540,8 @@ async function checkRenderer() {
   await click('Устройства');
   await waitFor(() => hasText('Telegram прокси'), 'telegram visible on devices');
   checkOverflow('devices with telegram');
-  await click('Ещё');
-  await waitFor(() => button('Все настройки'), 'more');
+  await click('Настройки');
+  await waitFor(() => button('← К подключению') || button('К подключению'), 'settings');
   await click('Профили');
   await waitFor(() => button('Добавить профиль') && button('Изменить настройку'), 'profiles screen');
   const trash = document.querySelector('[aria-label="Удалить профиль Test Account"]');

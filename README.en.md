@@ -6,11 +6,11 @@
 
 **Before you start**, check whether your intended use is permitted. You need Cloudflare and Gcore accounts. [Cloudflare’s Self-Serve Agreement, section 2.2.1(j)](https://www.cloudflare.com/terms/) prohibits providing VPN or similar proxy services without express written permission. Only deploy where permitted. Free usage depends on both providers’ plans, quotas and terms. [Check Gcore pricing](https://gcore.com/pricing/edge-network).
 
-## New in [1.5.0](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.0)
+## New in [1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1)
 
-- **Full UI redesign:** new dark theme with starfield hero card, live session rate sparklines, country flags, custom frameless titlebar, `Manrope Variable` font, and `@lucasmarkes/hairline` wizard figures.
-- **New MIT navigation icons (via 21st.dev):** `home-07`, `users`, `computer-phone-sync`, and `ellipsis`.
-- **Desktop window & polished controls:** restored `960 × 820` default window (`maximizable: true`) with consistent `720px` width across tabs (compact `< 640px` mode preserved), plus upgraded Proxy/TUN toggle, profile badge, node probe, and quick-diagnostics button styling.
+- **Navigation & profiles polish:** replaced the 4th tab with direct **Settings** (`settings-0-1` MIT icon), moved cloud VPN deletion to a compact button + modal in **Profiles**, and refined the **Telegram proxy** card proportions.
+- **UI & animation fixes:** fixed power button darkening on hover/active states, fixed country selector dropdown clipping in Settings with internal scrolling, and simplified tab transitions to remove vertical jump.
+- **DPI auto-tune:** automatically stops the temporary test VPN session after saving the winning DPI mode if VPN was off before tuning.
 
 See [release notes](RELEASE_NOTES.md) and [changelog](CHANGELOG.md).
 
@@ -18,15 +18,15 @@ Language options include English and Russian. The setup screens still show Russi
 
 The desktop application is free and open source under the MIT license. Downloading it from GitHub does not require a payment card. Cloudflare and Gcore have their own account, billing and usage requirements.
 
-| Platform | Download 1.5.0 |
+| Platform | Download 1.5.1 |
 | --- | --- |
-| Windows 10/11 x64 | [Installer](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-Setup-1.5.0.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-Portable-1.5.0.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN.Builder-1.5.0-win.zip) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.0/VPN-Builder-1.5.0-arm64.tar.gz) |
+| Windows 10/11 x64 | [Installer](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-Setup-1.5.1.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-Portable-1.5.1.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN.Builder-1.5.1-win.zip) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.tar.gz) |
 
 [**Check a downloaded file**](https://nikitea.github.io/vpn-builder/en/verify/) · [Share first-launch feedback](https://github.com/NikiTea/vpn-builder/discussions/1)
 

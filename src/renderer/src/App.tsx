@@ -16,7 +16,6 @@ import { explainError, stripAnsi } from './lib/errorHints';
 import { I18nContext } from './lib/i18nContext';
 import { MOTION_ENTER, MOTION_SPRING_NAV, MOTION_TAB } from './lib/motionTokens';
 import { GuestAccess } from './myvpn/GuestAccess';
-import { RemoveVpn } from './myvpn/RemoveVpn';
 import { VpnConnection, VpnSubscription } from './MyVpn';
 import { ClearCookiesDialog, ModeChoiceDialog, ProxyDialog, UpdateBanner } from './steps/AppDialogs';
 import { CloudflareReconnectDialog } from './steps/CloudflareReconnectDialog';
@@ -328,8 +327,8 @@ export default function App() {
                 <motion.section
                   key={`${core.step}-${core.step === 4 ? core.finalTab : 'wizard'}`}
                   className="stage"
-                  initial={{ opacity: 0, y: 5 }}
-                  animate={{ opacity: 1, y: 0 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
                   transition={MOTION_TAB}
                 >
                   {core.step === 1 && (
@@ -568,15 +567,6 @@ export default function App() {
                               <button onClick={() => core.openSettings('updates')}>{tr.navSecUpdates}</button>
                             </div>
                           </section>
-                          {!isCombinedSelected && core.state?.projectName && (
-                            <RemoveVpn
-                              key={core.activeProfileId}
-                              id={core.activeProfileId}
-                              project={core.state.projectName}
-                              busy={core.busy}
-                              setBusy={core.setBusy}
-                            />
-                          )}
                           {!core.guideDismissed && guideItems.length > 0 && (
                             <HomeGuideRow
                               title={tr.guideTitle}
@@ -597,15 +587,12 @@ export default function App() {
                           onEditProfile={handleEditProfile}
                           onAddProfile={() => void core.changeProfile()}
                           onDeleteProfile={dash.handleDeleteProfile}
+                          activeProject={core.state?.projectName}
+                          activeProfileId={core.activeProfileId}
+                          setBusy={core.setBusy}
                         />
                       ) : (
-                        <motion.div
-                          key="final-settings"
-                          style={{ width: '100%' }}
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={MOTION_TAB}
-                        >
+                        <div style={{ width: '100%' }}>
                           <p className="muted" style={{ marginBottom: 10 }}>
                             VPN Builder · {BUILD_ID}
                           </p>
@@ -716,7 +703,7 @@ export default function App() {
                             onAddIp={() => void dash.handleAddIp()}
                             onRemoveIp={(index) => void dash.handleRemoveIp(index)}
                           />
-                        </motion.div>
+                        </div>
                       )}
                     </div>
                   )}
@@ -726,7 +713,7 @@ export default function App() {
           </main>
         </Suspense>
           </div>
-          {core.step === 4 && core.finalTab !== 'settings' && (
+          {core.step === 4 && (
             <DashboardNav tab={core.finalTab} busy={core.busy || dash.publishingCombined}
               onSelect={core.setFinalTab} />
           )}

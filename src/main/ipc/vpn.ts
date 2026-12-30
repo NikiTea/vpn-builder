@@ -122,6 +122,7 @@ export function registerVpnIpc(handle: TypedIpcHandle, ctx: MainContext): void {
       { label: 'Off + Chrome + TLS 1.3', tlsFragment: 'off', utlsFingerprint: 'chrome', strictTls13: true },
     ];
 
+    const wasRunning = Boolean(ctx.singbox.personal.isRunning || ctx.sysProxy.enabled || ctx.tunActive);
     const attempts: DpiAutoTuneAttempt[] = [];
     ctx.emitLog('myvpn', 'Автоподбор DPI: начинаем проверку 4 режимов (с тестом 1 МБ)…', 'info');
 
@@ -146,6 +147,9 @@ export function registerVpnIpc(handle: TypedIpcHandle, ctx: MainContext): void {
       const check = await ctx.verifyTransfer(false);
       if (check.ok) {
         const finalState = await loadState();
+        if (!wasRunning) {
+          await ctx.stopMyVpnInternal().catch(() => {});
+        }
         ctx.emitLog(
           'myvpn',
           `Автоподбор DPI: найден рабочий режим — ${candidate.label} (${check.latencyMs ?? 0} мс).`,
