@@ -30,6 +30,7 @@ function setup() {
     connectionModeConfirmed: false,
     showTelegramOnHome: false,
     selectedNodeTag: 'auto',
+    language: 'ru',
     tgProxyPort: 10808,
   };
   let status = { myVpnRunning: false, tgProxyRunning: false, bootstrapConfigured: true, bootstrapRunning: false };
@@ -597,7 +598,7 @@ fs.writeFileSync(phone, [
 ].join('\n'));
 for (const width of [390, 780, 1280]) {
   const html = execFileSync(browser, [
-    '--headless', '--disable-extensions', '--force-prefers-reduced-motion', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
+    '--headless', '--lang=ru-RU', '--disable-extensions', '--force-prefers-reduced-motion', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check',
     '--window-size=' + Math.max(width, 780) + ',900', '--user-data-dir=' + path.join(dir, 'profile'),
     '--virtual-time-budget=8000', '--dump-dom', pathToFileURL(width === 390 ? phone : file).href,
   ], { encoding: 'utf8', windowsHide: true, timeout: 40000, stdio: ['ignore', 'pipe', 'pipe'] });
