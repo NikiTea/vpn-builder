@@ -10,6 +10,8 @@ Dates below are publication dates (UTC) from GitHub Releases. Each numbered rele
 - **Settings & UI fixes:**
   - Replaced the Windows/Gcore-hanging `TCP Fragment` option in the **"Mild DPI"** 1-click preset (`SecurityTab.tsx`) with safe **`Record + Chrome`** (`tlsFragment: 'record'`, `utlsFingerprint: 'chrome'`).
   - Prevented the **"Copy"** button next to long BPB panel URLs (`AccessTab.tsx`) from wrapping across two lines (`whiteSpace: 'nowrap'`, `flexShrink: 0`).
+  - Removed the leftover **"More"** (`tools`) screen from `App.tsx` and `DashboardHeader.tsx`; **"Open tips"** now navigates to Home where `HomeGuideRow` renders.
+  - Added a compact dismissible bottom-left **"New version X.Y.Z"** pill (`App.tsx`) shown whenever any update is available, opening **Settings → Updates** on click.
 
 ## [1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1) — 2026-12-30
 

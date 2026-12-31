@@ -167,7 +167,7 @@ export default function App() {
     }
     return items;
   };
-  const guideItems = core.finalTab === 'tools' ? getGuideItems() : [];
+  const guideItems = core.finalTab === 'main' ? getGuideItems() : [];
 
   return (
     <I18nContext.Provider value={{ locale, tr }}>
@@ -564,17 +564,6 @@ export default function App() {
                             onOpenTgExternal={() => void dash.handleOpenTgExternal()}
                             onCopy={(key, val) => void core.copy(key, val)}
                           />
-                        </>
-                      ) : core.finalTab === 'tools' ? (
-                        <>
-                          <h1>{tr.navMore}</h1>
-                          <section className="card">
-                            <div className="row-wrap">
-                              <button onClick={() => core.openSettings('connection')}>{tr.allSettingsBtn}</button>
-                              <button onClick={() => core.openSettings('diagnostics')}>{tr.navTools}</button>
-                              <button onClick={() => core.openSettings('updates')}>{tr.navSecUpdates}</button>
-                            </div>
-                          </section>
                           {!core.guideDismissed && guideItems.length > 0 && (
                             <HomeGuideRow
                               title={tr.guideTitle}
@@ -616,7 +605,7 @@ export default function App() {
                             }
                             onOpenTips={() => {
                               core.setGuideDismissed(false);
-                              core.setFinalTab('tools');
+                              core.setFinalTab('main');
                             }}
                             siteToEdit={core.siteToEdit}
                             onEditRuleFromConnections={(host) => {
@@ -725,6 +714,88 @@ export default function App() {
             <DashboardNav tab={core.finalTab} busy={core.busy || dash.publishingCombined}
               onSelect={core.setFinalTab} />
           )}
+          {core.updateInfo?.updateAvailable &&
+            core.updateInfo.latestVersion &&
+            core.hiddenUpdate !== core.updateInfo.latestVersion && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  position: 'fixed',
+                  left: 16,
+                  bottom: core.step === 4 ? 76 : 16,
+                  zIndex: 45,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 8px 6px 10px',
+                  borderRadius: 999,
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--stroke)',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                  color: 'var(--text)',
+                  fontSize: 12,
+                  lineHeight: 1,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => core.openSettings('updates')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '2px 4px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'inherit',
+                    font: 'inherit',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: 'var(--accent, #2dd4bf)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>
+                    {locale === 'en'
+                      ? `New version ${core.updateInfo.latestVersion}`
+                      : `Новая версия ${core.updateInfo.latestVersion}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={locale === 'en' ? 'Hide' : 'Скрыть'}
+                  title={locale === 'en' ? 'Hide' : 'Скрыть'}
+                  onClick={core.hideUpdate}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--muted, #94a3b8)',
+                    cursor: 'pointer',
+                    fontSize: 14,
+                    lineHeight: 1,
+                    padding: 0,
+                    flexShrink: 0,
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )}
           <Toaster
             theme={core.resolvedTheme}
             position="bottom-right"

@@ -1,6 +1,6 @@
 import { useI18n } from '../lib/i18nContext';
 
-export type FinalTab = 'main' | 'all' | 'devices' | 'tools' | 'settings';
+export type FinalTab = 'main' | 'all' | 'devices' | 'settings';
 
 interface NavIconProps {
   size?: number;
@@ -110,7 +110,7 @@ export function DashboardNav({ tab, busy, onSelect }: {
   ] as const;
   return <nav className="home-nav" aria-label={tr.dashTitle}>
     {destinations.map(([id, label, Icon]) => <button key={id} type="button" disabled={busy}
-      className="ds-btn ds-btn-ghost" aria-current={tab === id || (id === 'settings' && tab === 'tools') ? 'page' : undefined}
+      className="ds-btn ds-btn-ghost" aria-current={tab === id ? 'page' : undefined}
       onClick={() => onSelect(id)}>
       <Icon strokeWidth={1.75} aria-hidden="true" size={16} />{label}
     </button>)}
