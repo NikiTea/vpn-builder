@@ -46,7 +46,7 @@ function main() {
   const notes = buildNotes(body);
   if (checkMode) {
     const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : '';
-    if (current.trim() !== notes.trim()) {
+    if (current.replace(/\r\n/g, '\n').trim() !== notes.trim()) {
       console.error('RELEASE_NOTES.md is out of date. Run: node scripts/gen-release-notes.mjs');
       process.exit(1);
     }
