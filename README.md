@@ -3,13 +3,13 @@
 **Создай собственный VPN за 4 простых шага с бесплатным приложением с открытым исходным кодом.** Без программирования, аренды VPS и платной подписки на коммерческий VPN. Следуй инструкции на Windows, macOS или Linux, затем подключи совместимый клиент на телефоне по QR-коду.
 
 **Перед настройкой:** нужны собственные аккаунты Cloudflare и Gcore.
-[Скачать релиз 1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1) · [Официальный сайт](https://nikitea.github.io/vpn-builder/) · [Проверить SHA-256](https://nikitea.github.io/vpn-builder/verify/) · [English](README.en.md)
+[Скачать релиз 1.5.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.2) · [Официальный сайт](https://nikitea.github.io/vpn-builder/) · [Проверить SHA-256](https://nikitea.github.io/vpn-builder/verify/) · [English](README.en.md)
 
 VPN Builder (MIT) использует sing-box. Мастер помогает настроить собственные Cloudflare Pages (BPB) и Gcore CDN. По умолчанию системный прокси охватывает приложения, которые его используют. Дополнительный режим TUN требует прав и зависит от маршрутов, исключений и поддержки ОС. Приложение не предоставляет готовый VPN-сервис или бесплатный безлимитный трафик.
 
 ---
 
-## Что нового в 1.5.1
+## Что нового в 1.5.2
 
 - **Навигация и профили:** 4-я вкладка «Ещё» заменена на прямые **«Настройки»** (`settings-0-1`, MIT), удаление VPN из облака вынесено в компактную кнопку в **«Профилях»**, карточка **«Telegram прокси»** стала аккуратнее.
 - **Исправления UI и анимаций:** исправлено потемнение кнопки питания при наведении, починено обрезание списка стран в настройках, упрощены переходы вкладок без «подскока» вверх.
@@ -18,19 +18,19 @@ VPN Builder (MIT) использует sing-box. Мастер помогает �
 Подробнее: [примечания к релизу](RELEASE_NOTES.md) и [история изменений](CHANGELOG.md).
 ---
 
-## Скачать версию 1.5.1
+## Скачать версию 1.5.2
 
-| Платформа | Скачать 1.5.1 |
+| Платформа | Скачать 1.5.2 |
 | --- | --- |
-| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-Setup-1.5.1.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-Portable-1.5.1.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN.Builder-1.5.1-win.zip) |
-| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.dmg) |
-| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.AppImage) |
-| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.deb) |
-| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-aarch64.rpm) |
-| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-aarch64.pacman) |
-| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/VPN-Builder-1.5.1-arm64.tar.gz) |
+| Windows 10/11 x64 | [Установщик](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-Setup-1.5.2.exe) · [Portable](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-Portable-1.5.2.exe) · [ZIP](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN.Builder-1.5.2-win.zip) |
+| macOS | [Apple Silicon](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-arm64.dmg) · [Intel](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-x64.dmg) |
+| Linux · AppImage | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-x86_64.AppImage) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-arm64.AppImage) |
+| Debian / Ubuntu | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-amd64.deb) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-arm64.deb) |
+| Fedora / openSUSE | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-x86_64.rpm) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-aarch64.rpm) |
+| Arch Linux | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-x64.pacman) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-aarch64.pacman) |
+| Linux · tar.gz | [x64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-x64.tar.gz) · [ARM64](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/VPN-Builder-1.5.2-arm64.tar.gz) |
 
-macOS-сборки не подписаны. Для запуска следуй политике безопасности macOS. Перед запуском сверь SHA-256 на [странице проверки](https://nikitea.github.io/vpn-builder/verify/) или по [файлу контрольных сумм релиза](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.1/SHA256SUMS.txt). Хеш проверяет целостность, а сам по себе не подтверждает личность издателя.
+macOS-сборки не подписаны. Для запуска следуй политике безопасности macOS. Перед запуском сверь SHA-256 на [странице проверки](https://nikitea.github.io/vpn-builder/verify/) или по [файлу контрольных сумм релиза](https://github.com/NikiTea/vpn-builder/releases/download/v1.5.2/SHA256SUMS.txt). Хеш проверяет целостность, а сам по себе не подтверждает личность издателя.
 
 **Windows x64 через Scoop:** [манифест проекта](bucket/vpn-builder.json) фиксирует версию и SHA-256 Portable EXE; это не официальный Extras bucket.
 

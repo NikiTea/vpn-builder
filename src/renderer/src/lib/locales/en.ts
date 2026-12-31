@@ -119,7 +119,7 @@ export const EN_LOCALE = {
   secDpiSub: 'One-click DPI bypass presets or manual TLS, uTLS, and DNS-over-HTTPS tuning.',
   secDpiPresetsLabel: 'Quick DPI presets (1 click)',
   secDpiStandard: 'Standard (no fragmentation)',
-  secDpiSoft: 'Mild DPI (TCP Fragment)',
+  secDpiSoft: 'Mild DPI (Record + Chrome)',
   secDpiHard: 'Strict DPI (Record + Firefox)',
   secAdguardOption: 'AdGuard (94.140.14.14 — ad filtering)',
   secUtlsLabel: 'uTLS Fingerprint',

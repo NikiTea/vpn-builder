@@ -1,6 +1,8 @@
 # Roadmap
 
-## Implemented (up to v1.5.1)
+## Implemented (up to v1.5.2)
+
+- [x] v1.5.2 hotfix: fixed `edge-probe` TLS 1.2 `ClientHello` (eliminated false `02:6d` / `dpi_reset` across all Gcore nodes), stopped mapping `tls_alert` to `dpi_reset`, switched the "Mild DPI" preset from hanging `TCP Fragment` to `Record + Chrome`, and prevented BPB Panel Copy button wrapping
 
 - [x] v1.5.1 polish: direct Settings bottom tab (`settings-0-1` MIT icon), compact cloud-delete modal in Profiles, fixed power button hover contrast, scrollable viewport-clamped country dropdown, simplified jump-free tab transitions, and silent VPN stop after DPI auto-tune when previously disconnected
 - [x] Full UI redesign: starfield hero card, live session rate sparklines, country flags, custom frameless titlebar, new MIT navigation icons (via 21st.dev), desktop-proportioned `960 × 820` default window (`720px` consistent tab width), polished tactile controls, Tailwind CSS v4 utilities, and `Manrope Variable` typography

@@ -113,11 +113,11 @@ export function AccessTab({
               const displayVal = !val ? '—' : isRevealed ? val : '••••••••••••••••';
               return (
                 <div key={label} className="ds-kv-item">
-                  <div className="ds-kv-meta">
+                  <div className="ds-kv-meta" style={{ minWidth: 0, flex: 1 }}>
                     <span className="ds-kv-label">{label}</span>
-                    <span className="ds-kv-value ds-mono">{displayVal}</span>
+                    <span className="ds-kv-value ds-mono" style={{ overflowWrap: 'anywhere' }}>{displayVal}</span>
                   </div>
-                  <div className="ds-actions">
+                  <div className="ds-actions" style={{ flexShrink: 0 }}>
                     {sensitive && val && (
                       <button
                         type="button"
@@ -133,6 +133,7 @@ export function AccessTab({
                     )}
                     <button
                       className="ds-btn ds-btn-ghost"
+                      style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                       disabled={!val || val === '—'}
                       onClick={() => onCopy(label, val)}
                     >

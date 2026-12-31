@@ -20,10 +20,12 @@ test('nodeReputation tracks healthy/stalled nodes, blacklists 16KB stalls, and s
     rep.recordNodeProbeResults([
       { ip: '185.158.211.186', ok: true, tcpMs: 40, tlsMs: 85, dpiStatus: 'ok', error: null },
       { ip: '92.223.124.32', ok: true, tcpMs: 30, tlsMs: 50, dpiStatus: 'ok', error: null }, // must keep active 16KB blacklist!
+      { ip: '92.223.84.84', ok: false, tcpMs: 25, tlsMs: 30, dpiStatus: 'tls_alert', error: 'TLS alert 02:6d' },
     ]);
 
     assert.equal(rep.isNodeBlacklisted('92.223.124.32'), true);
     assert.equal(rep.isNodeBlacklisted('92.223.40.17'), false);
+    assert.equal(rep.getNodeReputationMap()['92.223.84.84'].dpiStatus, 'unknown');
 
     const sorted = rep.sortNodesByReputation([
       ['92.223.124.32', 'Stalled Node'],

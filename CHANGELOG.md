@@ -2,6 +2,15 @@
 
 Dates below are publication dates (UTC) from GitHub Releases. Each numbered release links to the published tag; older notes remain as originally documented. See [all releases](https://github.com/NikiTea/vpn-builder/releases). The history describes changes in each version, not guarantees of current service availability.
 
+## [1.5.2](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.2) — 2026-12-31
+
+- **Fixed false `dpi_reset` across all Gcore nodes (`edge-probe` & `nodeReputation`):**
+  - Fixed `build_tls_client_hello()` in `native/edge-probe/src/main.rs` which advertised TLS 1.3 in `supported_versions` without a `key_share` extension, causing RFC 8446 servers (including Gcore) to reply with fatal alert `02:6d` (`missing_extension`). Advertised TLS 1.2 only, restoring accurate handshake probing (**17/17** live Gcore IPs healthy instead of `0/17`).
+  - Updated `src/main/nodeReputation.ts` so `tls_alert` is no longer collapsed into `dpi_reset` (mapped to `'unknown'`), preventing protocol alerts from poisoning node reputation.
+- **Settings & UI fixes:**
+  - Replaced the Windows/Gcore-hanging `TCP Fragment` option in the **"Mild DPI"** 1-click preset (`SecurityTab.tsx`) with safe **`Record + Chrome`** (`tlsFragment: 'record'`, `utlsFingerprint: 'chrome'`).
+  - Prevented the **"Copy"** button next to long BPB panel URLs (`AccessTab.tsx`) from wrapping across two lines (`whiteSpace: 'nowrap'`, `flexShrink: 0`).
+
 ## [1.5.1](https://github.com/NikiTea/vpn-builder/releases/tag/v1.5.1) — 2026-12-30
 
 - **Cleaner home screen, navigation & profiles:**

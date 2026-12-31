@@ -119,7 +119,7 @@ export const RU_LOCALE = {
   secDpiSub: 'Быстрые пресеты обхода DPI или ручная настройка TLS, uTLS и DNS-over-HTTPS.',
   secDpiPresetsLabel: 'Быстрые пресеты DPI (1 клик)',
   secDpiStandard: 'Стандарт (без фрагментации)',
-  secDpiSoft: 'Мягкий DPI (TCP Fragment)',
+  secDpiSoft: 'Мягкий DPI (Record + Chrome)',
   secDpiHard: 'Жёсткий DPI (Record + Firefox)',
   secAdguardOption: 'AdGuard (94.140.14.14 — с фильтрацией)',
   secUtlsLabel: 'Отпечаток uTLS',

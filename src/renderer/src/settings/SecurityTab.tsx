@@ -134,15 +134,15 @@ export function SecurityTab({
                 </button>
                 <button
                   type="button"
-                  className={`ds-btn ${state?.tlsFragment === 'fragment' ? 'ds-btn-primary' : ''}`}
+                  className={`ds-btn ${state?.tlsFragment === 'record' && (state?.utlsFingerprint || 'chrome') === 'chrome' ? 'ds-btn-primary' : ''}`}
                   disabled={busy}
-                  onClick={() => onSecuritySetting({ tlsFragment: 'fragment', strictTls13: true, utlsFingerprint: 'chrome' })}
+                  onClick={() => onSecuritySetting({ tlsFragment: 'record', strictTls13: true, utlsFingerprint: 'chrome' })}
                 >
                   {tr.secDpiSoft}
                 </button>
                 <button
                   type="button"
-                  className={`ds-btn ${state?.tlsFragment === 'record' ? 'ds-btn-primary' : ''}`}
+                  className={`ds-btn ${state?.tlsFragment === 'record' && state?.utlsFingerprint === 'firefox' ? 'ds-btn-primary' : ''}`}
                   disabled={busy}
                   onClick={() => onSecuritySetting({ tlsFragment: 'record', strictTls13: true, utlsFingerprint: 'firefox' })}
                 >

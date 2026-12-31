@@ -146,7 +146,8 @@ export function recordNodeProbeResults(results: RustNodeProbeItem[]): Record<str
     } else {
       entry.failCount += 1;
       entry.lastLatencyMs = undefined;
-      entry.dpiStatus = r.dpiStatus === 'dpi_reset' || r.dpiStatus === 'tls_alert' ? 'dpi_reset' : 'timeout';
+      entry.dpiStatus =
+        r.dpiStatus === 'dpi_reset' ? 'dpi_reset' : r.dpiStatus === 'tls_alert' ? 'unknown' : 'timeout';
       entry.score = clampScore(entry.score - 25);
     }
   }

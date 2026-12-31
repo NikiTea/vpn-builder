@@ -57,12 +57,12 @@ fn build_tls_client_hello(sni: &str) -> Vec<u8> {
     sni_ext.extend_from_slice(&(sni_bytes.len() as u16).to_be_bytes());
     sni_ext.extend_from_slice(sni_bytes);
 
-    // Supported versions extension (TLS 1.3 + TLS 1.2)
-    let supported_versions_ext: [u8; 9] = [
+    // Supported versions extension (TLS 1.2 only — no key_share sent, so advertising TLS 1.3
+    // triggers fatal alert 0x6d missing_extension on RFC 8446 servers like Gcore).
+    let supported_versions_ext: [u8; 7] = [
         0x00, 0x2b, // ext type: supported_versions
-        0x00, 0x05, // ext len
-        0x04,       // list len
-        0x03, 0x04, // TLS 1.3
+        0x00, 0x03, // ext len
+        0x02,       // list len
         0x03, 0x03, // TLS 1.2
     ];
 
