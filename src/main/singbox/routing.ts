@@ -72,6 +72,8 @@ export function buildDnsConfig(
     adBlockEnabled?: boolean;
     adBlockRuleSet?: boolean;
     vpnDomains?: string[];
+    uncachedDomains?: string[];
+    tunnelIPv4Only?: boolean;
     directDomains?: string[];
     inverseSplit?: { processNames: string[]; processPaths: string[] };
   }
@@ -84,6 +86,9 @@ export function buildDnsConfig(
         : { server: '94.140.14.14', serverName: 'dns.adguard-dns.com' };
 
   const dnsRules: Array<Record<string, unknown>> = [];
+  if (opts?.uncachedDomains?.length) {
+    dnsRules.push({ domain: opts.uncachedDomains, action: 'route-options', disable_cache: true });
+  }
   if (opts?.adBlockEnabled) {
     dnsRules.push({ domain_suffix: BUILTIN_AD_BLOCK_DOMAINS, action: 'reject' });
   }
@@ -94,7 +99,7 @@ export function buildDnsConfig(
     dnsRules.push({ domain_suffix: opts.directDomains, server: 'local' });
   }
   if (opts?.vpnDomains?.length) {
-    dnsRules.push({ domain_suffix: opts.vpnDomains, server: 'remote' });
+    dnsRules.push({ domain_suffix: opts.vpnDomains, server: 'remote', ...(opts.tunnelIPv4Only && { strategy: 'ipv4_only' }) });
   }
   if (opts?.inverseSplit) {
     if (opts.inverseSplit.processNames.length > 0) {
@@ -121,6 +126,7 @@ export function buildDnsConfig(
       { type: 'local', tag: 'local' },
     ],
     final: opts?.inverseSplit ? 'local' : 'remote',
+    ...(opts?.tunnelIPv4Only && !opts.inverseSplit && { strategy: 'ipv4_only' }),
   };
   if (dnsRules.length > 0) {
     dns.rules = dnsRules;
@@ -316,6 +322,12 @@ export function buildRouting(state: BuilderState, disableRemoteRuleSets = false)
   }
 
   rules.push({ ip_is_private: true, action: 'route', outbound: 'direct' });
+  if (tunEnabled) {
+    // VLESS over WebSocket is TCP-only: QUIC (UDP/443) from TUN clients would be
+    // blackholed and Chrome stalls on ERR_QUIC_PROTOCOL_ERROR before falling back.
+    // Reject UDP except DNS (hijacked above) so apps fail over to TCP immediately.
+    rules.push({ network: 'udp', action: 'reject' });
+  }
   if (customDirectDomains.length && (vpnDomains.length || isInverseSplit)) {
     rules.push({ domain_suffix: customDirectDomains, action: 'route', outbound: 'direct' });
   }
@@ -388,6 +400,13 @@ export function previewRoute(state: BuilderState, rawDomain: string, application
   const result = (outbound: unknown, reason: string) =>
     (outbound === 'direct' ? 'Напрямую' : 'Через VPN') + ' · ' + reason;
   for (const rule of route.rules) {
+    // Surface ad/tracker rejects before generic route rules so the preview does
+    // not claim a rejected domain would go direct or through the VPN.
+    if (rule.action === 'reject' && Array.isArray(rule.domain_suffix)) {
+      const rejected = (rule.domain_suffix as string[]).find((d) => domain === d || domain.endsWith('.' + d));
+      if (rejected) return 'Заблокирован (ад-блок) · домен ' + rejected;
+      continue;
+    }
     if (rule.network || rule.action !== 'route') continue;
     const suffix = (rule.domain_suffix as string[] | undefined)?.find((d) => domain === d || domain.endsWith('.' + d));
     if (suffix) return result(rule.outbound, 'домен ' + suffix);

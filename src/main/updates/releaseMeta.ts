@@ -173,6 +173,7 @@ export function selectAssetForPlatform(
   return {
     ...chosen,
     sha256: shaMap.get(chosen.name.toLowerCase()),
+    ...(slug ? { repoSlug: slug } : {}),
   };
 }
 

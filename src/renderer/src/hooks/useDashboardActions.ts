@@ -412,12 +412,13 @@ export function useDashboardActions(core: VpnCore, deploy: (domain?: string) => 
   const handleToggleMyVpn = async () => {
     if (actionLockRef.current) return;
     actionLockRef.current = true;
-    setAction('vpn');
+    const stopping = status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting;
+    setAction(stopping ? 'vpn-stop' : 'vpn');
     setBanner(null);
     setBusy(true);
     setTunPermissionDenied(false);
     try {
-      if (status?.myVpnRunning || status?.systemProxyEnabled || status?.proxyProtectionActive || status?.reconnecting) {
+      if (stopping) {
         tunnelCheckRevRef.current += 1;
         setCheckingTunnel(false);
         setTunnelCheck(null);

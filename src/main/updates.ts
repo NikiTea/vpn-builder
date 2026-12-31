@@ -588,7 +588,12 @@ export async function downloadAndVerifyUpdate(
   requireSha256 = true,
   report?: (message: string) => void
 ): Promise<UpdateDownloadResult> {
-  if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url)) {
+  // Bind downloads to the release repository so redirects cannot wander into
+  // another github.com repo while keeping only the asset-host allowlist.
+  const repoSlug = typeof asset.repoSlug === 'string' && asset.repoSlug.trim()
+    ? asset.repoSlug.trim()
+    : undefined;
+  if (!asset || typeof asset.url !== 'string' || !isAllowedGithubUrl(asset.url, repoSlug)) {
     return { ok: false, error: 'Недопустимый URL файла обновления.' };
   }
   const safeName = path.basename(asset.name || '').replace(/[^\w.\- ]+/g, '_');
@@ -620,7 +625,7 @@ export async function downloadAndVerifyUpdate(
       report?.(`Обновление · Получено ${(bytes / 1048576).toFixed(1)} МБ`);
     };
     for (let i = 0; i <= maxRedirects; i++) {
-      if (!isAllowedGithubUrl(current)) {
+      if (!isAllowedGithubUrl(current, repoSlug)) {
         return { ok: false, error: 'Запрещённый адрес перенаправления при скачивании.' };
       }
       let res: { status: number; location?: string; sha256?: string };

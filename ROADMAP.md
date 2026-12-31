@@ -1,6 +1,6 @@
 # Roadmap
 
-## Implemented (up to v1.5.2)
+## Implemented (up to v1.5.3)
 
 - [x] v1.5.2 hotfix: fixed `edge-probe` TLS 1.2 `ClientHello` (eliminated false `02:6d` / `dpi_reset` across all Gcore nodes), stopped mapping `tls_alert` to `dpi_reset`, switched the "Mild DPI" preset from hanging `TCP Fragment` to `Record + Chrome`, and prevented BPB Panel Copy button wrapping
 

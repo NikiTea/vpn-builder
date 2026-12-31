@@ -392,6 +392,7 @@ export const RU_LOCALE = {
   activeNodeDegraded: 'Узел не отвечает',
   activeNodeUnavailable: 'Ищем рабочий узел',
   activeNodeOffline: 'Нет сети',
+  systemProxyChanged: 'Системный прокси изменён',
   activeNodeUnknown: 'Нет данных от ядра',
   activeNodeReserves: 'Резервов · ',
   rulesTitle: 'Правила подключения',

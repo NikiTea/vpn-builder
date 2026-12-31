@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
+import { app } from 'electron';
 import type { BuilderState, DnsUpstream, TlsFragmentMode, UtlsFingerprint } from '../../shared/types';
 import { BOOTSTRAP_CONFIG, type BootstrapConfig } from '../bootstrap.generated';
 import { buildDnsConfig, buildRouting } from './routing';
-import { NODE_CHECK_URLS, type ClashApiConfig, type ConfigOptions, type PoolNode, type ReadyProfile } from './types';
+import { NODE_CHECK_URLS, TUN_IPV4_ADDRESS, type ClashApiConfig, type ConfigOptions, type PoolNode, type ReadyProfile } from './types';
 
 const TUN_LAN_EXCLUDE_CIDRS = [
   '10.0.0.0/8',
@@ -14,6 +15,8 @@ const TUN_LAN_EXCLUDE_CIDRS = [
 ];
 
 export function runtimeBootstrapConfig(): BootstrapConfig {
+  // Packaged builds must only use the generated config; never trust ambient env vars.
+  if (app.isPackaged) return BOOTSTRAP_CONFIG;
   const server = process.env.BOOTSTRAP_SERVER?.trim();
   const uuid = process.env.BOOTSTRAP_UUID?.trim();
   const sni = process.env.BOOTSTRAP_SNI?.trim();
@@ -162,6 +165,7 @@ export function buildPoolConfig(
   opts?: ConfigOptions
 ): Record<string, unknown> {
   const tags = pool.map((node) => node.tag);
+  const autoTags = pool.filter(node => !opts?.excludedAutoIps?.has(node.ip)).map(node => node.tag);
   const vlessOutbounds = pool.map(({ tag, ip, uuid, host }) =>
     buildVlessOutbound(tag, ip, 443, uuid, host, host, '/vl/gcore', state)
   );
@@ -199,7 +203,7 @@ export function buildPoolConfig(
       tag: 'tun-in',
       // macOS (Darwin) only accepts utun[0-9]* names; omitting interface_name lets the kernel allocate a free utunN
       ...(process.platform === 'darwin' ? {} : { interface_name: 'vpnb-tun' }),
-      address: ['172.29.42.1/30', 'fdfe:dcba:9876:42::1/126'],
+      address: [TUN_IPV4_ADDRESS + '/30', 'fdfe:dcba:9876:42::1/126'],
       auto_route: true,
       strict_route: true,
       route_exclude_address: Array.from(new Set([...excludeAddrs, ...TUN_LAN_EXCLUDE_CIDRS])),
@@ -250,6 +254,8 @@ export function buildPoolConfig(
   const config: Record<string, unknown> = {
     log: { level: 'warn', timestamp: false },
     dns: buildDnsConfig(primaryOutbound, state.dnsUpstream, {
+      uncachedDomains: tunEnabled ? NODE_CHECK_URLS.map(url => new URL(url).hostname) : undefined,
+      tunnelIPv4Only: tunEnabled,
       adBlockEnabled,
       adBlockRuleSet: useRemoteRuleSets && adBlockEnabled,
       vpnDomains: directByDefault ? vpnDomains : undefined,
@@ -274,7 +280,7 @@ export function buildPoolConfig(
       {
         type: 'urltest',
         tag: 'auto',
-        outbounds: tags,
+        outbounds: autoTags.length ? autoTags : tags,
         url: NODE_CHECK_URLS[0],
         interval: '1m',
         tolerance: 50,
@@ -300,6 +306,7 @@ export function buildPoolConfig(
           JSON.stringify([
             state.projectName,
             mode,
+            autoTags,
             pool.map((n) => [n.tag, n.profileId, n.ip, n.host, n.uuid]),
           ])
         )

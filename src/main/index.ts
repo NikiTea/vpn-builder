@@ -216,7 +216,7 @@ function registerIpcHandlers(): void {
 
 const gotLock = app.requestSingleInstanceLock();
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
-  app.setAppUserModelId('com.nikitea.vpnbuilder');
+  app.setAppUserModelId('dev.vpnbuilder.app');
 }
 if (!gotLock) {
   if (typeof app.exit === 'function') {

@@ -85,7 +85,6 @@ export function registerStateSecurityIpc(handle: TypedIpcHandle, ctx: MainContex
     }
     if (typeof patch.hotkey === 'string' && patch.hotkey.length <= 64 && !/[\r\n\0]/.test(patch.hotkey)) {
       allowed.hotkey = patch.hotkey.trim();
-      ctx.registerVpnHotkey(allowed.hotkey);
     }
     if (patch.language === 'auto' || patch.language === 'ru' || patch.language === 'en') {
       allowed.language = patch.language;
@@ -97,6 +96,9 @@ export function registerStateSecurityIpc(handle: TypedIpcHandle, ctx: MainContex
       allowed.backgroundWaves = patch.backgroundWaves;
     }
     const updated = await updateState(allowed);
+    // Register the hotkey only after the state is safely saved, so a failed
+    // write can never leave the global shortcut out of sync with state.json.
+    if (allowed.hotkey !== undefined) ctx.registerVpnHotkey(allowed.hotkey);
     ctx.syncLogSecrets(updated);
     if (allowed.autoFailoverIp !== undefined) ctx.nodeHealth?.refresh();
     ctx.syncTray();

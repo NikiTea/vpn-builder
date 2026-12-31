@@ -59,7 +59,7 @@ export async function guestAccess(ctx: MainContext, profileId: string, action: G
     if (action.type === 'revoke') {
       const res = await cfRequest(token, base + '/values/' + KEY + action.id, { ...opts, method: 'DELETE' });
       if (!res.ok || !res.data?.success) throw new Error('Revoke failed');
-      const auxiliary: string[] = ['vb-guest-pause-' + action.id, 'vb-guest-seen-' + action.id];
+      const auxiliary: string[] = ['vb-guest-pause-' + action.id, 'vb-guest-exhausted-' + action.id, 'vb-guest-seen-' + action.id];
       let usageCursor = '';
       let usagePages = 0;
       const usagePrefix = 'vb-guest-usage-' + action.id + '-';

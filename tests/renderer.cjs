@@ -356,8 +356,12 @@ async function checkRenderer() {
   await click('Повторить загрузку правил');
   await waitFor(() => !hasText('Повторить загрузку правил'), 'rules recovered');
 
-  window.setPhase('offline');
-  await waitFor(() => hasText('Нет сети'), 'offline status');
+  for (const [phase, title] of [['checking', 'Проверяем связь…'], ['unavailable', 'Нет ответа через VPN'], ['offline', 'Нет сети'], ['proxy-changed', 'Системный прокси изменён']]) {
+    window.setPhase(phase);
+    await waitFor(() => document.querySelector('.connection-state')?.textContent === title, phase + ' headline');
+    const power = document.querySelector('.vpn-orb-btn');
+    if (power.disabled || power.dataset.state === 'connected') throw new Error('Unverified route shown as connected or cannot stop');
+  }
   window.setPhase('ready');
   await waitFor(() => hasText('Связь восстановлена'), 'automatic recovery');
   if (window.transferCalls) throw new Error('Recovery ran a full test');

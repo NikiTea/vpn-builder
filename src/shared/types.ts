@@ -46,6 +46,7 @@ export interface UpdateAssetInfo {
   url: string;
   size: number;
   sha256?: string;
+  repoSlug?: string;
 }
 
 export interface UpdateInfo {
@@ -178,7 +179,7 @@ export interface NodeHealthStatus {
   serviceGoal?: ServiceGoal;
   mode: string;
   active?: VpnNode;
-  phase: 'checking' | 'ready' | 'degraded' | 'unavailable' | 'offline' | 'unknown';
+  phase: 'checking' | 'ready' | 'degraded' | 'unavailable' | 'offline' | 'unknown' | 'proxy-changed';
   checkedAt?: number;
   reserves: number;
   delays: Record<string, number | null>;

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Terminal } from 'lucide-react';
 import type { AppLogEvent } from '../../shared/types';
 import { MOTION_DISCLOSURE } from './lib/motionTokens';
 import { explainError, stripAnsi } from './lib/errorHints';
@@ -30,6 +30,22 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({
   const stickToBottomRef = useRef(true);
   const lastLog = logs.length > 0 ? logs[logs.length - 1] : null;
   const errorCount = useMemo(() => logs.filter((l) => l.level === 'error').length, [logs]);
+  const [copied, setCopied] = useState(false);
+  const copyLogs = async () => {
+    if (!logs.length || copied) return;
+    const text = logs
+      .map((l) => `[${l.time}] [${l.source}] ${stripAnsi(l.message)}`)
+      .join('\n');
+    try {
+      const ok = await window.vpnApi.copyText(text);
+      if (ok) {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      }
+    } catch {
+      // Copy is best-effort; ignore failures.
+    }
+  };
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -57,6 +73,19 @@ export const ConsoleDrawer = React.memo(function ConsoleDrawer({
           <span className={`console-pill ${errorCount > 0 ? 'console-pill-err' : ''}`}>
             {logs.length}
           </span>
+          {open && logs.length > 0 && (
+            <span
+              role="button"
+              tabIndex={0}
+              aria-label={locale === 'en' ? 'Copy logs' : 'Скопировать логи'}
+              title={locale === 'en' ? 'Copy logs' : 'Скопировать логи'}
+              className="console-copy-btn"
+              onClick={(e) => { e.stopPropagation(); void copyLogs(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); void copyLogs(); } }}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+            </span>
+          )}
         </span>
         {lastLog && !open && (
           <span className={`console-preview ds-mono ${lastLog.level}`}>

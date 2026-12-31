@@ -10,6 +10,7 @@ import './components/Starfield.css';
 interface ErrorBoundaryState {
   error: Error | null;
   stopping: boolean;
+  exporting: boolean;
   stopMessage: string;
 }
 
@@ -23,7 +24,7 @@ function isEnglishUi(): boolean {
 }
 
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null, stopping: false, stopMessage: '' };
+  state: ErrorBoundaryState = { error: null, stopping: false, exporting: false, stopMessage: '' };
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return { error };
@@ -32,6 +33,31 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
   componentDidCatch(error: Error) {
     console.error('[VPN Builder] Unhandled renderer error:', error);
   }
+
+  handleExportDiagnostics = async () => {
+    if (this.state.exporting) return;
+    const en = isEnglishUi();
+    this.setState({ exporting: true, stopMessage: '' });
+    try {
+      const result = await window.vpnApi?.exportDiagnostics();
+      this.setState({
+        stopMessage: result?.ok
+          ? en
+            ? `Diagnostics bundle saved: ${result.path}`
+            : `Диагностический бандл сохранён: ${result.path}`
+          : result?.canceled
+            ? ''
+            : en
+              ? `Failed to export diagnostics: ${result?.error ?? 'unknown error'}`
+              : `Не удалось сохранить диагностику: ${result?.error ?? 'неизвестная ошибка'}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setState({ stopMessage: en ? `Failed to export diagnostics: ${msg}` : `Не удалось сохранить диагностику: ${msg}` });
+    } finally {
+      this.setState({ exporting: false });
+    }
+  };
 
   handleEmergencyStop = async () => {
     if (this.state.stopping) return;
@@ -66,6 +92,17 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, Error
             <button type="button" className="primary" onClick={() => window.location.reload()}>
               {en ? 'Reload' : 'Перезагрузить'}
             </button>
+            {window.vpnApi && (
+              <button
+                type="button"
+                disabled={this.state.exporting}
+                onClick={() => void this.handleExportDiagnostics()}
+              >
+                {this.state.exporting
+                  ? en ? 'Exporting…' : 'Сохраняем…'
+                  : en ? 'Export diagnostics' : 'Сохранить диагностику'}
+              </button>
+            )}
             {window.vpnApi && (
               <button
                 type="button"

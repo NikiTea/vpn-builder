@@ -4,7 +4,7 @@ import { Clock3, Power } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import './VpnPowerButton.css';
 
-export type VpnOrbState = 'disconnected' | 'connecting' | 'reconnecting' | 'connected';
+export type VpnOrbState = 'disconnected' | 'connecting' | 'reconnecting' | 'checking' | 'unavailable' | 'connected';
 
 export interface VpnPowerButtonProps {
   state: VpnOrbState;
@@ -63,7 +63,7 @@ export function VpnPowerButton({
 
   const pending = state === 'connecting' || state === 'reconnecting' || busy;
   return (
-    <div className="vpn-orb-wrapper" data-state={state} data-live={connected && !busy} data-pending={pending}>
+    <div className="vpn-orb-wrapper" data-state={state} data-live={state === 'connected' && !busy} data-pending={pending}>
       <Starfield />
       <div className="vpn-orb-caption">
         <div className="connection-kicker">

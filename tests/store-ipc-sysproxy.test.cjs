@@ -157,6 +157,7 @@ function createIndexHarness(options = {}) {
   };
 
   const mockSysProxy = class {
+    async isWindowsProxyApplied() { return this.enabled; }
     constructor() {
       this.enabled = false;
       sysProxyState.instance = this;

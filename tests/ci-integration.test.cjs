@@ -232,8 +232,8 @@ test('CI dry-run: killSwitch generates valid non-privileged commands for Windows
   assert.equal(macEnable.length, 3);
   assert.equal(macEnable[0].bin, 'pfctl');
   assert.ok(macEnable[0].stdin.includes('pass out quick on lo0 all'));
-  assert.ok(macEnable[0].stdin.includes('pass out quick to 185.158.211.186'));
-  assert.ok(macEnable[0].stdin.includes('pass out quick to 2001:db8::1'));
+  assert.ok(macEnable[0].stdin.includes('pass out quick inet to 185.158.211.186'));
+  assert.ok(macEnable[0].stdin.includes('pass out quick inet6 to 2001:db8::1'));
   assert.ok(macEnable[0].stdin.includes('pass out quick from { 172.29.42.0/30, fdfe:dcba:9876:42::/126 } all'));
   assert.ok(macEnable[0].stdin.includes('block drop out all'));
   assert.ok(macEnable[1].stdin.includes('anchor "com.vpnbuilder.killswitch"'));

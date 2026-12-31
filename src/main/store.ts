@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
 import type { BuilderState, ProfileOverviewItem, ProfileSummary } from '../shared/types';
-import { decryptPortableBackup, encryptPortableBackup } from './cryptoBackup';
+import { decryptPortableBackup, encryptPortableBackup, normalizeNameServers } from './cryptoBackup';
+export { normalizeNameServers };
 
 export const DEFAULT_GCORE_NODES: Array<[string, string]> = [
   ['92.223.84.84', '🇳🇱 Нидерланды (Амстердам)'],
@@ -719,9 +720,9 @@ function normalizeBuilderState(
   }
 
   if (hasOwn(raw, 'nameServers') && raw.nameServers !== undefined) {
-    const val = raw.nameServers;
-    if (Array.isArray(val) && val.every((item) => typeof item === 'string')) {
-      state.nameServers = val.slice();
+    const normalized = normalizeNameServers(raw.nameServers);
+    if (normalized) {
+      state.nameServers = normalized;
     } else {
       migrated = true;
     }
@@ -910,7 +911,14 @@ export interface OwnedResources {
 }
 export function createdResources(): OwnedResources {
   const file = path.join(getUserDataDir(), 'created-resources.json');
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  if (!fs.existsSync(file)) return {};
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as OwnedResources) : {};
+  } catch {
+    // Corrupt receipts file: start fresh rather than breaking deploy/record flows.
+    return {};
+  }
 }
 export function recordResources(patch: Partial<OwnedResources>) {
   const file = path.join(getUserDataDir(), 'created-resources.json');
@@ -925,7 +933,15 @@ export async function assertExclusiveResources(state: BuilderState) {
   const index = readProfileIndex();
   for (const id of index.ids) {
     if (id === index.activeId || !fs.existsSync(getStatePath(id))) continue;
-    const other = (await decodeState(readDiskState(getStatePath(id)))).data as Partial<BuilderState>;
+    let otherData: unknown;
+    try {
+      otherData = (await decodeState(readDiskState(getStatePath(id)))).data;
+    } catch {
+      // Never leak keyring/decryption internals; an unreadable profile simply
+      // cannot prove exclusivity.
+      throw new Error('Профиль не читается или занят другим профилем.');
+    }
+    const other = otherData as Partial<BuilderState> | null;
     if (!other || typeof other !== 'object' ||
         (state.kvNamespaceId && other.kvNamespaceId === state.kvNamespaceId) ||
         (state.mainDomain && other.mainDomain === state.mainDomain) ||

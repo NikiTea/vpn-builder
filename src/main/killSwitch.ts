@@ -338,7 +338,9 @@ export function buildKillSwitchCommands(
     const anchorLines = [
       'pass out quick on lo0 all',
       'pass out quick to { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fe80::/10 }',
-      ...safeIps.map((ip) => `pass out quick to ${ip}`),
+      // Scope each allowed node IP to its own address family so a v4 node rule
+      // never matches a v6 destination (and vice versa) on dual-stack hosts.
+      ...safeIps.map((ip) => `pass out quick ${net.isIP(ip) === 4 ? 'inet' : 'inet6'} to ${ip}`),
       'pass out quick from { 172.29.42.0/30, fdfe:dcba:9876:42::/126 } all',
       'block drop out all',
     ];

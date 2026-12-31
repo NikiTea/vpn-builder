@@ -437,7 +437,8 @@ export default function App() {
                             noNodes={core.noNodes}
                             status={core.status}
                             busy={core.busy}
-                            toggling={core.busy && core.action === 'vpn'}
+                            toggling={core.busy && (core.action === 'vpn' || core.action === 'vpn-stop')}
+                            stopping={core.action === 'vpn-stop'}
                             connectionMode={core.state?.connectionMode || 'proxy'}
                             elevated={core.isElevated}
                             nodes={core.state?.nodes || []}

@@ -1,6 +1,29 @@
 import crypto from 'node:crypto';
 import type { BuilderState } from '../shared/types';
 
+// Shared nameServers validator used by both the normal store path and portable
+// backup import so both reject oversized/malformed DNS entries identically.
+export function normalizeNameServers(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length > 10) return null;
+  if (!raw.every((item) =>
+    typeof item === 'string' &&
+    item.trim().length > 0 &&
+    item.trim().length <= 253 &&
+    !/[\r\n\0]/.test(item)
+  )) {
+    return null;
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw as string[]) {
+    const cleaned = item.trim();
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
 const BACKUP_FORMAT = 'vpn-builder-portable-backup' as const;
 const BACKUP_VERSION = 1 as const;
 const BACKUP_KDF = 'scrypt' as const;
@@ -235,12 +258,11 @@ function sanitizePortableState(raw: BuilderState): BuilderState {
       clean[key] = s[key] as string;
     }
   }
-  if (
-    hasOwnProp(s, 'nameServers') &&
-    Array.isArray(s.nameServers) &&
-    s.nameServers.every((item) => typeof item === 'string')
-  ) {
-    clean.nameServers = (s.nameServers as string[]).slice();
+  // Same shared validator as the normal store path: identical rules for
+  // imported backups and regular saves (length limits, CRLF/NUL, dedupe).
+  const normalizedServers = normalizeNameServers(s.nameServers);
+  if (normalizedServers) {
+    clean.nameServers = normalizedServers;
   }
   if (
     hasOwnProp(s, 'tgProxyPort') &&

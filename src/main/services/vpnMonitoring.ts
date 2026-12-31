@@ -2,9 +2,10 @@ import { app, net as electronNet, session } from 'electron';
 import type { TransferCheckResult, VpnRecovery } from '../../shared/types';
 import { setWizardBrowserProxyUpstream } from '../externalBrowser';
 import { diagnoseConnectionPath } from '../gcoreTest';
-import { probeVpnNode, probeVpnNodePayload, scanCleanIps, verifyTunnelTransfer } from '../netTests';
+import { inspectConnections, probeVpnNode, probeVpnNodePayload, scanCleanIps, verifyTunnelTransfer } from '../netTests';
+import { probeTunDns } from '../netTests/tunDns';
 import { NodeHealth } from '../nodeHealth';
-import { recordNodeHealthy, recordNodeStall } from '../nodeReputation';
+import { isNodeBlacklisted, recordNodeHealthy, recordNodeStall } from '../nodeReputation';
 import { probeService } from '../serviceTest';
 import { NODE_CHECK_URLS, type SingboxInstanceName } from '../singbox/types';
 import { getActiveProfileId, listProfiles, loadState, updateState } from '../store';
@@ -35,7 +36,7 @@ function extractRemoteIp(msg: string): string | undefined {
   return ip;
 }
 const TUNNEL_DNS_TLS_FAIL_RE =
-  /dns:\s*exchange failed.*(?:x509:|client connection force closed|context deadline exceeded|i\/o timeout)|cannot validate certificate for/i;
+  /dns:\s*exchange failed.*(?:x509:|client connection force closed|use of closed network connection|context deadline exceeded|i\/o timeout)|cannot validate certificate for/i;
 const BENIGN_IPV6_DIRECT_RE =
   /outbound\/direct\[direct\]:\s*dial\s+(?:tcp|udp)\s+\[[^\]]+\]:\d+:.*(?:unreachable network|network is unreachable)/i;
 const BENIGN_SINKHOLE_DIRECT_RE =
@@ -81,6 +82,9 @@ export async function diagnoseConnection(
     const active = ctx.nodeHealth?.status.active;
     const pool = ctx.singbox.personalPool;
     if (!active || !pool) return { ok: false, error: 'Дождитесь проверки активного узла.' };
+    if (!await probeTunDns(AbortSignal.timeout(4000)).catch(() => false)) {
+      return { ok: false, error: 'DNS через TUN не ответил.' };
+    }
     for (const url of NODE_CHECK_URLS) {
       if (!current() || ctx.nodeHealth?.status.active?.tag !== active.tag) break;
       const latencyMs = await probeVpnNode(
@@ -98,6 +102,9 @@ export async function diagnoseConnection(
   if (ctx.diagnosePromise) return ctx.diagnosePromise;
   ctx.diagnosePromise = (async () => {
     try {
+      if (process.platform === 'win32' && !await ctx.sysProxy.isWindowsProxyApplied(port)) {
+        return { ok: false, error: 'Системный прокси Windows отключён или изменён.' };
+      }
       const probe = session.fromPartition('vpn-builder-diagnostics');
       await probe.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}` });
       await probe.closeAllConnections();
@@ -280,6 +287,17 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
     urls: NODE_CHECK_URLS,
     probe: probeVpnNode,
     payloadProbe: probeVpnNodePayload,
+    probeActiveDns: ctx.tunActive ? probeTunDns : undefined,
+    canAutoSelect: node => !isNodeBlacklisted(node.ip) || pool.nodes.every(candidate => isNodeBlacklisted(candidate.ip)),
+    systemProxyApplied: !ctx.tunActive && process.platform === 'win32'
+      ? () => ctx.sysProxy.isWindowsProxyApplied(ctx.singbox.personal.port!)
+      : undefined,
+    closeFailedConnections: async (tag, signal) => {
+      const connections = await inspectConnections(clashPort, clashSecret, undefined, signal);
+      await Promise.allSettled(connections
+        .filter(connection => connection.chain.includes(tag))
+        .map(connection => inspectConnections(clashPort, clashSecret, connection.id, signal)));
+    },
     serviceProbe: probeService,
     current,
     online: () => electronNet?.isOnline?.() ?? true,
@@ -366,7 +384,7 @@ export async function startMonitoring(ctx: MainContext): Promise<void> {
       interruptedAt = undefined;
       recordNodeHealthy(node.ip, ctx.nodeHealth?.status.delays?.[node.tag] ?? undefined);
       if (current()) void ctx.verifyRecovery('backup-node');
-      ctx.emitLog('myvpn', 'Резервный узел подтверждён: ' + node.ip);
+      ctx.emitLog('myvpn', 'Выбран резервный узел: ' + node.ip);
       if (Date.now() - ctx.lastNodeNotification >= 30_000) {
         ctx.lastNodeNotification = Date.now();
         ctx.notifyUser(

@@ -392,6 +392,7 @@ export const EN_LOCALE = {
   activeNodeDegraded: 'Node not responding',
   activeNodeUnavailable: 'Searching for healthy node',
   activeNodeOffline: 'Offline',
+  systemProxyChanged: 'System proxy changed',
   activeNodeUnknown: 'No core telemetry',
   activeNodeReserves: 'Backups · ',
   rulesTitle: 'Connection Rules',

@@ -63,13 +63,19 @@ test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy 
           adBlock,
           splitMode,
           connectionMode: 'tun',
-        });
+        }, undefined, { excludedAutoIps: new Set(['92.223.84.84']) });
         const label = `tun,split=${splitMode},adBlock=${adBlock},fragment=${tlsFragment}`;
         const tunInbound = cfg.inbounds.find((i) => i.type === 'tun');
         assert.ok(tunInbound, 'expected tun inbound');
         assert.equal(tunInbound.interface_name, 'vpnb-tun');
         assert.equal(tunInbound.auto_route, true);
         assert.equal(tunInbound.strict_route, true);
+        assert.deepEqual(Array.from(cfg.outbounds.find(o => o.tag === 'auto').outbounds), ['node-2']);
+        assert.ok(cfg.outbounds.find(o => o.tag === 'proxy').outbounds.includes('node-1'));
+        const dnsProbeRule = cfg.dns.rules.find(rule => rule.disable_cache);
+        assert.equal(cfg.dns.strategy, 'ipv4_only');
+        assert.equal(dnsProbeRule.action, 'route-options');
+        assert.ok(dnsProbeRule.domain.includes('www.gstatic.com'));
         assert.equal('stack' in tunInbound, false, 'stack must be omitted for sing-box 1.14');
         assert.deepEqual(Array.from(tunInbound.route_exclude_address), [
           '92.223.84.84/32',
@@ -86,6 +92,13 @@ test('real sing-box.exe validates TUN config matrix (no stack) and leaves proxy 
         assert.equal(cfg.route.rules[1].action, 'hijack-dns');
         assert.deepEqual(Array.from(cfg.route.rules[2].process_name), ['sing-box.exe', 'sing-box']);
         assert.equal(cfg.route.rules[2].outbound, 'direct');
+
+        // VLESS-over-WS is TCP-only: TUN mode must reject UDP early so QUIC
+        // (UDP/443) fails fast instead of blackholing (ERR_QUIC_PROTOCOL_ERROR).
+        const udpRejectIndex = cfg.route.rules.findIndex((rule) => rule.action === 'reject' && rule.network === 'udp');
+        assert.ok(udpRejectIndex > 1, 'TUN mode must include an early UDP reject rule');
+        // DNS is hijacked before this point, so QUIC rejects never affect DoH.
+        assert.equal(cfg.route.rules[1].action, 'hijack-dns');
 
         checkWithSingbox(cfg, label);
       }

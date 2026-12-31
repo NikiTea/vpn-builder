@@ -114,6 +114,11 @@ export function GuestAccess({ profileId, host, enabled, busy, setBusy, enable, c
             <p className="muted">{tr.guestHint}</p>
             <form className="guest-form" onSubmit={event => {
               event.preventDefault();
+              if (name.trim() && minutes === '0' && !window.confirm(
+                en
+                  ? 'This key never expires and works until revoked. Continue?'
+                  : 'Ключ без срока действия и работает до отзыва. Всё равно продолжить?'
+              )) return;
               if (name.trim()) void manage({ type: 'create', name: name.trim(), minutes: Number(minutes), activity, metered,
                 limit: metered && limit ? Number(limit) * 1048576 : undefined });
             }}>
@@ -152,7 +157,10 @@ export function GuestAccess({ profileId, host, enabled, busy, setBusy, enable, c
               <strong>
                 {tr.guestList}
                 {keys && keys.length > 0 && (() => {
-                  const activeNow = keys.filter(k => k.activity && !k.paused && k.lastSeen && now - k.lastSeen < 120000).length;
+                  const activeNow = keys.filter(k => {
+                    const isExhausted = !!k.limit && (k.used || 0) >= k.limit;
+                    return k.activity && !k.paused && !isExhausted && k.expiresAt > now && k.lastSeen && now - k.lastSeen < 120000;
+                  }).length;
                   return (
                     <span className="muted" style={{ fontWeight: 400, marginLeft: 6 }}>
                       · {keys.length}{activeNow > 0 ? (en ? ` (${activeNow} active)` : ` (в сети: ${activeNow})`) : ''}

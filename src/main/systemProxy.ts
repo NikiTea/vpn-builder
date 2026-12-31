@@ -303,6 +303,11 @@ export class SystemProxyManager {
     };
   }
 
+  async isWindowsProxyApplied(port: number): Promise<boolean> {
+    const config = await this.readWindowsProxy();
+    return config.proxyEnable === 1 && config.proxyServer === `127.0.0.1:${port}` && !config.autoConfigUrl;
+  }
+
   private async enableWindows(port: number): Promise<void> {
     const appliedServer = `127.0.0.1:${port}`;
     if (!this.winBackup) {

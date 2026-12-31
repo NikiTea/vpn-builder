@@ -702,6 +702,23 @@
   color: var(--dim);
   flex-shrink: 0;
 }
+.console-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--dim);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.console-copy-btn:hover,
+.console-copy-btn:focus-visible {
+  color: var(--text);
+  background: var(--hover, rgba(255, 255, 255, 0.06));
+}
 .console-drawer-motion {
   overflow: hidden;
 }

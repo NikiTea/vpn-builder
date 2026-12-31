@@ -7,14 +7,32 @@ const __guestSeen = new Map();
 const __meters = new Map();
 async function __meter(env, ctx, id, grant) {
   const prefix = "vb-guest-usage-" + id + "-";
+  const exhaustedKey = "vb-guest-exhausted-" + id;
   let m = __meters.get(id);
   if (!m) {
     if (__meters.size >= 256) __meters.delete(__meters.keys().next().value);
-    m = { key: prefix + crypto.randomUUID(), local: 0, remote: 0, last: 0, pending: false };
+    m = { key: prefix + crypto.randomUUID(), local: 0, remote: 0, last: 0, pending: false, exhausted: false, marked: false };
     __meters.set(id, m);
   }
+  const expiry = () => grant.expiresAt === Number.MAX_SAFE_INTEGER ? {} :
+    { expiration: Math.max(Math.ceil(grant.expiresAt / 1000), Math.ceil(Date.now()/1000) + 65) };
+  const flushNow = async (markExhausted) => {
+    const exp = expiry();
+    if (m.local > 0) {
+      await env.kv.put(m.key, "1", { ...exp, metadata: { bytes: m.local } });
+    }
+    if (markExhausted && !m.marked) {
+      m.marked = true;
+      await env.kv.put(exhaustedKey, "1", exp);
+    }
+  };
+  const trip = () => {
+    if (!grant.limit) return;
+    m.exhausted = true;
+    ctx.waitUntil(flushNow(true).catch(() => { m.marked = false; }));
+  };
   const refresh = async () => {
-    if (!grant.limit || Date.now() - m.last < 30000) return;
+    if (!grant.limit || m.exhausted || Date.now() - m.last < 10000) return;
     let other = 0, cursor;
     do {
       const page = await env.kv.list({ prefix, cursor });
@@ -26,24 +44,28 @@ async function __meter(env, ctx, id, grant) {
     } while (cursor);
     m.remote = other;
     m.last = Date.now();
+    if (m.remote + m.local >= grant.limit) trip();
   };
   await refresh();
-  const allow = n => !grant.limit || m.remote + m.local + n <= grant.limit;
+  const allow = n => !m.exhausted && (!grant.limit || m.remote + m.local + n <= grant.limit);
   const count = n => {
-    if (!Number.isSafeInteger(n) || !allow(n)) return false;
+    if (!Number.isSafeInteger(n)) return false;
+    if (!allow(n)) {
+      trip();
+      return false;
+    }
     m.local += n;
+    if (grant.limit && m.remote + m.local >= grant.limit) trip();
     if (!m.pending) {
       m.pending = true;
       ctx.waitUntil((async () => {
         try {
           let snapshot;
           do {
-            await new Promise(resolve => setTimeout(resolve, 15000));
+            if (!m.exhausted) await new Promise(resolve => setTimeout(resolve, 5000));
             snapshot = m.local;
-            const expiry = grant.expiresAt === Number.MAX_SAFE_INTEGER ? {} :
-              { expiration: Math.max(Math.ceil(grant.expiresAt / 1000), Math.ceil(Date.now()/1000) + 65) };
-            await env.kv.put(m.key, "1", { ...expiry, metadata: { bytes: snapshot } });
-          } while (m.local !== snapshot);
+            await env.kv.put(m.key, "1", { ...expiry(), metadata: { bytes: snapshot } });
+          } while (m.local !== snapshot && !m.exhausted);
           m.failed = false;
         } catch { m.failed = true; }
         finally { m.pending = false; }
@@ -51,7 +73,7 @@ async function __meter(env, ctx, id, grant) {
     }
     return !m.failed || !grant.limit;
   };
-  return { count, refresh, full: () => !allow(1) };
+  return { count, refresh, full: () => m.exhausted || !allow(1) };
 }
 async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
   const match = /^[/]guest[/]([A-Za-z0-9_-]{32})[/](sub|ws)$/.exec(url.pathname);
@@ -63,7 +85,9 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
   const key = "vb-guest-key-" + id;
   const read = async () => {
     const value = await env.kv.get(key, "json");
-    if (value && await env.kv.get("vb-guest-pause-" + id)) return null;
+    if (!value) return null;
+    if (await env.kv.get("vb-guest-pause-" + id)) return null;
+    if (value.limit && await env.kv.get("vb-guest-exhausted-" + id)) return null;
     return value;
   };
   let grant;
@@ -141,7 +165,7 @@ async function __guestRequest(request, env, ctx, url, host, nodes, fp) {
         if (!latest || latest.uuid !== grant.uuid || latest.expiresAt !== grant.expiresAt) return close();
         watch();
       } catch { close(); }
-    }, Math.min(authenticated ? 60000 : 10000, grant.expiresAt - Date.now()));
+    }, Math.min(authenticated ? (grant.limit ? 15000 : 60000) : 10000, grant.expiresAt - Date.now()));
   };
   const uuidBytes = value => Uint8Array.from(value.replace(/-/g, "").match(/../g), part => parseInt(part, 16));
   const send = data => {

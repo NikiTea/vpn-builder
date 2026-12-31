@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { TrafficStats } from '../../shared/types';
 
-export async function inspectConnections(port: number, secret: string, closeId?: string) {
+export async function inspectConnections(port: number, secret: string, closeId?: string, signal?: AbortSignal) {
   if (closeId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(closeId)) {
     throw new Error('Invalid connection');
   }
@@ -9,7 +9,7 @@ export async function inspectConnections(port: number, secret: string, closeId?:
     method: closeId ? 'DELETE' : 'GET',
     headers: { Authorization: 'Bearer ' + secret },
     redirect: 'error',
-    signal: AbortSignal.timeout(3500),
+    signal: signal ?? AbortSignal.timeout(3500),
   });
   if (!response.ok) throw new Error('Connection API unavailable');
   if (closeId) return [];

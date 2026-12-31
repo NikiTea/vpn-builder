@@ -56,10 +56,23 @@ export function VpnSettings(props: VpnSettingsProps) {
     if (props.initialSection) setActiveTab(props.initialSection);
   }, [props.initialSection]);
 
+  const scrollSettingsToTop = () => {
+    // Reset the shared scroll container so a newly opened section always starts
+    // at the top instead of inheriting the previous section's scroll offset.
+    document.querySelector('.window-content')?.scrollTo({ top: 0 });
+  };
+
   const handleTabChange = (next: SettingsSection) => {
+    if (next === activeTab) {
+      scrollSettingsToTop();
+      return;
+    }
     setActiveTab(next);
     props.onSectionChange?.(next);
-    document.querySelector('.window-content')?.scrollTo({ top: 0 });
+    scrollSettingsToTop();
+    // The new pane can render taller/shorter after layout; reset once more on
+    // the next frame so the sticky sidebar and content start from the top.
+    requestAnimationFrame(scrollSettingsToTop);
   };
 
   const vpnActiveLock =

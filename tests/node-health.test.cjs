@@ -21,10 +21,6 @@ function fixture(t, options = {}) {
   const fetch = async (url, request) => {
     assert.equal(request.headers.Authorization, 'Bearer control-secret');
     assert.equal(request.redirect, 'error');
-    if (request.method === 'DELETE') {
-      assert.equal(url, 'http://127.0.0.1:18090/connections');
-      return { ok: true };
-    }
     if (request.method === 'PUT') {
       assert.equal(url, 'http://127.0.0.1:18090/proxies/proxy');
       const { name } = JSON.parse(request.body);
@@ -56,6 +52,10 @@ function fixture(t, options = {}) {
       return options.probe ? options.probe(tag, url, signal) : tag === nodes[0].tag ? null : 42;
     },
     payloadProbe: options.payloadProbe,
+    probeActiveDns: options.probeActiveDns,
+    systemProxyApplied: options.systemProxyApplied,
+    canAutoSelect: options.canAutoSelect,
+    closeFailedConnections: options.closeFailedConnections,
     serviceProbe: options.serviceProbe,
     online: () => options.online !== false, busy: () => true, current: () => true,
     canFailover: () => options.enabled !== false,
@@ -87,6 +87,64 @@ test('a failed test site does not cause a switch when the second endpoint respon
   assert.equal(status.reserves, 1);
   assert.equal(status.phase, 'ready');
   assert.deepEqual(f.writes, []);
+});
+
+test('TUN failover verifies DNS on the new route before marking it ready', async t => {
+  let dnsOk = false;
+  const closed = [];
+  const f = fixture(t, {
+    probe: () => 40,
+    probeActiveDns: async () => dnsOk,
+    closeFailedConnections: async tag => closed.push(tag),
+  });
+  const switched = await f.updated;
+  assert.deepEqual(closed, [nodes[0].tag]);
+  assert.equal(switched.active.tag, nodes[1].tag);
+  assert.equal(switched.phase, 'checking');
+  for (let i = 0; i < 50 && f.health.status.phase === 'checking'; i++) await delay(5);
+  assert.equal(f.health.status.phase, 'unavailable');
+  assert.deepEqual(f.writes, [nodes[1].tag]);
+  dnsOk = true;
+  f.health.refresh();
+  for (let i = 0; i < 50 && f.health.status.phase !== 'ready'; i++) await delay(5);
+  assert.equal(f.health.status.phase, 'ready');
+});
+
+test('a replaced system proxy prevents a healthy verdict without switching nodes', async t => {
+  const f = fixture(t, { systemProxyApplied: async () => false, probe: () => 10 });
+  assert.equal((await f.updated).phase, 'proxy-changed');
+  assert.deepEqual(f.probes, []);
+  assert.deepEqual(f.writes, []);
+});
+
+test('TUN DNS check requires an A answer from its configured resolver and cancels outstanding queries', async t => {
+  const { loadTsModule } = require('./_loadTsModule.cjs');
+  const socket = require('node:dgram').createSocket('udp4');
+  await new Promise(resolve => socket.bind(0, '127.0.0.1', resolve));
+  t.after(() => socket.close());
+  const { probeTunDns } = loadTsModule('src/main/netTests/tunDns.ts', {
+    mocks: { '../singbox/types': {
+      TUN_IPV4_ADDRESS: '127.0.0.1', TUN_IPV4_DNS: '127.0.0.1:' + socket.address().port,
+      NODE_CHECK_URLS: ['https://probe.invalid/'],
+    } },
+  });
+  socket.once('message', (query, peer) => {
+    // Echo the question and return one A record for its name (compression pointer to offset 12).
+    const reply = Buffer.concat([query, Buffer.from('c00c000100010000000100047f000001', 'hex')]);
+    reply.writeUInt16BE(0x8180, 2);
+    reply.writeUInt16BE(1, 6);
+    socket.send(reply, peer.port, peer.address);
+  });
+  assert.equal(await probeTunDns(AbortSignal.timeout(3000)), true);
+  const controller = new AbortController();
+  socket.once('message', () => controller.abort());
+  assert.equal(await probeTunDns(controller.signal), false);
+});
+
+test('auto failover skips a blacklisted reserve even when its HTTP probe would pass', async t => {
+  const f = fixture(t, { count: 3, canAutoSelect: node => node.tag !== nodes[1].tag });
+  assert.equal((await f.updated).active.tag, nodes[2].tag);
+  assert.ok(!f.probes.some(([tag]) => tag === nodes[1].tag));
 });
 
 test('auto returns after stabilization and two successes on the failed node', async t => {

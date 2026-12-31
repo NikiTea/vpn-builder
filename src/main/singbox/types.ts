@@ -22,13 +22,17 @@ export interface ClashApiConfig {
 
 export type ReadyProfile = { id: string; label: string; state: BuilderState };
 export type PoolNode = VpnNode & { profileId: string; host: string; uuid: string };
-export type ConfigOptions = { disableRemoteRuleSets?: boolean; cacheFilePath?: string };
+export type ConfigOptions = { disableRemoteRuleSets?: boolean; cacheFilePath?: string; excludedAutoIps?: ReadonlySet<string> };
 
 export interface ActivePool {
   nodes: VpnNode[];
   probe: { port: number; password: string };
   mode: string;
 }
+
+export const TUN_IPV4_ADDRESS = '172.29.42.1';
+// sing-box assigns the next address in the TUN subnet to its DNS listener.
+export const TUN_IPV4_DNS = '172.29.42.2';
 
 export const NODE_CHECK_URLS = [
   'https://www.gstatic.com/generate_204',

@@ -119,7 +119,7 @@ function worker() {
     const url = new URL('https://edge.example.org/guest/' + id + '/' + suffix);
     const headers = new Headers(suffix === 'ws' ? { upgrade: 'websocket' } : {});
     return route({ method: 'GET', headers, cf: { colo: 'AMS' } },
-      { kv: { get: async key => key === 'vb-guest-key-' + id ? live : paused ? '1' : null,
+      { kv: { get: async key => key === 'vb-guest-key-' + id ? live : (key === 'vb-guest-pause-' + id && paused) ? '1' : null,
         list: async () => { if (fail) throw Error(); return { keys: [], list_complete: true }; }, put: async (...args) => marks.push(args) } },
       { waitUntil: () => {} }, url, url.hostname, [['192.0.2.1', 'DE 2'], ['192.0.2.2', 'NL'], ['192.0.2.3', 'UK']], 'chrome');
   };
@@ -220,6 +220,7 @@ test('revoke succeeds even when KV has >10,000 entries and full listing hits the
   const { created } = await m.perform(invite);
   assert.ok(m.values.has('vb-guest-key-' + created.id));
   m.values.set('vb-guest-pause-' + created.id, { value: '1' });
+  m.values.set('vb-guest-exhausted-' + created.id, { value: '1' });
   m.values.set('vb-guest-seen-' + created.id, { metadata: { at: Date.now(), edge: 'FRA' } });
   m.values.set('vb-guest-usage-' + created.id + '-a', { metadata: { bytes: 128 } });
   // Simulate >10,000 auxiliary entries in KV so full prefix=vb-guest- listing hits the 10,000 cap
@@ -230,6 +231,78 @@ test('revoke succeeds even when KV has >10,000 entries and full listing hits the
   assert.equal(revoked.ok, true);
   assert.equal(m.values.has('vb-guest-key-' + created.id), false);
   assert.equal(m.values.has('vb-guest-pause-' + created.id), false);
+  assert.equal(m.values.has('vb-guest-exhausted-' + created.id), false);
   assert.equal(m.values.has('vb-guest-seen-' + created.id), false);
   assert.equal(m.values.has('vb-guest-usage-' + created.id + '-a'), false);
+});
+
+test('limit overshoot latches exhausted flag, flushes shard immediately and blocks reconnects across isolates', async () => {
+  const { guestWorkerSource } = loadTsModule('src/main/guestWorker.ts');
+  const owner = randomUUID();
+  const id = 'y'.repeat(32);
+  const grant = { uuid: randomUUID(), expiresAt: Number.MAX_SAFE_INTEGER, activity: false, metered: true, limit: 40 };
+  const kvStore = new Map([['vb-guest-key-' + id, grant]]);
+  const pending = [];
+  class Socket {
+    listeners = {};
+    closed = false;
+    sent = [];
+    accept() {}
+    addEventListener(type, cb) { this.listeners[type] = cb; }
+    send(data) { this.sent.push(data); }
+    close() { this.closed = true; }
+  }
+  const timers = [];
+  const makeIsolate = () => {
+    let received, upstream;
+    const route = runInNewContext(guestWorkerSource + '\n__guestRequest;', {
+      crypto: { randomUUID }, EMBEDED_SETTINGS: { vlUUID: owner }, TextEncoder, Uint8Array, URL, Request, Headers, btoa, atob,
+      Response: class { constructor(body, init = {}) { this.body = body; Object.assign(this, init); this.status ??= 200; } },
+      WebSocketPair: class { constructor() { return [new Socket(), received = new Socket()]; } },
+      Bo: { async fetch() { return { status: 101, webSocket: upstream = new Socket() }; } },
+      setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
+    });
+    const env = { kv: {
+      get: async key => kvStore.has(key) ? kvStore.get(key) : null,
+      list: async ({ prefix }) => ({
+        keys: Array.from(kvStore, ([name, value]) => ({ name, metadata: value?.metadata })).filter(r => r.name.startsWith(prefix)),
+        list_complete: true,
+      }),
+      put: async (key, value, opts) => { kvStore.set(key, { value, metadata: opts?.metadata }); },
+    } };
+    const ctx = { waitUntil: p => pending.push(p) };
+    const request = suffix => {
+      const url = new URL('https://edge.example.org/guest/' + id + '/' + suffix);
+      return route({ method: 'GET', headers: new Headers(suffix === 'ws' ? { upgrade: 'websocket' } : {}), cf: { colo: 'FRA' } },
+        env, ctx, url, url.hostname, [['192.0.2.1', 'DE']], 'chrome');
+    };
+    const connect = () => {
+      const data = Buffer.alloc(32);
+      Buffer.from(grant.uuid.replaceAll('-', ''), 'hex').copy(data, 1);
+      received.listeners.message({ data });
+    };
+    return { request, connect, server: () => received, peer: () => upstream };
+  };
+
+  const isolateA = makeIsolate();
+  assert.equal((await isolateA.request('ws')).status, 101);
+  isolateA.connect(); // consumes 32 of 40 bytes (strictly < limit!)
+  assert.equal(isolateA.peer().sent.length, 1);
+  isolateA.peer().listeners.message({ data: new Uint8Array(16) }); // exceeds remaining 8 bytes
+  assert.equal(isolateA.server().closed, true);
+  while (timers.length) timers.shift()();
+  await Promise.all(pending);
+
+  assert.equal(kvStore.has('vb-guest-exhausted-' + id), true, 'exhausted marker must be persisted immediately');
+  const shardKey = Array.from(kvStore.keys()).find(k => k.startsWith('vb-guest-usage-' + id + '-'));
+  assert.ok(shardKey && kvStore.get(shardKey).metadata.bytes === 32, 'usage shard must flush immediately on trip');
+
+  // Reconnect on the same isolate is denied
+  assert.equal((await isolateA.request('ws')).status, 403);
+  assert.equal((await isolateA.request('sub')).status, 403);
+
+  // Reconnect on a brand-new isolate is ALSO denied even without scanning shards
+  const isolateB = makeIsolate();
+  assert.equal((await isolateB.request('ws')).status, 403);
+  assert.equal((await isolateB.request('sub')).status, 403);
 });

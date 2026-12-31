@@ -36,6 +36,7 @@ interface ConnectionProps {
   status: ProxyStatus | null;
   busy: boolean;
   toggling: boolean;
+  stopping?: boolean;
   traffic?: TrafficStats | null;
   connectionMode?: ConnectionMode;
   elevated?: boolean;
@@ -83,6 +84,7 @@ export function VpnConnection({
   status,
   busy,
   toggling,
+  stopping,
   traffic,
   connectionMode = 'proxy',
   nodes = [],
@@ -225,18 +227,6 @@ export function VpnConnection({
           ? tr.powerTurnOff
           : tr.powerTurnOn;
 
-  const powerVisualState: 'disconnected' | 'connecting' | 'reconnecting' | 'connected' = reconnecting
-    ? 'reconnecting'
-    : toggling && !canStop
-      ? 'connecting'
-      : canStop
-        ? 'connected'
-        : 'disconnected';
-  const powerStatusTitle = reconnecting ? tr.statusReconnectingShort
-    : toggling ? (canStop ? (en ? 'Disconnecting…' : 'Отключение…') : (en ? 'Connecting…' : 'Подключение…'))
-    : myVpnRunning ? (en ? 'Connected' : 'Подключено')
-    : canStop ? (en ? 'Protection active' : 'Защита активна')
-    : (en ? 'Disconnected' : 'Отключено');
   const buttonText = needsCombinedSetup ? tr.powerSetupProfile : reconnecting ? tr.connCancelReconnect
     : canStop ? (en ? 'Disconnect' : 'Отключить') : (en ? 'Connect' : 'Подключить');
 
@@ -248,9 +238,12 @@ export function VpnConnection({
   const phase = nodeHealth?.phase;
   const recovering = phase === 'degraded' || phase === 'unavailable';
   const report = status?.recovery;
+  const confirmed = phase === 'ready' || (!phase && tunnelCheck?.ok);
   const restored = report?.phase === 'verified' && phase === 'ready' &&
     (nodeHealth?.checkedAt ?? Date.now()) - report.startedAt - report.elapsedMs < 10_000;
-  const stripText = checkingTunnel ? tr.homeCheckTransferRunning
+  const proxyChanged = running && phase === 'proxy-changed';
+  const stripText = proxyChanged ? tr.systemProxyChanged
+    : checkingTunnel ? tr.homeCheckTransferRunning
     : reconnecting ? tr.statusReconnectingShort
     : tunnelCheck && !tunnelCheck.ok ? tr.problemCheckFailedBadge
     : !running ? tr.statusOffShort
@@ -260,16 +253,30 @@ export function VpnConnection({
     : report?.phase === 'checking' ? tr.homeCheckRunning
     : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? tr.homeCheckFail
     : restored ? tr.homeRestored
-    : phase === 'ready' || tunnelCheck?.ok ? tr.homeHealthy
+    : confirmed ? tr.homeHealthy
     : !nodeHealth ? tr.homeCheckNotRun
     : tr.homeCheckRunning;
   const showReport = (running && stripText !== tr.homeHealthy) || checkingTunnel || tunnelCheck?.ok === false;
-  const stripTone = checkingTunnel || report?.phase === 'checking' ? 'muted'
+  const stripTone = proxyChanged ? 'warn'
+    : checkingTunnel || report?.phase === 'checking' ? 'muted'
     : tunnelCheck?.ok === false ? 'warn'
     : !running ? 'muted'
     : report?.phase === 'unconfirmed' && !tunnelCheck?.ok ? 'warn'
     : recovering || phase === 'offline' || phase === 'unknown' ? 'warn'
-    : phase === 'ready' || tunnelCheck?.ok ? 'ok' : 'muted';
+    : confirmed ? 'ok' : 'muted';
+  const powerVisualState = reconnecting ? 'reconnecting'
+    : running ? (stripTone === 'ok' ? 'connected' : stripTone === 'warn' ? 'unavailable' : 'checking')
+    : toggling && !canStop ? 'connecting' : 'disconnected';
+  const powerStatusTitle = reconnecting ? tr.statusReconnectingShort
+    : toggling && stopping ? (en ? 'Disconnecting…' : 'Отключение…')
+    : toggling && !running ? (en ? 'Connecting…' : 'Подключение…')
+    : running && powerVisualState === 'connected' ? (en ? 'Connected' : 'Подключено')
+    : proxyChanged ? tr.systemProxyChanged
+    : running && phase === 'offline' ? tr.activeNodeOffline
+    : running && powerVisualState === 'unavailable' ? tr.homeCheckFail
+    : running ? tr.homeCheckRunning
+    : canStop ? (en ? 'Protection active' : 'Защита активна')
+    : (en ? 'Disconnected' : 'Отключено');
 
   // Render only diagnostics already available for this session.
   const subRow = directChecks
@@ -854,6 +861,7 @@ export function ActiveNode({ status }: { status: ProxyStatus | null }) {
     degraded: tr.activeNodeDegraded,
     unavailable: tr.activeNodeUnavailable,
     offline: tr.activeNodeOffline,
+    'proxy-changed': tr.systemProxyChanged,
     unknown: tr.activeNodeUnknown,
   }[health?.phase ?? 'checking'];
   return (

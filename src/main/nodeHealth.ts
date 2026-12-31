@@ -25,6 +25,10 @@ interface HealthOptions {
   urls: readonly string[];
   probe: (port: number, tag: string, password: string, url: string, signal: AbortSignal) => Promise<number | null>;
   payloadProbe?: (port: number, tag: string, password: string, signal: AbortSignal) => Promise<boolean>;
+  probeActiveDns?: (signal: AbortSignal) => Promise<boolean>;
+  canAutoSelect?: (node: VpnNode) => boolean;
+  systemProxyApplied?: () => Promise<boolean>;
+  closeFailedConnections?: (tag: string, signal: AbortSignal) => Promise<void>;
   serviceProbe?: (port: number, tag: string, password: string, goal: ServiceGoal, signal: AbortSignal) => Promise<number | null>;
   online: () => boolean;
   busy: () => boolean;
@@ -51,6 +55,7 @@ export class NodeHealth {
   private serviceTesting = false;
   private choiceRevision = 0;
   private readonly samples = new Map<string, Sample>();
+  private readonly dnsFailedAt = new Map<string, number>();
   private readonly stalledUntil = new Map<string, number>();
   private readonly payloadVerifiedAt = new Map<string, number>();
   private readonly lifetime = new AbortController();
@@ -136,6 +141,7 @@ export class NodeHealth {
       this.choiceRevision++;
       this.cycle?.abort();
       this.samples.clear();
+      this.dnsFailedAt.clear();
       this.stalledUntil.clear();
       this.payloadVerifiedAt.clear();
       this.checkedAt = undefined;
@@ -181,15 +187,6 @@ export class NodeHealth {
     return { selected, active };
   }
 
-  private async closeAllConnections(signal: AbortSignal): Promise<void> {
-    await fetch('http://127.0.0.1:' + this.options.clashPort + '/connections', {
-      method: 'DELETE',
-      headers: { Authorization: 'Bearer ' + this.options.clashSecret },
-      redirect: 'error',
-      signal,
-    }).catch(() => {});
-  }
-
   private async change(name: string, signal: AbortSignal): Promise<Selection> {
     await this.request('/proxies/proxy', signal, name);
     const result = await this.readSelection(signal);
@@ -212,6 +209,7 @@ export class NodeHealth {
       const selected = await this.change(name, signal);
       if (!this.options.current()) throw new Error('Session changed');
       this.serviceGoal = undefined;
+      this.dnsFailedAt.clear();
       this.stalledUntil.clear();
       this.payloadVerifiedAt.clear();
       this.mode = mode;
@@ -267,6 +265,9 @@ export class NodeHealth {
   }
 
   private async probe(node: VpnNode, signal: AbortSignal, generic = false): Promise<number | null> {
+    if (this.mode === 'auto' && !generic && this.options.canAutoSelect?.(node) === false) return null;
+    const dnsFailure = this.dnsFailedAt.get(node.tag);
+    if (node.tag !== this.selection?.active.tag && dnsFailure !== undefined && Date.now() - dnsFailure < FRESH_FOR) return null;
     const stalledUntil = this.stalledUntil.get(node.tag);
     if (stalledUntil !== undefined && Date.now() < stalledUntil) return null;
     const { port, password } = this.pool.probe;
@@ -389,6 +390,14 @@ export class NodeHealth {
         cycle.signal,
         AbortSignal.timeout(this.serviceGoal ? 6500 : this.options.payloadProbe ? 6500 : 3000),
       ]);
+      if (this.options.systemProxyApplied && !await this.options.systemProxyApplied()) {
+        if (valid()) {
+          this.phase = 'proxy-changed';
+          this.checkedAt = Date.now();
+        }
+        return;
+      }
+      if (!valid()) return;
       let selection = await this.readSelection(signal);
       if (!valid()) return;
       // The core may restore a temporary failover from its selector cache.
@@ -405,11 +414,16 @@ export class NodeHealth {
       this.selection = selection;
       const { active } = selection;
       let reserve = this.reserveFor(active);
-      let [current, backup] = await Promise.all([
+      const [activeDelay, reserveDelay, dnsOk] = await Promise.all([
         this.probe(active, signal),
         reserve ? this.probe(reserve, signal) : null,
+        this.options.probeActiveDns?.(signal).catch(() => false) ?? true,
       ]);
       if (!valid()) return;
+      const current = dnsOk ? activeDelay : null;
+      let backup = reserveDelay;
+      if (dnsOk) this.dnsFailedAt.delete(active.tag);
+      else this.dnsFailedAt.set(active.tag, Date.now());
       // Fast parallel failover burst in auto mode: if active and primary reserve both failed,
       // probe all remaining non-stalled nodes in parallel with a fresh timeout budget so any unbanned IP is found in 1 round.
       const automatic = this.mode === 'auto' || this.mode === 'priority';
@@ -482,14 +496,14 @@ export class NodeHealth {
         const activeWasStalled = (this.stalledUntil.get(active.tag) ?? 0) > Date.now();
         this.recoveryTarget = failover && !activeWasStalled ? this.recoveryTarget ?? active : undefined;
         if (this.recoveryTarget === confirmed.active) this.recoveryTarget = undefined;
-        this.phase = this.samples.get(confirmed.active.tag)?.delay ? 'ready' : 'checking';
+        this.phase = !this.options.probeActiveDns && this.samples.get(confirmed.active.tag)?.delay ? 'ready' : 'checking';
         this.lastSwitch = Date.now();
         this.recoveryCount = 0;
         this.failed = false;
         this.retryCount = 0;
         if (failover && confirmed.active.tag !== active.tag) {
-          // Immediately terminate hung sockets stuck on the failed/16KB-stalled IP so apps reconnect over the new node right away.
-          await this.closeAllConnections(limit);
+          await this.options.closeFailedConnections?.(active.tag, limit).catch(() => {});
+          if (!valid()) return;
           this.pushEvent({
             at: this.lastSwitch,
             kind: 'switch',
@@ -529,7 +543,7 @@ export class NodeHealth {
         const normal = this.options.busy() ? ACTIVE_INTERVAL : IDLE_INTERVAL;
         const backoff = Math.min(30_000, 2000 * 2 ** Math.min(this.outageRounds, 4));
         if (interrupted && !retry) this.outageRounds++;
-        this.schedule(retry ? 300 : interrupted ? backoff : normal);
+        this.schedule(this.phase === 'checking' ? 0 : retry ? 300 : interrupted ? backoff : normal);
       }
     }
   }

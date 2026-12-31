@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { app } from 'electron';
+import { isNodeBlacklisted } from '../nodeReputation';
 import type { BuilderState, RuleStatus } from '../../shared/types';
 import {
   buildBootstrapSingboxConfig,
@@ -121,6 +122,7 @@ export class SingboxManager {
         { port: clashPort, secret, probe },
         {
           cacheFilePath,
+          excludedAutoIps: new Set(pool.filter(node => isNodeBlacklisted(node.ip)).map(node => node.ip)),
           disableRemoteRuleSets: fallback,
         }
       );
